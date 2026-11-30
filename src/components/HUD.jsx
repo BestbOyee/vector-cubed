@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { DRONES } from '../config/dronesConfig';
 import { MAPS } from '../config/mapsConfig';
-import { Activity, Compass, BatteryCharging, Gauge, Zap, Camera, Navigation, MapPin, Volume2, VolumeX, Shield, Crosshair, Skull, Award } from 'lucide-react';
+import { Activity, Compass, BatteryCharging, Gauge, Zap, Camera, Navigation, MapPin, Shield, Crosshair, Skull, Award } from 'lucide-react';
 
 export default function HUD({
   telemetry,
@@ -11,12 +12,7 @@ export default function HUD({
   selectedMap,
   onSelectMap,
   flightMode,
-  setFlightMode,
-  audioEnabled,
-  volume,
-  muted,
-  onVolumeChange,
-  onToggleMute
+  setFlightMode
 }) {
   const [isPhotoMode, setIsPhotoMode] = useState(false);
   const [activeTab, setActiveTab] = useState('DRONES');
@@ -36,11 +32,11 @@ export default function HUD({
   }, [combatState?.hitMarker]);
 
   useEffect(() => {
-    if (combatState?.playerDamageFlash) {
-      setShowDamageFlash(true);
-      const timer = setTimeout(() => setShowDamageFlash(false), 200);
-      return () => clearTimeout(timer);
-    }
+    if (!combatState?.playerDamageFlash) return;
+    setShowDamageFlash(true);
+    // Let this timer finish even when the one-frame damage flag drops; cleaning
+    // it up on flag change left the flash stuck on permanently after a hit.
+    setTimeout(() => setShowDamageFlash(false), 200);
   }, [combatState?.playerDamageFlash]);
 
   const getCardinal = (heading) => {
@@ -50,6 +46,12 @@ export default function HUD({
   };
 
   const landingPadPos = { x: 0, z: 0 };
+  const arenaRadius = telemetry.arenaRadius || 390;
+  const toMapPercent = (x, z) => ({
+    left: `${((x + arenaRadius) / (arenaRadius * 2)) * 100}%`,
+    top: `${((arenaRadius - z) / (arenaRadius * 2)) * 100}%`,
+  });
+  const playerMapPos = toMapPercent(telemetry.position.x, telemetry.position.z);
 
   const getHeadingUpCoords = (objX, objZ) => {
     const relX = objX - telemetry.position.x;
@@ -68,6 +70,7 @@ export default function HUD({
   };
 
   const hpSegments = 5;
+  const hullPercent = Math.round((combatState.health / combatState.maxHealth) * 100);
   const currentHpSegments = Math.ceil((combatState.health / combatState.maxHealth) * hpSegments);
 
   return (
@@ -239,57 +242,97 @@ export default function HUD({
               <MapPin className="w-4 h-4" /> {showFullMap ? 'CLOSE TACTICAL MAP' : 'OPEN TACTICAL MAP'}
             </button>
                   {/* Full Tactical Arena Map (activated by button) */}
-      {showFullMap && (
-        <div className="absolute inset-0 z-[15] bg-gray-950/70 backdrop-blur-md flex items-center justify-center pointer-events-none">
+      {showFullMap && createPortal(
+        <div className="fixed inset-0 z-[15] bg-gray-950/70 backdrop-blur-md flex items-center justify-center pointer-events-none">
           <div className="relative w-[600px] h-[500px] bg-gray-900/90 border-2 border-cyan-500/50 rounded-3xl shadow-2xl overflow-hidden pointer-events-auto">
             {/* Header */}
             <div className="absolute top-0 left-0 right-0 bg-gradient-to-r from-cyan-900/80 to-blue-900/80 border-b border-cyan-500/30 px-4 py-2 flex items-center justify-between z-10">
-              <span className="text-cyan-300 font-black text-sm tracking-widest">ARENA OVERVIEW — LEVEL 1</span>
+              <span className="text-cyan-300 font-black text-sm tracking-widest">ARENA OVERVIEW — {selectedMap.name.toUpperCase()}</span>
               <button onClick={() => setShowFullMap(false)} className="text-xs bg-red-500/20 text-red-300 px-2 py-0.5 rounded hover:bg-red-500 hover:text-white transition-colors">CLOSE</button>
             </div>
 
             {/* Arena Canvas Area */}
-            <div className="absolute top-[44px] left-3 right-3 bottom-3 rounded-xl bg-gradient-to-b from-gray-950 to-blue-950/50 border border-gray-800 overflow-hidden">
-              {/* Biome Background Regions (using your config) */}
-              <div className="absolute top-[20px] left-[80px] w-[120px] h-[80px] bg-emerald-950/40 border border-emerald-800/40 rounded-lg" title="Verdant Park" />
-              <div className="absolute top-[250px] left-[300px] w-[140px] h-[100px] bg-indigo-950/40 border border-indigo-800/40 rounded-lg" title="Neon Cyber City" />
-              <div className="absolute bottom-[40px] left-[40px] w-[100px] h-[120px] bg-amber-950/30 border border-amber-800/40 rounded-lg" title="Canyon Desert" />
+            <div className="absolute top-[44px] left-3 right-3 bottom-10 rounded-xl bg-gradient-to-b from-gray-950 to-blue-950/50 border border-gray-800 overflow-hidden">
+              <div className="absolute inset-0 flex items-center justify-center">
+                <div className="relative h-full aspect-square border border-cyan-500/20 bg-gray-950/30">
+                  {/* Grid */}
+                  <div
+                    className="absolute inset-0 pointer-events-none"
+                    style={{
+                      backgroundImage:
+                        'linear-gradient(to right, rgba(34,211,238,0.08) 1px, transparent 1px), linear-gradient(to bottom, rgba(34,211,238,0.08) 1px, transparent 1px)',
+                      backgroundSize: '12.5% 12.5%',
+                    }}
+                  />
 
-              {/* Player Position */}
-              <div 
-                className="absolute w-4 h-4 bg-cyan-400 rounded-full shadow-[0_0_12px_#38bdf8] border-2 border-white z-20"
-                style={{
-                  left: `${(telemetry.position.x / 200 + 1) * 50}%`,
-                  bottom: `${(telemetry.position.z / 200 + 1) * 50}%`, // Simple projection; adjust scale as needed
-                  transform: 'translate(-50%, 50%) rotate(-45deg)'
-                }}
-              />
+                  {/* Range rings */}
+                  <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                    <div className="h-1/3 aspect-square rounded-full border border-cyan-500/15" />
+                    <div className="absolute h-2/3 aspect-square rounded-full border border-cyan-500/10" />
+                  </div>
 
-              {/* Enemy Positions */}
-              {combatState.radarEnemies?.map((e, i) => (
-                <div
-                  key={i}
-                  className="absolute w-3 h-3 bg-red-500 rounded-full shadow-[0_0_8px_#ef4444] border border-red-300 z-20 animate-pulse"
-                  style={{
-                    left: `50%`, // Simplified projection; real implementation uses same projection formula
-                    top: `50%`,
-                    transform: `translate(-50%, -50%)`
-                  }}
-                  title="Hostile Drone"
-                />
-              ))}
+                  {/* Compass */}
+                  <span className="absolute top-1 left-1/2 -translate-x-1/2 text-[9px] font-mono font-bold text-cyan-500/70 pointer-events-none">N</span>
+                  <span className="absolute bottom-1 left-1/2 -translate-x-1/2 text-[9px] font-mono font-bold text-cyan-500/70 pointer-events-none">S</span>
+                  <span className="absolute right-1 top-1/2 -translate-y-1/2 text-[9px] font-mono font-bold text-cyan-500/70 pointer-events-none">E</span>
+                  <span className="absolute left-1 top-1/2 -translate-y-1/2 text-[9px] font-mono font-bold text-cyan-500/70 pointer-events-none">W</span>
+
+                  {/* Landing Pad */}
+                  {(() => {
+                    const padPos = toMapPercent(landingPadPos.x, landingPadPos.z);
+                    return (
+                      <div
+                        className="absolute -translate-x-1/2 -translate-y-1/2 z-10"
+                        style={{ left: padPos.left, top: padPos.top }}
+                        title="Landing Pad"
+                      >
+                        <div className="w-4 h-4 rounded-full border-2 border-cyan-400 bg-cyan-500/20 shadow-[0_0_8px_rgba(34,211,238,0.5)]" />
+                        <span className="absolute left-1/2 top-full mt-0.5 -translate-x-1/2 text-[8px] font-mono font-bold text-cyan-300/80 whitespace-nowrap">PAD</span>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Hostiles */}
+                  {combatState.radarEnemies?.map((enemy, i) => {
+                    const pos = toMapPercent(enemy.x, enemy.z);
+                    return (
+                      <div
+                        key={i}
+                        className="absolute w-2.5 h-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-red-500 border border-red-300 shadow-[0_0_8px_#ef4444] animate-pulse z-10"
+                        style={{ left: pos.left, top: pos.top }}
+                        title="Hostile Drone"
+                      />
+                    );
+                  })}
+
+                  {/* Player */}
+                  <div
+                    className="absolute -translate-x-1/2 -translate-y-1/2 z-20"
+                    style={{ left: playerMapPos.left, top: playerMapPos.top }}
+                    title="Your drone"
+                  >
+                    <svg
+                      viewBox="0 0 24 24"
+                      className="w-4 h-4 fill-cyan-400 drop-shadow-[0_0_6px_#38bdf8]"
+                      style={{ transform: `rotate(${telemetry.heading}deg)` }}
+                    >
+                      <polygon points="12,2 22,22 12,17 2,22" />
+                    </svg>
+                  </div>
+                </div>
+              </div>
             </div>
 
             {/* Legend / Stats */}
-            <div className="absolute bottom-1 left-1 right-1 bg-black/60 rounded-lg px-3 py-2 text-[9px] font-mono text-gray-300 flex gap-4">
+            <div className="absolute bottom-1 left-1 right-1 bg-black/60 rounded-lg px-3 py-2 text-[9px] font-mono text-gray-300 flex items-center gap-4">
               <span><span className="text-cyan-400 font-bold">●</span> YOU</span>
               <span><span className="text-red-500 font-bold">●</span> HOSTILE</span>
-              <span><span className="text-emerald-500 font-bold">■</span> VERDANT</span>
-              <span><span className="text-indigo-400 font-bold">■</span> NEON CYBER</span>
-              <span><span className="text-amber-600 font-bold">■</span> CANYON</span>
+              <span><span className="text-cyan-300 font-bold">◎</span> LANDING PAD</span>
+              <span className="ml-auto text-gray-400">RANGE {Math.round(arenaRadius)} m</span>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
           </div>
 
@@ -304,7 +347,7 @@ export default function HUD({
             <div className="mb-3 bg-gray-950/70 p-2.5 rounded-xl border border-gray-800">
               <div className="flex justify-between items-center text-xs font-mono font-bold mb-1.5">
                 <span className="text-gray-300 flex items-center gap-1.5"><Shield className="w-3.5 h-3.5 text-cyan-400" /> HULL INTEGRITY</span>
-                <span className={combatState.health <= 40 ? 'text-red-400' : 'text-cyan-400'}>{combatState.health}%</span>
+                <span className={hullPercent <= 40 ? 'text-red-400' : 'text-cyan-400'}>{hullPercent}%</span>
               </div>
               <div className="grid grid-cols-5 gap-1.5 h-3">
                 {[...Array(hpSegments)].map((_, i) => (
@@ -336,30 +379,6 @@ export default function HUD({
               </div>
             </div>
 
-            {/* Audio Controls */}
-            <div className="mt-2.5 pt-2.5 border-t border-gray-800">
-              {!audioEnabled ? (
-                <div className="flex items-center gap-2 bg-gray-950/50 px-3 py-2 rounded-lg border border-gray-800/60 text-[10px] text-gray-400 font-mono uppercase tracking-wider">
-                  <VolumeX className="w-3.5 h-3.5 text-gray-500" />
-                  <span>Press any key to enable audio</span>
-                </div>
-              ) : (
-                <div className="flex items-center gap-3 bg-gray-950/50 px-3 py-1.5 rounded-lg border border-gray-800/60">
-                  <button onClick={onToggleMute} className="text-cyan-400 hover:text-cyan-300 transition-colors flex-shrink-0">
-                    {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-                  </button>
-                  <input
-                    type="range"
-                    min="0"
-                    max="1"
-                    step="0.01"
-                    value={volume}
-                    onChange={(e) => onVolumeChange(parseFloat(e.target.value))}
-                    className="w-full accent-cyan-400 h-1"
-                  />
-                </div>
-              )}
-            </div>
           </div>
 
           {/* Bottom Right: Radar Minimap with Enemy Tracking Pips */}

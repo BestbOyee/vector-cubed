@@ -5,6 +5,7 @@ export class ProbeManager {
     this.scene = scene;
     this.probes = [];
     this.onImpact = options.onImpact || null; // (impactSpeed: number) => void
+    this.getGroundHeight = options.getGroundHeight || (() => 0);
 
     // Probe physical geometry and material
     this.probeGeo = new THREE.SphereGeometry(0.3, 16, 16);
@@ -78,8 +79,9 @@ export class ProbeManager {
         p.position.add(p.velocity.clone().multiplyScalar(delta));
 
         // 5. Ground Collision Detection & Response
-        if (p.position.y <= this.radius) {
-          p.position.y = this.radius;
+        const groundY = this.getGroundHeight(p.position.x, p.position.z) + this.radius;
+        if (p.position.y <= groundY) {
+          p.position.y = groundY;
 
           // Fire impact sound once, using the velocity at moment of contact
           if (!p.hasImpacted) {

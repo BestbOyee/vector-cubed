@@ -37,7 +37,7 @@ function generateProps(scene, THREE_, getHeightAt) {
   const disposables = [];
   const colliders = [];
 
-  // --- Squashed-sphere dune rocks (same look as legacy generateDuneRocks, now instanced + terrain-aware) ---
+  // --- Squashed-sphere dune rocks, instanced and terrain-aware ---
   const duneRockGeo = new THREE.SphereGeometry(1, 10, 6);
   duneRockGeo.scale(1, 0.3, 1); // bake the flattening into the base geometry so instancing scale stays uniform
   const duneRockMat = new THREE.MeshStandardMaterial({

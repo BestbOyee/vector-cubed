@@ -6,11 +6,10 @@ import * as THREE from 'three';
  *
  * transforms: Array<{ x, y, z, rotationY, scale }>
  *
- * Manually computes a bounding sphere that encompasses ALL instance
- * positions — THREE's default bounding sphere is based only on the
- * base geometry at the origin, which causes incorrect frustum culling
- * (props popping out of view) once instances are spread across a large
- * terrain. This fixes that.
+ * Computes the InstancedMesh bounding sphere from the base geometry's local
+ * bounds plus every instance matrix. THREE transforms geometry.boundingSphere
+ * by each instance matrix, so the geometry must keep its local bounds —
+ * writing world-space bounds onto it culls single-instance meshes entirely.
  *
  * Returns { mesh, dispose() }
  */
@@ -27,9 +26,6 @@ export function createInstancedProps({
   mesh.receiveShadow = receiveShadow;
 
   const dummy = new THREE.Object3D();
-  let minX = Infinity, maxX = -Infinity;
-  let minY = Infinity, maxY = -Infinity;
-  let minZ = Infinity, maxZ = -Infinity;
 
   for (let i = 0; i < count; i++) {
     const t = transforms[i];
@@ -38,23 +34,10 @@ export function createInstancedProps({
     dummy.scale.setScalar(t.scale || 1);
     dummy.updateMatrix();
     mesh.setMatrixAt(i, dummy.matrix);
-
-    minX = Math.min(minX, t.x); maxX = Math.max(maxX, t.x);
-    minY = Math.min(minY, t.y); maxY = Math.max(maxY, t.y);
-    minZ = Math.min(minZ, t.z); maxZ = Math.max(maxZ, t.z);
   }
 
   mesh.instanceMatrix.needsUpdate = true;
-
-  const center = new THREE.Vector3(
-    (minX + maxX) / 2,
-    (minY + maxY) / 2,
-    (minZ + maxZ) / 2
-  );
-  const radius = count > 0
-    ? center.distanceTo(new THREE.Vector3(maxX, maxY, maxZ)) + 10
-    : 1;
-  mesh.geometry.boundingSphere = new THREE.Sphere(center, radius);
+  mesh.computeBoundingSphere();
   mesh.frustumCulled = true;
 
   function dispose() {

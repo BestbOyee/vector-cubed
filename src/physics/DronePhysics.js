@@ -18,11 +18,13 @@ export class DronePhysics {
     this.gravityScale = 1.0;
     this.getGroundHeight = () => 0;
 
-    // How strong tilt-driven forward/strafe thrust is, independent of
-    // throttle entirely. This is THE knob for "move forward faster" —
-    // raise it for snappier/faster horizontal flight, lower it for
-    // more gradual acceleration.
+    // Base horizontal cruise speed multiplier
     this.cruiseThrustFactor = 3.0;
+
+    // Boost & Airbrake multipliers
+    this.boostMultiplier = 2.2;
+    this.isBoosting = false;
+    this.isBraking = false;
 
     // Per-axis control feel tuning
     this.controlRates = {
@@ -49,6 +51,10 @@ export class DronePhysics {
   }
 
   update(delta, keys) {
+    // Check Boost & Airbrake inputs
+    this.isBoosting = !!(keys['ShiftLeft'] || keys['ShiftRight']);
+    this.isBraking = !!(keys['KeyX'] || keys['ControlLeft']);
+
     // Smooth continuous throttle ramping
     if (keys['KeyW']) {
       this.throttle = Math.min(1.0, this.throttle + delta * 0.7);
@@ -71,27 +77,28 @@ export class DronePhysics {
     const gravityMultiplier = this.throttle < 0.2 ? 1.6 : 1.0;
     const gravity = new THREE.Vector3(0, -9.81 * this.mass * gravityMultiplier * this.gravityScale, 0);
 
-    // --- Vertical lift: ALWAYS straight up in world space, scaled only by
-    // throttle. Completely immune to pitch/roll now, so tilting the drone
-    // never costs (or gains) altitude. ---
+    // --- Vertical lift (world-space up, throttle-driven) ---
     const liftMagnitude = this.throttle * this.maxThrust * 1.5;
     const liftForce = new THREE.Vector3(0, liftMagnitude, 0);
 
-    // --- Horizontal cruise thrust: a SEPARATE force, independent of
-    // throttle entirely. Derived by tilting a constant-magnitude vector
-    // through the drone's full rotation (same geometry as before) and
-    // discarding the vertical component — so only the forward/strafe
-    // push survives. This is what makes Up/Down/Left/Right arrows move
-    // you immediately without touching W, and cruiseThrustFactor controls
-    // how fast that movement is. ---
-    const cruiseMagnitude = this.maxThrust * this.cruiseThrustFactor;
+    // --- Horizontal cruise thrust (with Boost modifier) ---
+    let effectiveCruiseFactor = this.cruiseThrustFactor;
+    if (this.isBoosting) {
+      effectiveCruiseFactor *= this.boostMultiplier;
+    }
+
+    const cruiseMagnitude = this.maxThrust * effectiveCruiseFactor;
     const cruiseVector = new THREE.Vector3(0, cruiseMagnitude, 0).applyEuler(this.rotation);
     cruiseVector.y = 0; // vertical handled entirely by liftForce above
     const horizontalThrustForce = cruiseVector;
 
-    // --- Drag & wind ---
+    // --- Drag & Airbrake Damping ---
     const speed = this.velocity.length();
-    const dragForce = this.velocity.clone().multiplyScalar(-this.dragCoeff * speed);
+    let effectiveDragCoeff = this.dragCoeff;
+    if (this.isBraking) {
+      effectiveDragCoeff *= 5.0; // strong active drag braking
+    }
+    const dragForce = this.velocity.clone().multiplyScalar(-effectiveDragCoeff * speed);
 
     const time = Date.now() * 0.001;
     const windForce = new THREE.Vector3(
@@ -110,48 +117,70 @@ export class DronePhysics {
     const acceleration = netForce.divideScalar(this.mass);
 
     this.velocity.addScaledVector(acceleration, delta);
+
+    // Airbrake additional direct velocity dampening
+    if (this.isBraking) {
+      this.velocity.multiplyScalar(Math.pow(0.15, delta));
+    }
+
     this.position.addScaledVector(this.velocity, delta);
 
-    // Soft collision response (slide along slopes/walls instead of hard stop)
-        // --- Terrain Collision (floor + steep walls) ---
-        const groundY = this.getGroundHeight(this.position.x, this.position.z);
-        if (this.position.y < groundY) {
-          const d = this.normalSampleDist;
-          const hL = this.getGroundHeight(this.position.x - d, this.position.z);
-          const hR = this.getGroundHeight(this.position.x + d, this.position.z);
-          const hD = this.getGroundHeight(this.position.x, this.position.z - d);
-          const hU = this.getGroundHeight(this.position.x, this.position.z + d);
-    
-          const normal = new THREE.Vector3(
-            (hL - hR) / (2 * d),
-            1,
-            (hD - hU) / (2 * d)
-          ).normalize();
-    
-          this.position.y = groundY;
-    
-          const velAlongNormal = this.velocity.dot(normal);
+    // --- Terrain Collision (floor + steep walls) ---
+    const groundY = this.getGroundHeight(this.position.x, this.position.z);
+    if (this.position.y < groundY) {
+      const d = this.normalSampleDist;
+      const hL = this.getGroundHeight(this.position.x - d, this.position.z);
+      const hR = this.getGroundHeight(this.position.x + d, this.position.z);
+      const hD = this.getGroundHeight(this.position.x, this.position.z - d);
+      const hU = this.getGroundHeight(this.position.x, this.position.z + d);
+
+      const normal = new THREE.Vector3(
+        (hL - hR) / (2 * d),
+        1,
+        (hD - hU) / (2 * d)
+      ).normalize();
+
+      const isWallFace = normal.y < 0.5;
+
+      if (isWallFace) {
+        const horizontalNormal = new THREE.Vector3(normal.x, 0, normal.z);
+        if (horizontalNormal.lengthSq() > 0.0001) {
+          horizontalNormal.normalize();
+          const penetration = groundY - this.position.y;
+          this.position.addScaledVector(horizontalNormal, penetration + 0.1);
+
+          const velAlongNormal = this.velocity.dot(horizontalNormal);
           if (velAlongNormal < 0) {
-            const normalComponent = normal.clone().multiplyScalar(velAlongNormal);
-            this.velocity.sub(normalComponent);
+            this.velocity.sub(horizontalNormal.clone().multiplyScalar(velAlongNormal));
             this.velocity.multiplyScalar(this.groundFriction);
           }
         }
-    
-        // --- Arena Boundary (invisible edge wall) ---   <-- PASTE HERE
-        const distFromCenter = Math.hypot(this.position.x, this.position.z);
-        if (distFromCenter > this.arenaRadius) {
-          const inwardNormal = new THREE.Vector3(-this.position.x, 0, -this.position.z).normalize();
-          const penetration = distFromCenter - this.arenaRadius;
-          this.position.addScaledVector(inwardNormal, penetration);
-    
-          const velAlongNormal = this.velocity.dot(inwardNormal);
-          if (velAlongNormal < 0) {
-            this.velocity.sub(inwardNormal.clone().multiplyScalar(velAlongNormal));
-            this.velocity.multiplyScalar(this.groundFriction);
-          }
+      } else {
+        this.position.y = groundY;
+        const velAlongNormal = this.velocity.dot(normal);
+        if (velAlongNormal < 0) {
+          const normalComponent = normal.clone().multiplyScalar(velAlongNormal);
+          this.velocity.sub(normalComponent);
+          this.velocity.multiplyScalar(this.groundFriction);
         }
-            // --- Prop Collision (rocks, spires, buildings, landmarks) ---
+      }
+    }
+
+    // --- Arena Boundary (invisible edge wall) ---
+    const distFromCenter = Math.hypot(this.position.x, this.position.z);
+    if (distFromCenter > this.arenaRadius) {
+      const inwardNormal = new THREE.Vector3(-this.position.x, 0, -this.position.z).normalize();
+      const penetration = distFromCenter - this.arenaRadius;
+      this.position.addScaledVector(inwardNormal, penetration);
+
+      const velAlongNormal = this.velocity.dot(inwardNormal);
+      if (velAlongNormal < 0) {
+        this.velocity.sub(inwardNormal.clone().multiplyScalar(velAlongNormal));
+        this.velocity.multiplyScalar(this.groundFriction);
+      }
+    }
+
+    // --- Prop Collision (rocks, spires, buildings, landmarks) ---
     const droneRadius = 1.0;
     for (let i = 0; i < this.propColliders.length; i++) {
       const c = this.propColliders[i];
@@ -174,8 +203,9 @@ export class DronePhysics {
         }
       }
     }
-        this.rotation.x = THREE.MathUtils.lerp(this.rotation.x, this.currentPitch * 0.5 * this.agility, delta * this.controlRates.pitchRotation);
-        this.rotation.z = THREE.MathUtils.lerp(this.rotation.z, this.currentRoll * 0.5 * this.agility, delta * this.controlRates.rollRotation);
-        this.rotation.y -= this.currentYaw * 1.5 * delta * this.agility;
+
+    this.rotation.x = THREE.MathUtils.lerp(this.rotation.x, this.currentPitch * 0.5 * this.agility, delta * this.controlRates.pitchRotation);
+    this.rotation.z = THREE.MathUtils.lerp(this.rotation.z, this.currentRoll * 0.5 * this.agility, delta * this.controlRates.rollRotation);
+    this.rotation.y -= this.currentYaw * 1.5 * delta * this.agility;
   }
 }

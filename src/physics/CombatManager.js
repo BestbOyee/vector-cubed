@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 
 export class CombatManager {
-  constructor(scene, soundEngine, options = {}) {
+  constructor(scene, options = {}) {
     this.scene = scene;
-    this.soundEngine = soundEngine;
     this.hazardZones = options.hazardZones || [];
+    this.getGroundHeight = options.getGroundHeight || (() => 0);
     this.hazardDamageTimer = 0;
 
     this.playerHealth = 1000;
@@ -158,7 +158,6 @@ export class CombatManager {
       life: 2.2
     });
 
-    this.soundEngine?.playLaserFire(false);
     this.laserCooldown = 0.16;
     return true;
   }
@@ -192,7 +191,6 @@ export class CombatManager {
       life: 2.5
     });
 
-    this.soundEngine?.playLaserFire(true);
   }
 
   spawnExplosion(pos) {
@@ -226,7 +224,6 @@ export class CombatManager {
     this.scene.add(points);
 
     this.explosions.push({ points, velocities, life: 0.9, maxLife: 0.9 });
-    this.soundEngine?.playExplosion();
   }
 
   update(delta, playerPhysics) {
@@ -245,7 +242,7 @@ export class CombatManager {
 
       let destroyed = false;
 
-      if (p.position.y <= 0.1) destroyed = true;
+      if (p.position.y <= this.getGroundHeight(p.position.x, p.position.z) + 0.1) destroyed = true;
 
       if (!destroyed) {
         if (!p.isEnemy) {
@@ -254,7 +251,6 @@ export class CombatManager {
             if (p.position.distanceTo(enemy.position) < 4.5) {
               enemy.health -= p.damage;
               hitRegistered = true;
-              this.soundEngine?.playHitSound();
 
               if (enemy.health <= 0) {
                 enemy.isDead = true;
@@ -272,7 +268,6 @@ export class CombatManager {
           if (p.position.distanceTo(playerPhysics.position) < 2.0) {
             this.playerHealth = Math.max(0, this.playerHealth - p.damage);
             playerHitRegistered = true;
-            this.soundEngine?.playHitSound();
 
             if (this.playerHealth <= 0) {
               this.isPlayerDead = true;
@@ -293,7 +288,8 @@ export class CombatManager {
 
     // 2. Environmental Hazard Damage (e.g. lava zones)
     if (this.hazardZones.length > 0 && !this.isPlayerDead) {
-      const playerLowAltitude = playerPhysics.position.y < 4;
+      const groundY = this.getGroundHeight(playerPhysics.position.x, playerPhysics.position.z);
+      const playerLowAltitude = playerPhysics.position.y < groundY + 6;
       let inHazard = false;
 
       if (playerLowAltitude) {
@@ -312,7 +308,6 @@ export class CombatManager {
         if (this.hazardDamageTimer <= 0) {
           this.playerHealth = Math.max(0, this.playerHealth - 10);
           hazardHit = true;
-          this.soundEngine?.playHitSound();
           this.hazardDamageTimer = 0.5;
 
           if (this.playerHealth <= 0 && !this.isPlayerDead) {
@@ -452,5 +447,10 @@ export class CombatManager {
     this.projectiles = [];
     this.enemies = [];
     this.explosions = [];
+
+    this.playerBoltGeo.dispose();
+    this.enemyBoltGeo.dispose();
+    this.playerBoltMat.dispose();
+    this.enemyBoltMat.dispose();
   }
 }

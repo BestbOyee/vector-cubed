@@ -1,0 +1,238 @@
+# AGENTS.md — Rules & Working Backlog for AI Assistants
+
+This file governs development on the Drone Combat Simulator. Read it **and**
+`docs/architecture.md` before writing code. `docs/architecture.md` is the as-built source of truth;
+this file is how to work on it and what to do next.
+
+---
+
+## 1. Golden rules
+
+1. **NO EXTERNAL ASSETS.** No `.gltf`, `.obj`, `.fbx`, `.png`, `.jpg`, `.mp3`, `.wav`, icon fonts or
+   fetched textures/fonts in `src/`. Geometry is Three.js primitives and procedural deformation;
+   textures come from `src/utils/proceduralTextures.js`; audio, when re-enabled, from
+   `src/audio/EngineSound.js` via the Web Audio API (currently unwired).
+2. **READ BEFORE PATCHING.** Never produce a diff for a file whose current contents you have not
+   seen in this session. If it is missing from context, open it (or ask for it) first. Do not guess
+   line numbers, constants or function signatures.
+3. **CAMERA LOOK-AT STAYS YAW-ONLY.** Chase camera target is `physics.position + (0, 0.8, 0)`;
+   heading comes from `rotation.y` only. Full pitch/roll look-at was tried before and made flight
+   feel inverted. Do not reintroduce it.
+4. **LIFT AND CRUISE STAY DECOUPLED.** `liftForce` is world `+Y`, driven by throttle only.
+   Horizontal motion comes from `horizontalThrustForce` (`cruiseThrustFactor`), with its `Y`
+   component zeroed. Tilting must never cause uncontrolled climb or fall.
+5. **NO DEFENSIVE BLOAT.** Write direct, complete code. No speculative try/catch, no fallback chains
+   for conditions that cannot occur, no abstractions for a single caller. Guard only real failure
+   points (WebGL init, audio context, missing map module).
+6. **NO THIRD-PARTY PHYSICS OR STATE LIBRARIES.** The flight model and the React state shape are
+   intentionally hand-written. Check `package.json` before reaching for any dependency; the current
+   runtime deps are only React, Three, lucide-react and Tailwind.
+7. **NO SILENT SCOPE CREEP.** Do what was asked plus the verification it needs. If a task implies a
+   refactor or a new dependency, flag it first; it does not come free with the fix.
+
+---
+
+## 2. Contracts you must preserve
+
+### 2.1 Map module (`src/maps/types.js`)
+
+Every `src/maps/<id>/index.js` exports `createMapModule({...})` with:
+
+```js
+generateTerrain(scene)                 // -> { mesh, getHeightAt(x,z), noise2D }
+generateProps(scene, THREE, getHeightAt, noise2D)
+                                       // -> { entries: [{ mesh, dispose() }], colliders: [{x,y,z,radius}] }
+generateAtmosphere(scene, THREE, getHeightAt)
+                                       // -> { update(delta, elapsed, playerPos), dispose() }
+generateHazards(scene, THREE)          // -> [{ x, z, radius }]
+dispose(scene, built)                  // removes meshes, disposes geometry/material/textures
+ambienceTrackId                        // string | null
+```
+
+Non-negotiable details:
+
+- `colliders` are **world-space sphere centres** used by `DronePhysics` every frame. A prop without a
+  collider is a bug, not a style choice.
+- Everything added to `scene` must be removable through `dispose(scene, built)`. Texture maps count.
+- `getHeightAt` is the analytic heightfield sampler. Never place props at `y = 0`; never hardcode
+  ground level.
+- Props are instanced (`createInstancedProps` / `createInstancedPropVariants`) for anything repeated
+  more than a handful of times. Do not add 40 `Mesh`es in a loop.
+- Register the module in `src/maps/registry.js` **and** delete its legacy branch from `App.jsx` in
+  the same change. Half-migrated maps are how this project got into its current state.
+
+### 2.2 World scale
+
+- Migrated maps: `ARENA_SIZE = 800`, play radius 390 m, camera far 1000.
+- Legacy maps being removed: 400 m plane, radius 190. Do not add new code that assumes 190 or 200.
+- Anything that maps world space to HUD space must take the active map's extent (currently ±400),
+  not a hardcoded half-extent.
+
+### 2.3 Terrain and ground
+
+- Bolts, probes, enemies, spawn rings and camera collision all need terrain awareness. Any new
+  system that "hits the ground" asks `getHeightAt`, not `y = 0`.
+- Collision responses use the sphere normal, cancel inward velocity, then apply friction. Follow the
+  existing pattern in `DronePhysics.update`.
+
+### 2.4 Tuning constants
+
+- Physics constants live in `DronePhysics` (`cruiseThrustFactor`, `boostMultiplier`, control rates,
+  friction, `arenaRadius`) and chassis numbers in `src/config/dronesConfig.js`.
+- Remember: **top speed ≈ √(maxThrust × cruiseFactor / dragCoeff)**; mass changes acceleration, not
+  top speed. Changing `mass` to "make a drone faster" is wrong.
+- Change one constant at a time, state the before/after in the commit, and update the derived table
+  in `docs/architecture.md` §4.1 if the result changes materially.
+
+### 2.5 Audio
+
+Audio is **disabled** as of 2026-11-30: no `AudioContext` is created, the HUD has no audio controls,
+and `CombatManager` receives no sound engine. `src/audio/EngineSound.js` is retained for a later
+re-add — do not wire it back without an explicit request.
+
+When it returns: one `AudioContext` on first gesture, all one-shots through `masterGain`, methods
+safe to call before `init()` (they early-return on `!this.ready`), no per-frame node allocation, and
+`ambienceTrackId` must actually be consumed by every migrated module.
+
+### 2.6 Lighting & VFX
+
+- Per-map lighting is data, not code: `sunIntensity`, `sunPosition`, `dirLightColor`,
+  `hemiSkyColor`, `hemiGroundColor`, `ambientLight`, `exposure`, `environmentIntensity`,
+  `cloud*` and `particle*` live in `mapsConfig.js`. Add a field there before special-casing in
+  `App.jsx`.
+- Sun and shadow frustum follow the drone (`±110 m`, 2048²). Do not move them back to a fixed world
+  position: the default 10 m ortho box only shadows the spawn point on an 800 m arena.
+- Weather, clouds, stars and lightning go through `utils/atmosphere.js`. Effects must follow the
+  player (wrapping local box for particles, X/Z follow for clouds, camera follow for stars) and use
+  screen-space particle sizes. Do not add square `PointsMaterial`s pinned at the origin — that was
+  the old defect.
+- Sky/environment images are procedural canvas gradients fed through `PMREMGenerator`. No image
+  files, and any new atmosphere system must dispose its geometry, material and sprite textures.
+- Lightning is module-owned. A module atmosphere may expose a numeric `flash` (0–1); App applies a
+  brief exposure kick and otherwise leaves exposure at the map's base value. Do not reintroduce the
+  old global lightning system in `App.jsx`.
+
+---
+
+## 3. How to work in this repo
+
+1. **Orient.** Read `docs/architecture.md` §3–§5 (status, numbers, known defects). Run `git log
+   --oneline -5` to see what landed last.
+2. **Build the baseline.** `npm run build`. It currently passes; a new warning is yours to explain.
+3. **Reproduce before fixing.** Run `npm run dev`, open `http://127.0.0.1:5173/`, and look at the
+   actual scene. HUD text, hull numbers and collision bugs are visible in one screenshot; do not
+   reason about them from code alone.
+4. **Keep the loop cheap.** For anything visual, verify with a screenshot or by flying the map. For
+   pure math (`noise`, `terrainBuilder`, `canyonCarver`), a scratch `node` check is enough. Do not
+   add a test suite unless the task asks for it or physics math is being reworked.
+5. **Check your own change.** `npm run build` must pass. Map changes must be loaded and switched
+   away from at least once (dispose path). Combat changes must be observed over a full
+   respawn/death cycle. Say explicitly what you did not look at.
+6. **Record reality.** If you change a constant, a status, or a known defect, update
+   `docs/architecture.md` in the same change. Stale docs are treated as bugs here.
+
+### Verification checklist (map change)
+
+- [ ] 800² heightfield visible, no flat plane at spawn
+- [ ] props sit on terrain (not floating, not buried)
+- [ ] collider array populated; flying into the landmark stops the drone
+- [ ] spawn (0, 0) is clear of props
+- [ ] switching to another map and back does not error or leak contexts
+- [ ] `npm run build` passes
+
+---
+
+## 4. Current plan (ordered)
+
+The full reasoning, sizes and exit criteria are in `docs/architecture.md` §6. This is the executable
+order. Do **not** start a later phase because it looks more fun; the world is the bottleneck.
+
+### Phase 0 — Correctness pass — ✅ completed 2026-11-30
+- [x] Hull HUD shows 0–100 %, danger threshold relative to max health
+- [x] Default arena is a migrated map, not a flat legacy plane
+- [x] Verdant `particleType: 'snow'` fixed
+- [x] Probes and bolts collide with terrain height, not `y = 0`
+- [x] Renderer/audio/legacy-prop disposal on teardown, StrictMode-safe
+- [x] `types.js` contract comment matches `{entries, colliders}`
+
+Verified by `npm run build` plus a headless run: default load was a migrated map at the time, hull
+reads `100%`, and eight map swaps + a drone swap left one canvas with zero console exceptions.
+
+### Phase 1 — Migrate the remaining arenas (main effort)
+- [x] Shared flora generator: `utils/flora.js`
+- [x] Shared VFX: `utils/atmosphere.js` — player-following particle/cloud/star/lightning systems
+      and the procedural PMREM sky environment (lighting/VFX pass, 2026-11-30)
+- [x] Shared prop generator: `utils/buildings.js` — non-uniform instanced blocks + multi-sphere
+      building colliders (used by cyber)
+- [ ] `arenaRadius` supplied by the map module
+- [x] `verdant` — 800² rolling grass, 480 instanced trees, carved river + water, three landmark
+      clearings (henge, obelisk, great oak), 970 colliders, default arena
+- [x] `volcanic` — 800² obsidian heightfield, ~220 crag colliders, textured lava river,
+      49 hazard zones, lava damage relative to terrain height
+- [x] `jungle` — 800² moss heightfield, 700 instanced teal/violet glow trees with canopy-density
+      clustering, elder-tree and crystal-spire landmarks, 1,408 colliders, module-owned fireflies
+- [x] `cyber` — 800² city floor, ~160 instanced blocks with a procedural neon window atlas,
+      roof caps/parapets, ~25 rooftop pads, ~440 multi-sphere building colliders, 170 m mega-tower
+- [ ] `flooded` (submerged blocks, module-owned water)
+- [x] `storm` — 800² wet-gorge heightfield with rim crags, four buttes and a 62 m monolith;
+      505 colliders; rain, low cloud deck and lightning owned by the module, exposed to App as a
+      `flash` value for the exposure kick
+- [ ] `orbital` (station modules with colliders, star atmosphere, resolved gravity)
+- [ ] Delete every legacy `generateX()` branch from `App.jsx`; registry is the only path
+
+### Phase 2 — Combat at arena scale
+- [ ] Terrain-height enemy spawn ring 120–220 m from player
+- [ ] Explicit AI FSM (`PATROL/SEARCH/CHASE/ATTACK/EVADE`) with LOS + prop avoidance
+- [ ] Projectile sweep against terrain, props and enemies; pooled bolts; impact FX
+- [ ] Collision damage from impact speed
+- [ ] Re-tune engagement radii, bolt speeds, enemy count for 800 m
+- [x] HUD tactical map uses real world coordinates (active arena radius, heading, hostiles, pad)
+- [ ] HUD lead indicator; long-range threat arrows
+
+### Phase 3 — Game loop
+- [ ] `WaveManager` with quota and escalation
+- [ ] Extraction at the (0,0) beacon after clearing the quota
+- [ ] Run states `BRIEFING → ACTIVE → WAVE_CLEAR → EXTRACT → COMPLETE/FAILED` in HUD
+- [ ] Best-run persistence
+
+### Phase 4 — Flight feel & juice
+- [ ] Auto-level and altitude hold wired to the existing `flightMode` state (`G`, `H`)
+- [x] Camera collision against props (done 2026-11-30)
+- [ ] Rotor/arm tilt, boost trail, speed lines, prop wash, hit shake
+- [ ] Re-enable audio (explicit request only): rebuild the `EngineSound` wiring, acceleration-driven
+      pitch, `playAmbience` + `ambienceTrackId`, rotor rebuild on drone change
+- [ ] Proximity warning chevrons + beep
+
+### Phase 5 — Performance & structure
+- [ ] Instance culling/LOD and a collider spatial hash before dense maps land
+- [ ] Code-split `three` and lazy-load HUD; DPR and shadow caps; pause on tab hidden
+- [ ] Split `App.jsx` into `useWorld` / `useFlightLoop`; HUD updates ≤ 10 Hz
+
+### Deferred / do not start
+- Multiplayer, backend, accounts, leaderboards beyond `localStorage`
+- TypeScript migration, state-management library, CSS framework change
+- Any asset pipeline
+
+---
+
+## 5. Session prompt template
+
+When starting a new AI session on this project:
+
+> "Browser-based 3D Drone Combat Simulator: React 18, Three.js 0.186, Vite 5, Tailwind 4, plain JS.
+> Read `docs/architecture.md` and `docs/AGENTS.md` first — they describe the code as-built, including
+> known defects, and hold the ordered plan. Constraints: zero external assets; decoupled lift/cruise
+> flight physics; yaw-only chase camera look-at; map modules follow the `createMapModule` contract
+> with `{entries, colliders}`; 800 m arenas for migrated maps. Do not produce patches for files you
+> have not read. Verify with `npm run build` and by actually loading the map. Continue from the
+> earliest unchecked item in the current phase; if a task implies a refactor or dependency, ask
+> first."
+
+---
+
+## 6. Note on stale phase numbers
+
+Older code comments in `src/maps/arctic/index.js` and `src/maps/dust/index.js` refer to "Phase 3
+realism toolkit" and "Phase 5" atmosphere work. Those labels predate this plan. The current mapping
+is: realism textures → Phase 1 (per-map), atmosphere modules → Phase 1, flight juice → Phase 4,
+performance → Phase 5. Do not invent a phase to match an old comment; update the comment.

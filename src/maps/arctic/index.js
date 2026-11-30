@@ -7,10 +7,12 @@ const ARENA_SIZE = 800;
 const SPAWN_EXCLUSION = { x: 0, z: 0, radius: 35 };
 
 function generateTerrain(scene) {
+  // Rougher than ice so the low sun does not paint a huge specular hotspot
+  // across the snowfield; the sparkle reads better as scattered highlight.
   const material = new THREE.MeshStandardMaterial({
     color: 0xe8f4fb,
-    roughness: 0.25,
-    metalness: 0.1,
+    roughness: 0.55,
+    metalness: 0.05,
   });
 
   const { mesh, getHeightAt } = buildTerrain({

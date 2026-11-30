@@ -6,20 +6,25 @@
  * it never knows the specifics of any individual biome.
  *
  * generateTerrain(scene, THREE)
- *    -> { mesh, getHeightAt(x, z) }
+ *    -> { mesh, getHeightAt(x, z), noise2D }
  *       Builds and adds the ground mesh to the scene.
- *       getHeightAt is used later for prop placement and
- *       (eventually) ground-collision in DronePhysics.
+ *       getHeightAt is used for prop placement, spawning and ground
+ *       collision (player, projectiles, probes).
  *
- * generateProps(scene, THREE, getHeightAt)
- *    -> disposables: Array<Object3D | InstancedMesh>
+ * generateProps(scene, THREE, getHeightAt, noise2D)
+ *    -> { entries: Array<{ mesh, dispose() }>, colliders: Array<{ x, y, z, radius }> }
  *       Builds trees/buildings/rocks/etc, placed using getHeightAt
- *       so they sit correctly on non-flat terrain.
+ *       so they sit correctly on non-flat terrain. Every solid prop must
+ *       add a world-space collision sphere to `colliders`.
  *
- * generateAtmosphere(scene, THREE)
- *    -> { update(delta, elapsed), dispose() }
+ * generateAtmosphere(scene, THREE, getHeightAt)
+ *    -> { update(delta, elapsed, playerPos), dispose(), flash? }
  *       Particles, fog pulse, lightning, sky dome, clouds — anything
- *       that needs a per-frame update.
+ *       that needs a per-frame update. getHeightAt is the terrain sampler,
+ *       for effects that must sit at ground level (lava glow, ground mist);
+ *       playerPos lets player-following effects (fireflies) stay centred.
+ *       Optional `flash` (0..1) lets App drive a tone-mapping exposure kick
+ *       for module-owned lightning.
  *
  * generateHazards(scene, THREE)
  *    -> hazardZones: Array<{ x, z, radius, type }>
@@ -28,7 +33,7 @@
  * ambienceTrackId: string | null
  *    Passed to EngineSound.playAmbience(trackId).
  *
- * dispose(scene)
+ * dispose(scene, built)
  *    Tears down everything this module added (called on map switch).
  */
 
@@ -37,8 +42,8 @@
 // during the Phase 2 migration.
 export function createMapModule(overrides = {}) {
     return {
-      generateTerrain: () => ({ mesh: null, getHeightAt: () => 0 }),
-      generateProps: () => [],
+      generateTerrain: () => ({ mesh: null, getHeightAt: () => 0, noise2D: () => 0 }),
+      generateProps: () => ({ entries: [], colliders: [] }),
       generateAtmosphere: () => ({ update: () => {}, dispose: () => {} }),
       generateHazards: () => [],
       ambienceTrackId: null,
