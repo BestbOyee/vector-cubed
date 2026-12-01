@@ -1,6 +1,6 @@
 # Drone Combat Simulator — Architecture & Build Plan
 
-**Status checked:** 2026-11-30 on the current working tree (`npm run build` passes).
+**Status checked:** 2026-12-01 on the current working tree (`npm run build` passes).
 This document describes the code **as it exists**, not as it was originally intended. Where the
 previous draft of this document and the code disagreed, the code wins and the difference is called
 out in §5. Keep it that way: re-verify before trusting any number here.
@@ -17,7 +17,7 @@ everything that moves.
 
 Stack: **React 18.3 · Three.js 0.186 · Vite 5.4 · Tailwind CSS 4** (via `@tailwindcss/vite`) ·
 lucide-react icons. Plain JavaScript, JSX, no TypeScript, no test runner, no linter config.
-Production bundle is a single ~991 kB chunk (268 kB gzip).
+Production bundle is a single ~1,002 kB chunk (271 kB gzip).
 
 ---
 
@@ -30,7 +30,7 @@ Production bundle is a single ~991 kB chunk (268 kB gzip).
 │   └── AGENTS.md                # rules, contracts, ordered backlog
 ├── public/
 ├── src/
-│   ├── App.jsx                  # ~647 lines: scene bootstrap, world build, render loop, UI state
+│   ├── App.jsx                  # ~541 lines: scene bootstrap, world build, render loop, UI state
 │   ├── main.jsx
 │   ├── index.css
 │   ├── audio/
@@ -42,7 +42,7 @@ Production bundle is a single ~991 kB chunk (268 kB gzip).
 │   │   └── mapsConfig.js        # 10 arena definitions: lighting, fog, particleType, gravityScale…
 │   ├── maps/
 │   │   ├── types.js             # createMapModule() factory + contract comments
-│   │   ├── registry.js          # 8 modules; flooded/orbital still legacy
+│   │   ├── registry.js          # all 10 arena modules
 │   │   ├── verdant/index.js     # 800² grass, river, 480 trees, henge/obelisk/oak, 970 colliders
 │   │   ├── canyon/index.js      # 800² carved chasm, 974 prop colliders, 4 buttes
 │   │   ├── arctic/index.js      # 800² icy heightfield, 260 spires + 180 boulders
@@ -50,11 +50,13 @@ Production bundle is a single ~991 kB chunk (268 kB gzip).
 │   │   ├── volcanic/index.js    # 800² obsidian, crags, textured lava river + 49 hazard zones
 │   │   ├── jungle/index.js      # 800² moss, 700 glow trees, elder tree + crystal spire, 1408 colliders
 │   │   ├── cyber/index.js       # 800² city, ~160 instanced blocks + 170 m mega-tower, ~440 colliders
-│   │   └── storm/index.js       # 800² wet gorge, rim crags + buttes + monolith, module weather
+│   │   ├── storm/index.js       # 800² wet gorge, rim crags + buttes + monolith, module weather
+│   │   ├── flooded/index.js     # 800² drowned city, 920 m water, twin-tower bridge, module weather
+│   │   └── orbital/index.js     # 390 m octagon deck, station blocks + planet, 360 m arena
 │   ├── physics/
 │   │   ├── DronePhysics.js      # flight model, terrain/wall/arena/prop collision
 │   │   ├── CombatManager.js     # 3 AI drones, projectiles, damage, hazards, respawn, explosions
-│   │   └── ProbeManager.js      # ejectable sensor probes (ballistic, y=0 ground)
+│   │   └── ProbeManager.js      # ejectable sensor probes (ballistic, terrain-aware ground)
 │   └── utils/
 │       ├── noise.js             # seeded 2D simplex + fbm + sampleHeight
 │       ├── terrainBuilder.js    # buildTerrain (PlaneGeometry heightfield) + scatterOnTerrain
@@ -66,11 +68,8 @@ Production bundle is a single ~991 kB chunk (268 kB gzip).
 │       ├── flora.js             # shared instanced tree geometries, props and colliders
 │       ├── buildings.js         # instanced box blocks + multi-sphere building colliders
 │       ├── atmosphere.js        # player-following particles/clouds/stars/lightning + sky PMREM env
-│       ├── skyDome.js           # inverted vertex-colored sphere, radius 600
-│       └── pbrTextures.js       # legacy flat-ground noise texture fallback
+│       └── skyDome.js           # inverted vertex-colored sphere, radius 600
 ```
-
-No `src/maps/flooded|orbital` directories exist yet.
 
 ---
 
@@ -82,10 +81,10 @@ No `src/maps/flooded|orbital` directories exist yet.
 | Chase/FPV camera | ✅ Working | Spring-damper, FOV-on-speed, terrain + prop pull-in |
 | Combat | ✅ Working | 3 enemies, traveling bolts, aim assist, damage, respawn, explosions |
 | AI | ⚠️ Minimal | Distance-gated chase + orbit patrol; **no state machine, no LOS, no terrain avoidance** |
-| Map modules | ⚠️ 8 of 10 | verdant, canyon, arctic, dust, volcanic, jungle, cyber, storm are 800² heightfields; 2 maps are flat 400² planes |
-| Legacy props | ❌ No collision | Buildings/rocks on unmigrated maps are visual only; drone flies through them |
-| Terrain materials | ⚠️ Uneven | verdant, canyon, volcanic, jungle, cyber, storm use procedural PBR + slope colors; arctic/dust are flat colors |
-| Atmosphere | ✅ Improved | Soft player-following particle fields, clouds, stars and lightning; per-map tints/counts; volcanic lava glow is module-owned |
+| Map modules | ✅ 10 of 10 | all arenas are registered modules: eight 800² heightfields plus a flooded heightfield and a 390 m station deck |
+| Prop collision | ✅ | Every solid prop in all 10 modules has a world-space collider; no legacy generation branch remains |
+| Terrain materials | ⚠️ Uneven | seven modules use procedural PBR/vertex colours, orbital uses a generated deck atlas; arctic/dust still use flat-colour heightfields |
+| Atmosphere | ✅ Improved | Soft player-following particle fields, clouds and lightning; per-map tints/counts; jungle/storm/flooded/orbital own their atmosphere |
 | Lighting | ✅ | Per-map sun angle/colour/intensity, hemisphere bounce, exposure and a 220 m shadow frustum that follows the drone |
 | Audio | ❌ Removed | No AudioContext, no audio UI, no engine calls; `src/audio/EngineSound.js` kept for a later re-add |
 | HUD | ✅ | Compass, hull percentage, telemetry, radar and the world-projected tactical map work |
@@ -93,10 +92,9 @@ No `src/maps/flooded|orbital` directories exist yet.
 | Game loop | ❌ Not built | Endless 3-drone respawn skirmish, no waves, no win condition, no extraction |
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
 
-**Playable today:** verdant, canyon, arctic, dust, volcanic, jungle, cyber, storm — verdant is the
-default arena. All eight still fight 3 enemies spawned near the world origin. verdant, canyon,
-volcanic, jungle, cyber and storm have environmental texture work; arctic and dust still use flat
-ground colours.
+**Playable today:** all ten arenas — verdant is the default. Every map still fights 3 enemies spawned
+near the world origin. Eight have environmental texture work; arctic and dust still use flat ground
+colours on their heightfields.
 
 ---
 
@@ -120,7 +118,7 @@ collision → arena wall → prop spheres → attitude lerp.
   - Terrain: finite-difference normal over ±0.5 m. `n.y ≥ 0.5` = floor (snap, cancel inward
     velocity, ×0.92 friction); `n.y < 0.5` = wall (push out along horizontal normal, cancel inward
     velocity).
-  - Arena: radial wall at `arenaRadius` (390 m for migrated maps, 190 m for legacy).
+  - Arena: radial wall at the module's `arenaRadius` (390 m default; orbital 360 m).
   - Props: sphere-vs-sphere against `propColliders`, drone radius 1.0 m. O(n) per frame, no
     broadphase (≈1 000 checks/frame on canyon).
 - **Tuning is non-obvious:** top speed is set by `maxThrust / dragCoeff`; mass only changes
@@ -154,8 +152,10 @@ Controls: `W/S` throttle, `↑/↓` pitch, `←/→` roll, `A/D` yaw, `Shift` bo
 
 - Player: **1000 HP**, 20 damage per enemy bolt, 3 s respawn at origin. The HUD renders this as a
   percentage of the max (0–100 %).
-- Enemies: 3, 60 HP each, 20 damage per player bolt (3 hits), 6 s respawn at their fixed patrol
-  centers. IDs/positions are hardcoded near origin: `(45,12,-60)`, `(-55,16,-80)`, `(0,18,-120)`.
+- Enemies: 3, 60 HP each, 20 damage per player bolt (3 hits), 6 s respawn. Initial placement and
+  every respawn use a 120–220 m ring around the player at `getGroundHeight(x,z) + 15`, biased inward
+  near the arena edge and clamped inside `arenaRadius − 40`. The patrol center is the spawn point, so
+  there are no hardcoded arena positions.
 - Player bolt 135 m/s, 0.16 s cooldown, 2.2 s life; enemy bolt 70 m/s, 2.2–3.6 s cooldown, ±0.06
   rad spread.
 - Aim assist: snaps to the nearest live enemy within a **24°** cone and **115 m**.
@@ -170,7 +170,7 @@ Controls: `W/S` throttle, `↑/↓` pitch, `←/→` roll, `A/D` yaw, `Shift` bo
 
 ### 4.4 Maps — `src/config/mapsConfig.js` + `src/maps/`
 
-10 maps are listed in the HUD. Eight are migrated:
+10 maps are listed in the HUD. All ten are migrated:
 
 | Map | Terrain | Props | Colliders | Material |
 |---|---|---|---|---|
@@ -182,19 +182,17 @@ Controls: `W/S` throttle, `↑/↓` pitch, `←/→` roll, `A/D` yaw, `Shift` bo
 | jungle | 800², 200 seg, amplitude 11 | 700 instanced glow trees (teal + violet) + elder tree + 6-shard crystal spire | 1408 | procedural `grass` PBR + slope colors; emissive canopies; module fireflies |
 | cyber | 800², 160 seg, amplitude 3.5 | ~160 instanced blocks + roof caps/neon rims + ~25 rooftop pads + 170 m mega-tower | ~440 | procedural `rock` PBR + slope colors; procedural neon facade atlas (albedo + emissive) |
 | storm | 800², 220 seg, amplitude 9, carved gorge (−45 m, centerline x≈−170) | ~320 crags + 4 buttes + a 62 m monolith | ~505 | procedural `rock` PBR + slope/depth colors; module rain/clouds/lightning |
-
-The other two (**orbital, flooded**) still run through `App.jsx`'s legacy
-branch: a flat **400×400** `PlaneGeometry` at y=0, `arenaRadius = 190`, and 25–45 individually-added
-prop meshes with **no colliders at all**. Their `propType` strings are: `stationModules`,
-`floodedBuildings`.
+| flooded | 800², 180 seg, drowned basin with five raised islands | ~110 instanced city blocks + antennas/warning lights + twin-tower bridge | ~372–382 | procedural wet rock + slope/depth colors; facade atlas; module water/rain/mist |
+| orbital | 390 m octagonal deck (360 m arena), height 0 | 20 truss towers + 6 solar arrays + 8 habitat modules + 92 m control tower + 30 crates | ~180 | generated deck atlas; module stars/planet |
 
 `MAPS[0]` is Verdant Park and it is also the default (`DEFAULT_ARENA_ID = 'verdant'`), so the
-first load is a real heightfield with trees. Orbit's `gravityScale` is `0.35`, not 0.0.
+first load is a real heightfield with trees. Orbit's `gravityScale` is `0.35` (documented
+low-gravity, not true zero-G).
 
 Map module contract (`src/maps/types.js`): `generateTerrain` → `{mesh, getHeightAt, noise2D}`,
 `generateProps` → `{entries, colliders}`, `generateAtmosphere` → `{update(delta, elapsed, playerPos), dispose}`,
-`generateHazards` → `[{x,z,radius}]`, `dispose(scene, built)`. The contract comment in `types.js`
-matches the code (`{entries, colliders}`) and documents the optional third `getHeightAt` argument to
+`generateHazards` → `[{x,z,radius}]`, `dispose(scene, built)`, optional `arenaRadius` (default 390).
+The contract comment matches the code and documents the optional third `getHeightAt` argument to
 `generateAtmosphere`.
 
 ### 4.5 Terrain toolkit — `src/utils/`
@@ -229,8 +227,8 @@ death/respawn overlay, red damage flash.
 Radar is heading-up: `70 px` radius, `0.55 px/m` → **127 m** range; pips outside 5–135 px are
 clipped. This is correct but short-ranged for a 390 m arena.
 
-The tactical map plots world X/Z onto a square using the active `arenaRadius` (390 m migrated,
-190 m legacy), +Z up, with the player's heading arrow, every hostile's real position and the pad
+The tactical map plots world X/Z onto a square using the active map's `arenaRadius` (390 m default,
+360 m orbital), +Z up, with the player's heading arrow, every hostile's real position and the pad
 at the origin. It is 600×500 and rendered through a portal to `document.body`: the left panel's
 `backdrop-filter` creates a containing block that breaks `position: fixed` for nested children.
 
@@ -255,7 +253,7 @@ The sky dome (radius 600, vertex-coloured, `fog:false`) follows the camera on X/
 gradient does not slip away at the arena edge.
 
 Weather VFX helpers live in `utils/atmosphere.js`. App uses them for maps that do not own their
-weather; jungle and storm build their own fields inside `generateAtmosphere`:
+weather; jungle, storm, flooded and orbital build their own atmosphere:
 
 - **Particles** (`pollen`, `snow`, `rain`, `embers`, `dust`, `motes`, `fireflies`): canvas sprite
   textures, `sizeAttenuation:false` (screen-space pixel sizes, so a flake passing near the camera
@@ -263,9 +261,10 @@ weather; jungle and storm build their own fields inside `generateAtmosphere`:
   player each frame and wraps at its edges. Per-map colour/count/size overrides live in
   `mapsConfig.js`. Jungle does not use the global fireflies: its module owns two tinted firefly
   fields, updated with the `playerPos` argument now passed to `generateAtmosphere.update`.
-- **Clouds**: soft puffs in a fixed world-height band (82–134 m) that follow the player on X/Z;
-  `cloudCount: 0` disables the layer (volcanic, orbital, jungle, storm).
-- **Stars**: additive point shell that follows the camera (orbital only).
+- **Clouds**: soft puffs in a world-height band (default 82–134 m, module-overridable) that follow
+  the player on X/Z; `cloudCount: 0` disables the global layer (volcanic, orbital, jungle, storm,
+  flooded).
+- **Stars**: additive point shell that follows the camera; created by the orbital module.
 - **Lightning**: `createLightningFlash` is a `PointLight` in physical candela (~30 000 at flash
   peak) with a double-pulse decay. It is owned by the storm module, not App. The module exposes an
   optional numeric `flash` (0–1) on its atmosphere; App turns that into a tone-mapping exposure kick
@@ -273,14 +272,16 @@ weather; jungle and storm build their own fields inside `generateAtmosphere`:
 - Volcanic owns its lava bounce: four flickering orange `PointLight`s along the channel, created in
   that module's `generateAtmosphere` (which receives `getHeightAt` as a third argument). Jungle owns
   its teal/violet firefly fields in the same module atmosphere. Storm owns 2,200 rain sprites, a low
-  560-puff cloud deck and the lightning light.
+  560-puff cloud deck and the lightning light. Flooded owns a 920 m water plane at y=2.2 (animated
+  normal map), 900 rain sprites and a mist deck. Orbital owns its star shell and a procedural planet
+  backdrop.
 
 ### 4.9 Frame order — `App.jsx`
 
 `physics.update` (skipped while dead) → `probeManager.update` → `combatManager.update` → sync drone
-mesh + rotor spin → map atmosphere → clouds → particles → stars → lightning/exposure → fog pulse →
-camera → sun/shadow follow → sky-dome follow → beacon fade → telemetry/combat `setState` at 60 Hz →
-render.
+mesh + rotor spin → map atmosphere (weather, water, stars, lightning `flash` → exposure) → global
+clouds → particles → fog pulse → camera → sun/shadow follow → sky-dome follow → beacon fade →
+telemetry/combat `setState` at 60 Hz → render.
 
 React state is pushed every frame (two `setState` calls), which forces a HUD re-render at frame
 rate. Fine today; watch it when adding HUD complexity.
@@ -289,7 +290,7 @@ rate. Fine today; watch it when adding HUD complexity.
 
 ## 5. Known defects & fidelity gaps
 
-### 5.1 Fixed in the 2026-11-30 passes (Phase 0 + map migrations)
+### 5.1 Fixed in the 2026-11-30/12-01 passes (Phase 0 + map migrations)
 
 - Hull HUD renders `ceil(health / maxHealth * 100)%` and colours red at ≤ 40 % of max, not at 40 HP.
 - Default arena is a migrated map (canyon in the Phase 0 pass; now verdant after its migration).
@@ -325,6 +326,20 @@ rate. Fine today; watch it when adding HUD complexity.
   module atmosphere; the module exposes a 0–1 `flash` value that App turns into the exposure kick
   (verified peak exposure 1.77, back to 1.30). The legacy `generateCanyonWalls` function and the
   global lightning system are gone.
+- Flooded migrated: 800² drowned-basin heightfield with five raised islands and a 920 m water plane
+  at y=2.2. ~110 instanced city blocks (372–382 colliders, layout varies per load), warning lights,
+  antennas and a twin-tower skybridge landmark. Rain, mist and the animated water belong to the
+  module; the legacy `generateFloodedBuildings` function and hardcoded 400 m water plane are gone.
+- Orbital migrated: a 390 m octagonal deck (360 m play radius) with a generated panel/hazard atlas,
+  20 perimeter truss towers, six solar arrays, eight habitat modules, a 92 m control tower and 30
+  cargo crates (180 colliders). Stars and a procedural planet are module-owned; `gravityScale` stays
+  at the documented 0.35 low-gravity value. The legacy `generateStationModules` function, flat ground
+  plane and global star field are gone.
+- All ten arenas now come from `registry.js`; `App.jsx` has no biome-specific generation, no flat
+  400² plane, no `propType`/`hasWater`/`skyboxStars` branches, and no `pbrTextures` fallback.
+- Enemy placement no longer hardcodes positions near origin: initial spawns and respawns use a
+  120–220 m ring around the player at terrain +15, biased inward near the edge and clamped inside
+  `arenaRadius − 40`.
 - Hazard damage is relative to the local ground height (within 6 m of the channel floor) rather than
   absolute `y < 4`, so lava threatens low flight on a heightfield without damaging high passes.
 - HUD damage flash now clears after 200 ms: the timer is no longer cancelled when the one-frame
@@ -348,13 +363,10 @@ rate. Fine today; watch it when adding HUD complexity.
 
 | # | Area | Defect | Location |
 |---|---|---|---|
-| 1 | AI | No FSM, no LOS, no terrain/prop avoidance; hardcoded spawns unrelated to arena | `CombatManager.js:38-47` |
-| 2 | Legacy maps | 2 maps: flat 400² plane at y=0, props scattered in a 300² square with no colliders, half-size arena | `App.jsx` §4 |
-| 3 | Flight assists | `flightMode` state plumbed to HUD but never read or rendered | `App.jsx`, `HUD.jsx:13` |
-| 4 | Colliders | O(n) sphere loop; no broadphase as prop counts grow | `DronePhysics.js:185` |
-| 5 | Bundle | Single ~991 kB chunk, three.js included eagerly | build output |
-| 6 | Water | Flooded water is a hardcoded 400² plane 5 cm above the flat ground; only half the intended arena size | `App.jsx` §4 |
-| 7 | Orbit | `gravityScale 0.35` (docs/roadmap say zero-G) and a plain flat ground plane instead of station decking | `mapsConfig.js` |
+| 1 | AI | No FSM, no LOS, no terrain/prop avoidance; patrol altitude can clip hills | `CombatManager.js` |
+| 2 | Flight assists | `flightMode` state plumbed to HUD but never read or rendered | `App.jsx`, `HUD.jsx:13` |
+| 3 | Colliders | O(n) sphere loop; no broadphase (up to 1,408 spheres on jungle) | `DronePhysics.js:185` |
+| 4 | Bundle | Single ~1,002 kB chunk, three.js included eagerly | build output |
 
 Ordered by "how badly they break the current experience", not file order.
 
@@ -362,10 +374,8 @@ Ordered by "how badly they break the current experience", not file order.
 
 ## 6. Build plan
 
-Rationale: the world is the bottleneck. Combat, AI and progression cannot be tuned meaningfully
-while 2 of 10 arenas are flat, collisionless, half-scale test planes. Phase 0 has landed, so finish
-the world next, then make combat respect that world, then add the game loop, then polish feel, then
-harden performance.
+Rationale: the world is the bottleneck. All ten arenas are now real, collidable spaces, so combat
+can be tuned for that scale next, then the game loop, then feel, then performance hardening.
 
 Sizes are relative effort, not calendar estimates: **S** = one focused session, **M** = several,
 **L** = a multi-session chunk.
@@ -391,10 +401,10 @@ below is the acceptance record.
 **Exit criteria:** `npm run build` clean; hull reads 0–100 %; switching all 10 maps three times
 does not exhaust WebGL contexts; probes and bolts land on hills.
 
-### Phase 1 — Finish the world: migrate the remaining arenas (L) — the main event
+### Phase 1 — Finish the world: migrate the remaining arenas (L) — ✅ completed 2026-12-01
 
-Migrate in this order, each as its own `src/maps/<id>/index.js`, registered in `registry.js` and
-then removed from the legacy branch in `App.jsx`:
+Each arena is its own `src/maps/<id>/index.js`, registered in `registry.js`; `App.jsx` has no
+per-biome branch left:
 
 1. **verdant** — ✅ migrated 2026-11-30: 800² rolling grass, `createTerrainMaterial('grass')`,
    480 instanced trees with trunk+canopy colliders, a carved meandering river with a water ribbon,
@@ -409,13 +419,16 @@ then removed from the legacy branch in `App.jsx`:
 4. **cyber** — ✅ migrated 2026-11-30: 800² city floor, ~160 instanced blocks with a procedural
    neon window atlas, roof caps/parapets, ~25 rooftop pads, multi-sphere building colliders, and a
    170 m mega-tower landmark. Legacy `generateCyberBuildings` removed.
-5. **flooded** — half-submerged blocks, water plane owned by the module at its own height with the
-   correct size, collision for exposed structures.
+5. **flooded** — ✅ migrated 2026-12-01: 800² drowned-basin heightfield, five islands, a 920 m
+   module-owned water plane at y=2.2, ~110 instanced half-submerged blocks, a twin-tower skybridge,
+   and module rain/mist (372–382 colliders). Legacy generator and water plane removed.
 6. **storm** — ✅ migrated 2026-11-30: 800² wet-gorge heightfield, rim crags, buttes and monolith,
    module-owned rain/clouds/lightning with an optional `flash` value consumed by App. Legacy
    `generateCanyonWalls` and the global lightning system removed.
-7. **orbital** — station modules with colliders, star field as atmosphere, `gravityScale` per the
-   design decision (0.0 true zero-G or documented 0.35), and a defined play volume.
+7. **orbital** — ✅ migrated 2026-12-01: 390 m octagonal station deck with a 360 m play radius,
+   20 perimeter towers, six solar arrays, eight habitat modules, a 92 m control tower, 30 crates
+   (180 colliders), plus module-owned stars and a procedural planet. 0.35 low gravity is the
+   documented design value, not true zero-G.
 
 Shared work created along the way, so maps stop duplicating code:
 
@@ -424,21 +437,22 @@ Shared work created along the way, so maps stop duplicating code:
   multi-sphere colliders.
 - `src/utils/atmosphere.js` — ✅ soft particle/cloud/star/lightning systems that follow the player,
   plus the procedural PMREM sky environment used by every map (lighting/VFX pass 2026-11-30).
-- `arenaRadius` becomes a property of the map module (default 390) instead of `activeMapModule ? 390 : 190`.
-- Delete each legacy `generateX()` from `App.jsx` as its map is migrated; finish with no `propType`
-  branches left.
+- `arenaRadius` is a property of the map module (default 390; orbital 360) — ✅ done.
+- Each legacy `generateX()` and the `propType`/`hasWater`/`skyboxStars` branches are gone from
+  `App.jsx`; `registry.js` is the only path — ✅ done.
 
-**Definition of done per map:** 800² heightfield; `getHeightAt` used for props and spawn; every
-solid prop has a collider; at least one landmark readable from the air; atmosphere owned by the
-module; dispose verified by switching away; no `y = 0` assumptions; 60 fps in the chase camera.
+**Definition of done per map:** 800² heightfield or defined deck; `getHeightAt` used for props and
+spawn; every solid prop has a collider; at least one landmark readable from the air; atmosphere
+owned by the module; dispose verified by switching away; no `y = 0` assumptions; 60 fps in the
+chase camera.
 
-**Exit criteria:** all 10 maps load from `registry.js`, `App.jsx` has no per-biome generation code,
-no flat 400² ground remains, and the HUD arena list has no "flat test plane" entry.
+**Exit criteria:** ✅ all 10 maps load from `registry.js`, `App.jsx` has no per-biome generation
+code, no flat 400² ground remains, and the HUD arena list has no "flat test plane" entry.
 
 ### Phase 2 — Combat that respects the world and the scale (M/L)
 
-1. **Enemy placement:** spawn on a ring 120–220 m from the player at terrain height + 15 m; clamp
-   inside `arenaRadius − 40`. No hardcoded origins.
+1. **Enemy placement:** ✅ spawn on a ring 120–220 m from the player at terrain height + 15 m; clamp
+   inside `arenaRadius − 40`; re-ring on every respawn. No hardcoded origins.
 2. **Real AI FSM:** `PATROL → SEARCH → CHASE → ATTACK → EVADE` with explicit transitions
    (distance, LOS, health, cooldown). Add terrain raycasts and prop avoidance so enemies never
    enter geometry; add a `PITCH` clamp so they bank believably.
@@ -490,7 +504,7 @@ audibly differs per map.
   colliders before any map exceeds ~2 000 colliders.
 - Split the bundle: `three` in its own chunk, lazy-load the HUD; cap device pixel ratio; scale
   shadow map by device; pause the loop on `visibilitychange`.
-- Split the ~647-line `App.jsx`: `useWorld(map, drone)` hook for build/dispose, `useFlightLoop()`,
+- Split the ~541-line `App.jsx`: `useWorld(map, drone)` hook for build/dispose, `useFlightLoop()`,
   and keep the component as UI composition. No behaviour change.
 - Move per-frame telemetry out of React state or throttle it to ~10 Hz.
 - Optional, only when physics/terrain math starts changing: add Vitest for pure modules
@@ -510,15 +524,13 @@ audibly differs per map.
 
 ## 7. Risks / things that will bite
 
-- **Scale drift:** legacy 400 m maps and migrated 800 m maps coexist. Anything measured in "map
-  fraction" (HUD map, radar, spawn rings) must use the active map's real extent.
-- **Collider growth:** sphere list is O(n) with ~1 000 entries today; a city map with 30 instanced
-  blocks × multi-sphere colliders will cross that. Add the spatial hash in the same PR as the first
-  dense map.
+- **Scale drift:** play radius is module-owned (390 m default, 360 m orbital), not uniform. Anything
+  measured in "map fraction" (HUD map, radar, spawn rings) must use the active module's value.
+- **Collider growth:** sphere list is O(n) with up to 1,408 entries today; a denser city map will
+  cross 2,000. Add the spatial hash before that, not after the frame rate drops.
 - **StrictMode:** dev mounts effects twice; without the Phase 0 cleanup guard you get two renderers,
   two audio contexts and doubled AI.
-- **Single-chunk bundle:** already ~991 kB; adding two more map modules with textures/geometry code
-  will grow it. Code-split before Phase 1 is finished, not after.
-- **Docs drift is the default outcome.** The previous draft of this file described green player
-  lasers, 100 HP, zero-G orbit and a 100 % migrated map set. None were true. Update §3–§5 whenever
-  behavior changes; treat a stale number as a bug.
+- **Single-chunk bundle:** already ~1,002 kB. Code-split before adding more map content.
+- **Docs drift is the default outcome.** The previous draft described green player lasers, 100 HP,
+  zero-G orbit and flat test planes as shipped. Update §3–§5 whenever behavior changes; treat a
+  stale number as a bug.

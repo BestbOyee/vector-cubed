@@ -47,6 +47,7 @@ generateAtmosphere(scene, THREE, getHeightAt)
 generateHazards(scene, THREE)          // -> [{ x, z, radius }]
 dispose(scene, built)                  // removes meshes, disposes geometry/material/textures
 ambienceTrackId                        // string | null
+arenaRadius                            // number, default 390
 ```
 
 Non-negotiable details:
@@ -58,15 +59,19 @@ Non-negotiable details:
   ground level.
 - Props are instanced (`createInstancedProps` / `createInstancedPropVariants`) for anything repeated
   more than a handful of times. Do not add 40 `Mesh`es in a loop.
-- Register the module in `src/maps/registry.js` **and** delete its legacy branch from `App.jsx` in
-  the same change. Half-migrated maps are how this project got into its current state.
+- Register the module in `src/maps/registry.js`; every arena comes from the registry now, with no
+  legacy branch in `App.jsx`. Half-migrated maps are how this project got into its current state.
+- `arenaRadius` belongs to the module. Use 390 unless the playable surface is smaller (orbital is
+  360); never reintroduce a global `migrated ? 390 : 190` switch.
 
 ### 2.2 World scale
 
-- Migrated maps: `ARENA_SIZE = 800`, play radius 390 m, camera far 1000.
-- Legacy maps being removed: 400 m plane, radius 190. Do not add new code that assumes 190 or 200.
-- Anything that maps world space to HUD space must take the active map's extent (currently ±400),
-  not a hardcoded half-extent.
+- Map modules: `ARENA_SIZE = 800`, play radius from `module.arenaRadius` (390 default, 360 orbital),
+  camera far 1000.
+- Anything that maps world space to HUD space must take the active map's extent, not a hardcoded
+  half-extent.
+- Orbital uses a 390 m octagonal deck with a 360 m play radius; its `gravityScale` is the documented
+  0.35 low-gravity value, not true zero-G.
 
 ### 2.3 Terrain and ground
 
@@ -106,6 +111,9 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   player (wrapping local box for particles, X/Z follow for clouds, camera follow for stars) and use
   screen-space particle sizes. Do not add square `PointsMaterial`s pinned at the origin — that was
   the old defect.
+- A module may own its atmosphere instead: jungle/storm/flooded/orbital create their own fields and
+  `update(delta, elapsed, playerPos)` receives the drone position. Flooded also owns its water plane
+  and orbital its stars/planet; dispose every texture, geometry and material with the module.
 - Sky/environment images are procedural canvas gradients fed through `PMREMGenerator`. No image
   files, and any new atmosphere system must dispose its geometry, material and sprite textures.
 - Lightning is module-owned. A module atmosphere may expose a numeric `flash` (0–1); App applies a
@@ -133,7 +141,7 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
 
 ### Verification checklist (map change)
 
-- [ ] 800² heightfield visible, no flat plane at spawn
+- [ ] 800² heightfield or defined deck visible, no flat plane at spawn
 - [ ] props sit on terrain (not floating, not buried)
 - [ ] collider array populated; flying into the landmark stops the drone
 - [ ] spawn (0, 0) is clear of props
@@ -158,13 +166,13 @@ order. Do **not** start a later phase because it looks more fun; the world is th
 Verified by `npm run build` plus a headless run: default load was a migrated map at the time, hull
 reads `100%`, and eight map swaps + a drone swap left one canvas with zero console exceptions.
 
-### Phase 1 — Migrate the remaining arenas (main effort)
+### Phase 1 — Migrate the remaining arenas — ✅ completed 2026-12-01
 - [x] Shared flora generator: `utils/flora.js`
 - [x] Shared VFX: `utils/atmosphere.js` — player-following particle/cloud/star/lightning systems
       and the procedural PMREM sky environment (lighting/VFX pass, 2026-11-30)
 - [x] Shared prop generator: `utils/buildings.js` — non-uniform instanced blocks + multi-sphere
-      building colliders (used by cyber)
-- [ ] `arenaRadius` supplied by the map module
+      building colliders (used by cyber, flooded and orbital)
+- [x] `arenaRadius` supplied by the map module (390 default, orbital 360)
 - [x] `verdant` — 800² rolling grass, 480 instanced trees, carved river + water, three landmark
       clearings (henge, obelisk, great oak), 970 colliders, default arena
 - [x] `volcanic` — 800² obsidian heightfield, ~220 crag colliders, textured lava river,
@@ -173,15 +181,20 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       clustering, elder-tree and crystal-spire landmarks, 1,408 colliders, module-owned fireflies
 - [x] `cyber` — 800² city floor, ~160 instanced blocks with a procedural neon window atlas,
       roof caps/parapets, ~25 rooftop pads, ~440 multi-sphere building colliders, 170 m mega-tower
-- [ ] `flooded` (submerged blocks, module-owned water)
+- [x] `flooded` — 800² drowned basin with five islands, 920 m module-owned water at y=2.2,
+      ~110 instanced half-submerged blocks, twin-tower skybridge, 372–382 colliders, module
+      rain/mist
 - [x] `storm` — 800² wet-gorge heightfield with rim crags, four buttes and a 62 m monolith;
       505 colliders; rain, low cloud deck and lightning owned by the module, exposed to App as a
       `flash` value for the exposure kick
-- [ ] `orbital` (station modules with colliders, star atmosphere, resolved gravity)
-- [ ] Delete every legacy `generateX()` branch from `App.jsx`; registry is the only path
+- [x] `orbital` — 390 m octagonal deck (360 m play radius), 20 truss towers, six solar arrays,
+      eight habitat modules, 92 m control tower, 30 crates, 180 colliders, module-owned stars and
+      planet; 0.35 low gravity documented
+- [x] Delete every legacy `generateX()` branch from `App.jsx`; registry is the only path
 
 ### Phase 2 — Combat at arena scale
-- [ ] Terrain-height enemy spawn ring 120–220 m from player
+- [x] Terrain-height enemy spawn ring 120–220 m from player, clamped to `arenaRadius − 40`,
+      re-rung on respawn
 - [ ] Explicit AI FSM (`PATROL/SEARCH/CHASE/ATTACK/EVADE`) with LOS + prop avoidance
 - [ ] Projectile sweep against terrain, props and enemies; pooled bolts; impact FX
 - [ ] Collision damage from impact speed
@@ -223,16 +236,7 @@ When starting a new AI session on this project:
 > Read `docs/architecture.md` and `docs/AGENTS.md` first — they describe the code as-built, including
 > known defects, and hold the ordered plan. Constraints: zero external assets; decoupled lift/cruise
 > flight physics; yaw-only chase camera look-at; map modules follow the `createMapModule` contract
-> with `{entries, colliders}`; 800 m arenas for migrated maps. Do not produce patches for files you
+> with `{entries, colliders}`; all 10 arenas come from `registry.js`. Do not produce patches for files you
 > have not read. Verify with `npm run build` and by actually loading the map. Continue from the
 > earliest unchecked item in the current phase; if a task implies a refactor or dependency, ask
 > first."
-
----
-
-## 6. Note on stale phase numbers
-
-Older code comments in `src/maps/arctic/index.js` and `src/maps/dust/index.js` refer to "Phase 3
-realism toolkit" and "Phase 5" atmosphere work. Those labels predate this plan. The current mapping
-is: realism textures → Phase 1 (per-map), atmosphere modules → Phase 1, flight juice → Phase 4,
-performance → Phase 5. Do not invent a phase to match an old comment; update the comment.

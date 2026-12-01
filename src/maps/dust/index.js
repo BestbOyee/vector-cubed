@@ -127,7 +127,7 @@ function generateProps(scene, THREE_, getHeightAt) {
 }
 
 function generateAtmosphere() {
-  // Sandstorm wall curtain + heat-haze shimmer + whiteout events land in Phase 5.
+  // Sandstorm wall curtain + heat-haze shimmer + whiteout events are future atmosphere work.
   // fogPulse oscillation is already handled generically in App.jsx's animate loop.
   return {
     update: () => {},

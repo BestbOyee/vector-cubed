@@ -111,7 +111,7 @@ function generateProps(scene, THREE_, getHeightAt) {
   return { entries: disposables, colliders };
 }
 function generateAtmosphere() {
-  // Aurora shader + ground-hugging blowing-snow layer land in Phase 5.
+  // Aurora shader + ground-hugging blowing-snow layer are future atmosphere work.
   // Legacy particleType: 'snow' system in App.jsx already covers falling
   // snow for this map in the meantime.
   return {

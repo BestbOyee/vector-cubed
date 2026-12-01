@@ -6,9 +6,8 @@ import volcanic from './volcanic/index.js';
 import jungle from './jungle/index.js';
 import cyber from './cyber/index.js';
 import storm from './storm/index.js';
-// Future maps get added here as they're migrated:
-// import flooded from './flooded/index.js';
-// import orbital from './orbital/index.js';
+import flooded from './flooded/index.js';
+import orbital from './orbital/index.js';
 
 const mapModules = {
   verdant,
@@ -19,7 +18,8 @@ const mapModules = {
   jungle,
   cyber,
   storm,
-  // flooded, orbital
+  flooded,
+  orbital,
 };
 
 export default mapModules;

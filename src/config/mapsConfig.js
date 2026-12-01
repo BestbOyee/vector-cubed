@@ -27,8 +27,6 @@ export const MAPS = [
     gravityScale: 1.0,
     hazardType: null,
     fogPulse: false,
-    hasWater: false,
-    skyboxStars: false
   },
   {
     id: 'cyber',
@@ -58,8 +56,6 @@ export const MAPS = [
     gravityScale: 1.0,
     hazardType: null,
     fogPulse: false,
-    hasWater: false,
-    skyboxStars: false
   },
   {
     id: 'canyon',
@@ -89,8 +85,6 @@ export const MAPS = [
     gravityScale: 1.0,
     hazardType: null,
     fogPulse: false,
-    hasWater: false,
-    skyboxStars: false
   },
   {
     id: 'arctic',
@@ -120,8 +114,6 @@ export const MAPS = [
     gravityScale: 1.0,
     hazardType: null,
     fogPulse: false,
-    hasWater: false,
-    skyboxStars: false
   },
   {
     id: 'volcanic',
@@ -150,13 +142,11 @@ export const MAPS = [
     hazardType: 'lava',
     hasClouds: false,
     fogPulse: false,
-    hasWater: false,
-    skyboxStars: false
   },
   {
     id: 'orbital',
     name: 'Orbital Station',
-    description: 'Zero-gravity deep space arena — drift and dogfight among the stars',
+    description: 'Low-gravity deep space arena — drift and dogfight among the stars',
     skyColor: '#000000',
     fogColor: '#0a0a1a',
     fogDensity: 0.002,
@@ -172,21 +162,18 @@ export const MAPS = [
     environmentIntensity: 1.0,
     exposure: 1.3,
     cloudCount: 0,
-    propType: 'stationModules',
     particleType: null,
     gravityScale: 0.35,
     hazardType: null,
     fogPulse: false,
-    hasWater: false,
-    skyboxStars: true
   },
   {
     id: 'flooded',
     name: 'Flooded Megacity',
     description: 'Half-submerged skyline — fly low through corridors or risk the open sky',
     skyColor: '#5a6b73',
-    fogColor: '#7a8a92',
-    fogDensity: 0.009,
+    fogColor: '#71858e',
+    fogDensity: 0.0065,
     groundColor: '#1a3a4a',
     groundRoughness: 0.15,
     groundMetalness: 0.3,
@@ -198,19 +185,11 @@ export const MAPS = [
     hemiGroundColor: '#14323f',
     environmentIntensity: 0.9,
     exposure: 1.15,
-    cloudCount: 280,
-    cloudColor: '#c9d7dd',
-    cloudOpacity: 0.5,
-    propType: 'floodedBuildings',
-    particleType: 'motes',
-    particleColor: '#cfecf5',
-    particleCount: 400,
-    particleSize: 3,
+    cloudCount: 0,
+    particleType: null,
     gravityScale: 1.0,
     hazardType: null,
     fogPulse: false,
-    hasWater: true,
-    skyboxStars: false
   },
   {
     id: 'storm',
@@ -235,8 +214,6 @@ export const MAPS = [
     gravityScale: 1.0,
     hazardType: null,
     fogPulse: false,
-    hasWater: false,
-    skyboxStars: false
   },
   {
     id: 'dust',
@@ -266,8 +243,6 @@ export const MAPS = [
     gravityScale: 1.0,
     hazardType: null,
     fogPulse: true,
-    hasWater: false,
-    skyboxStars: false
   },
   {
     id: 'jungle',
@@ -292,7 +267,5 @@ export const MAPS = [
     gravityScale: 1.0,
     hazardType: null,
     fogPulse: false,
-    hasWater: false,
-    skyboxStars: false
   }
 ];

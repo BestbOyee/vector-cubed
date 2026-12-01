@@ -33,6 +33,10 @@
  * ambienceTrackId: string | null
  *    Passed to EngineSound.playAmbience(trackId).
  *
+ * arenaRadius: number (optional, default 390)
+ *    Radius of the play area used by DronePhysics and the HUD map/radar.
+ *    Set it smaller when the module's deck is smaller than the 800 m arena.
+ *
  * dispose(scene, built)
  *    Tears down everything this module added (called on map switch).
  */
@@ -47,6 +51,7 @@ export function createMapModule(overrides = {}) {
       generateAtmosphere: () => ({ update: () => {}, dispose: () => {} }),
       generateHazards: () => [],
       ambienceTrackId: null,
+      arenaRadius: 390,
       dispose: () => {},
       ...overrides,
     };

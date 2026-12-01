@@ -5,6 +5,10 @@ export class CombatManager {
     this.scene = scene;
     this.hazardZones = options.hazardZones || [];
     this.getGroundHeight = options.getGroundHeight || (() => 0);
+    this.arenaRadius = options.arenaRadius ?? 390;
+    this.initialPlayerPosition = options.playerPosition
+      ? options.playerPosition.clone()
+      : new THREE.Vector3(0, 0, 0);
     this.hazardDamageTimer = 0;
 
     this.playerHealth = 1000;
@@ -29,28 +33,70 @@ export class CombatManager {
 
     this.explosions = [];
     this.enemies = [];
-    this.initLevel1Enemies();
+    this.initEnemies();
   }
 
-  initLevel1Enemies() {
-    const enemyConfigs = [
-      { id: 1, pos: new THREE.Vector3(45, 12, -60), patrolCenter: new THREE.Vector3(40, 12, -60) },
-      { id: 2, pos: new THREE.Vector3(-55, 16, -80), patrolCenter: new THREE.Vector3(-50, 16, -80) },
-      { id: 3, pos: new THREE.Vector3(0, 18, -120), patrolCenter: new THREE.Vector3(0, 18, -120) }
-    ];
+  // Spawn on a 120–220 m ring around the player, at local terrain height + 15,
+  // and keep every point inside the playable arena (radius − 40). Near the
+  // arena edge the ring is biased inward so it still fits.
+  _ringSpawnPositions(playerPos, count) {
+    const maxRadius = Math.max(60, this.arenaRadius - 40);
+    const playerRadius = Math.hypot(playerPos.x, playerPos.z);
+    const inwardAngle = Math.atan2(-playerPos.z, -playerPos.x);
+    const nearEdge = playerRadius > maxRadius - 220;
+    const baseAngle = Math.random() * Math.PI * 2;
+    const positions = [];
 
-    enemyConfigs.forEach((cfg) => {
+    for (let i = 0; i < count; i++) {
+      let chosen = null;
+
+      for (let attempt = 0; attempt < 40; attempt++) {
+        const angle = nearEdge
+          ? inwardAngle + (Math.random() - 0.5) * Math.PI
+          : baseAngle + (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
+        const distance = 120 + Math.random() * 100;
+        const x = playerPos.x + Math.cos(angle) * distance;
+        const z = playerPos.z + Math.sin(angle) * distance;
+
+        if (Math.hypot(x, z) <= maxRadius) {
+          chosen = { x, z };
+          break;
+        }
+      }
+
+      if (!chosen) {
+        const x = playerPos.x + Math.cos(inwardAngle) * 120;
+        const z = playerPos.z + Math.sin(inwardAngle) * 120;
+        const radial = Math.hypot(x, z);
+        const scale = radial > maxRadius ? maxRadius / radial : 1;
+        chosen = { x: x * scale, z: z * scale };
+      }
+
+      positions.push(new THREE.Vector3(
+        chosen.x,
+        this.getGroundHeight(chosen.x, chosen.z) + 15,
+        chosen.z
+      ));
+    }
+
+    return positions;
+  }
+
+  initEnemies() {
+    const starts = this._ringSpawnPositions(this.initialPlayerPosition, 3);
+
+    starts.forEach((pos, index) => {
       const droneGroup = this._createEnemyDroneMesh();
-      droneGroup.position.copy(cfg.pos);
+      droneGroup.position.copy(pos);
       this.scene.add(droneGroup);
 
       this.enemies.push({
-        id: cfg.id,
+        id: index + 1,
         mesh: droneGroup,
-        position: cfg.pos.clone(),
+        position: pos.clone(),
         velocity: new THREE.Vector3(),
         rotation: new THREE.Euler(0, 0, 0),
-        patrolCenter: cfg.patrolCenter,
+        patrolCenter: pos.clone(),
         patrolAngle: Math.random() * Math.PI * 2,
         patrolRadius: 35 + Math.random() * 20,
         health: 60,
@@ -326,9 +372,13 @@ export class CombatManager {
       if (enemy.isDead) {
         enemy.respawnTimer -= delta;
         if (enemy.respawnTimer <= 0) {
+          const spawn = this._ringSpawnPositions(playerPhysics.position, 1)[0];
           enemy.isDead = false;
           enemy.health = enemy.maxHealth;
-          enemy.position.copy(enemy.patrolCenter);
+          enemy.position.copy(spawn);
+          enemy.patrolCenter.copy(spawn);
+          enemy.patrolAngle = Math.random() * Math.PI * 2;
+          enemy.fireCooldown = 1.5 + Math.random() * 1.5;
           enemy.mesh.position.copy(enemy.position);
           enemy.mesh.visible = true;
         }

@@ -5,14 +5,12 @@ import { MAPS } from './config/mapsConfig';
 import { DronePhysics } from './physics/DronePhysics';
 import { ProbeManager } from './physics/ProbeManager';
 import { CombatManager } from './physics/CombatManager';
-import { generatePBRTexture } from './utils/pbrTextures';
 import HUD from './components/HUD';
 import mapModules from './maps/registry.js';
 import { buildSkyDome } from './utils/skyDome';
 import {
   createParticleField,
   createCloudLayer,
-  createStarField,
   createEnvironment,
 } from './utils/atmosphere';
 
@@ -31,8 +29,8 @@ function disposeMaterial(material) {
   material.dispose?.();
 }
 
-// Map modules dispose their own builds, but legacy-branch props, particles,
-// clouds, water, beacons, the drone mesh and probes are owned directly by App.
+// Map modules dispose their own builds. Particles, clouds, beacons, the drone
+// mesh and probes are owned directly by App.
 function disposeSceneContents(scene) {
   scene.traverse((object) => {
     object.geometry?.dispose?.();
@@ -43,52 +41,6 @@ function disposeSceneContents(scene) {
     }
   });
   scene.clear();
-}
-
-// ============================================================
-// BIOME SCENERY GENERATORS
-// Each function populates `scene` with props specific to a map theme.
-// ============================================================
-
-function generateStationModules(scene) {
-  const metalMat = new THREE.MeshStandardMaterial({ color: '#40536b', roughness: 0.45, metalness: 0.55 });
-  const glowMat = new THREE.MeshStandardMaterial({ color: '#22d3ee', emissive: '#0891b2', emissiveIntensity: 0.8 });
-
-  for (let i = 0; i < 18; i++) {
-    const x = (Math.random() - 0.5) * 280;
-    const z = (Math.random() - 0.5) * 280;
-    if (Math.abs(x) < 20 && Math.abs(z) < 20) continue;
-
-    const y = 10 + Math.random() * 60;
-    const moduleGroup = new THREE.Group();
-    const body = new THREE.Mesh(new THREE.CylinderGeometry(3, 3, 10, 8), metalMat);
-    body.rotation.z = Math.PI / 2;
-    moduleGroup.add(body);
-
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(3.5, 0.3, 8, 16), glowMat);
-    ring.rotation.y = Math.PI / 2;
-    moduleGroup.add(ring);
-
-    moduleGroup.position.set(x, y, z);
-    moduleGroup.rotation.y = Math.random() * Math.PI;
-    scene.add(moduleGroup);
-  }
-}
-
-function generateFloodedBuildings(scene) {
-  const buildingMat = new THREE.MeshStandardMaterial({ color: '#2d3f4a', roughness: 0.6, metalness: 0.2 });
-
-  for (let i = 0; i < 35; i++) {
-    const x = (Math.random() - 0.5) * 300;
-    const z = (Math.random() - 0.5) * 300;
-    if (Math.abs(x) < 25 && Math.abs(z) < 25) continue;
-
-    const height = 8 + Math.random() * 22;
-    const bld = new THREE.Mesh(new THREE.BoxGeometry(9, height, 9), buildingMat);
-    bld.position.set(x, height / 2 - 2, z);
-    bld.castShadow = true;
-    scene.add(bld);
-  }
 }
 
 export default function App() {
@@ -180,35 +132,14 @@ export default function App() {
     scene.add(dirLight);
     scene.add(dirLight.target);
 
-        // 3. Ground
-        const activeMapModule = mapModules[selectedMap.id] || null; // MOVED UP from section 4
-        let groundGetHeightAt = () => 0;
-        let groundNoise2D = () => 0;
-        let terrainResult = null;
-
-        if (activeMapModule) {
-          terrainResult = activeMapModule.generateTerrain(scene, THREE);
-          groundGetHeightAt = terrainResult.getHeightAt;
-          groundNoise2D = terrainResult.noise2D || groundNoise2D;
-        } else {
-          // Legacy flat ground path (unmigrated maps only)
-          const groundGeo = new THREE.PlaneGeometry(400, 400, 128, 128);
-          const { albedoMap, normalMap } = generatePBRTexture(selectedMap.id);
-
-          const groundMat = new THREE.MeshStandardMaterial({
-            color: selectedMap.groundColor,
-            map: albedoMap,
-            normalMap: normalMap,
-            normalScale: new THREE.Vector2(0.8, 0.8),
-            roughness: selectedMap.groundRoughness,
-            metalness: selectedMap.groundMetalness
-          });
-
-          const ground = new THREE.Mesh(groundGeo, groundMat);
-          ground.rotation.x = -Math.PI / 2;
-          ground.receiveShadow = true;
-          scene.add(ground);
-        }
+    // 3. Ground
+    const activeMapModule = mapModules[selectedMap.id];
+    if (!activeMapModule) {
+      throw new Error(`No map module registered for "${selectedMap.id}"`);
+    }
+    const terrainResult = activeMapModule.generateTerrain(scene, THREE);
+    const groundGetHeightAt = terrainResult.getHeightAt;
+    const groundNoise2D = terrainResult.noise2D || (() => 0);
 
         // Landing Pad Beacon — a slim light column that fades out near the pad
         // instead of a screen-filling cone.
@@ -239,48 +170,18 @@ export default function App() {
         scene.add(beacon);
 
 
-    // 4. Biome-Specific Scenery Generation
-    const hazardZones = [];
-    let activeMapBuilt = null;          // holds terrain/props/atmosphere for any migrated map
+    // 4. Map Props, Atmosphere & Hazards
+    const propsResult = activeMapModule.generateProps(scene, THREE, groundGetHeightAt, groundNoise2D);
+    const atmosphere = activeMapModule.generateAtmosphere(scene, THREE, groundGetHeightAt);
+    const hazardZones = activeMapModule.generateHazards(scene, THREE);
+    const activeMapBuilt = {
+      terrain: terrainResult,
+      props: propsResult.entries,
+      colliders: propsResult.colliders || [],
+      atmosphere,
+    };
 
-    if (activeMapModule) {
-      // Terrain already built in section 3 above — just add props/atmosphere/hazards
-      const propsResult = activeMapModule.generateProps(scene, THREE, groundGetHeightAt, groundNoise2D);
-      const atmosphere = activeMapModule.generateAtmosphere(scene, THREE, groundGetHeightAt);
-      const moduleHazards = activeMapModule.generateHazards(scene, THREE);
-      moduleHazards.forEach(z => hazardZones.push(z));
-
-      activeMapBuilt = {
-        terrain: terrainResult,
-        props: propsResult.entries,
-        colliders: propsResult.colliders || [],
-        atmosphere,
-      };
-    } else if (selectedMap.propType === 'stationModules') {
-      generateStationModules(scene);
-    } else if (selectedMap.propType === 'floodedBuildings') {
-      generateFloodedBuildings(scene);
-    }
-
-    if (selectedMap.hasWater) {
-      const waterGeo = new THREE.PlaneGeometry(400, 400);
-      const waterMat = new THREE.MeshStandardMaterial({
-        color: '#0e3a4a',
-        transparent: true,
-        opacity: 0.75,
-        roughness: 0.1,
-        metalness: 0.4
-      });
-      const water = new THREE.Mesh(waterGeo, waterMat);
-      water.rotation.x = -Math.PI / 2;
-      water.position.y = 0.05;
-      scene.add(water);
-    }
-
-    // 5. Atmospheric VFX — soft procedural sprites that follow the player.
-    const starField = selectedMap.skyboxStars ? createStarField() : null;
-    if (starField) scene.add(starField.points);
-
+    // 5. Global weather for maps that do not own their atmosphere.
     const particleField = createParticleField({
       type: selectedMap.particleType,
       color: selectedMap.particleColor,
@@ -301,14 +202,16 @@ export default function App() {
     const physics = new DronePhysics(selectedDrone);
     physics.gravityScale = selectedMap.gravityScale ?? 1.0;
     physics.getGroundHeight = groundGetHeightAt;
-    physics.arenaRadius = activeMapModule ? 390 : 190;
-    physics.propColliders = activeMapBuilt?.colliders || [];
+    physics.arenaRadius = activeMapModule.arenaRadius ?? 390;
+    physics.propColliders = activeMapBuilt.colliders;
     const probeManager = new ProbeManager(scene, {
       getGroundHeight: groundGetHeightAt,
     });
     const combatManager = new CombatManager(scene, {
       hazardZones,
       getGroundHeight: groundGetHeightAt,
+      playerPosition: physics.position,
+      arenaRadius: physics.arenaRadius,
     });
 
     // 7. Dynamic Drone Mesh Construction
@@ -417,17 +320,14 @@ export default function App() {
 
       const elapsed = clock.getElapsedTime();
 
-      if (activeMapBuilt) {
-        activeMapBuilt.atmosphere.update(delta, elapsed, physics.position);
-        // Modules that own lightning expose a 0..1 flash value; apply the same
-        // brief exposure kick the global weather used to provide.
-        if (typeof activeMapBuilt.atmosphere.flash === 'number') {
-          renderer.toneMappingExposure = baseExposure + activeMapBuilt.atmosphere.flash * 0.65;
-        }
+      activeMapBuilt.atmosphere.update(delta, elapsed, physics.position);
+      // Modules that own lightning expose a 0..1 flash value; apply the same
+      // brief exposure kick the global weather used to provide.
+      if (typeof activeMapBuilt.atmosphere.flash === 'number') {
+        renderer.toneMappingExposure = baseExposure + activeMapBuilt.atmosphere.flash * 0.65;
       }
       cloudLayer?.update(delta, elapsed, physics.position);
       particleField?.update(delta, elapsed, physics.position);
-      starField?.update(delta, elapsed, camera.position);
 
       // Pulsing fog density (Desert Dust Storm)
       if (selectedMap.fogPulse && scene.fog) {
@@ -606,18 +506,14 @@ export default function App() {
       window.removeEventListener('resize', handleResize);
       cancelAnimationFrame(animationFrameId);
 
-      // Dispose everything still attached to the graph (legacy props, particles,
-      // clouds, water, beacons, drone, probes), then anything the systems own.
+      // Dispose everything still attached to the graph (particles, clouds,
+      // beacons, drone, probes), then anything the systems own.
       particleField?.dispose();
       cloudLayer?.dispose();
-      starField?.dispose();
       environment.dispose();
       disposeSceneContents(scene);
       combatManager.dispose();
-
-      if (activeMapBuilt && activeMapModule) {
-        activeMapModule.dispose(scene, activeMapBuilt);
-      }
+      activeMapModule.dispose(scene, activeMapBuilt);
 
       skyDome.dispose();
 
