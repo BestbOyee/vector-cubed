@@ -33,7 +33,17 @@ const LANDMARKS = {
 };
 
 function generateTerrain(scene) {
-  const material = createTerrainMaterial('grass', { seed: 3141, repeat: 26, roughnessBase: 0.9 });
+  // Grass on the flats (splat layer), exposed dirt on the banks.
+  const material = createTerrainMaterial('dirt', {
+    seed: 3141,
+    repeat: 26,
+    roughnessBase: 0.9,
+    splatType: 'grass',
+    splatRepeat: 22,
+    macroTint: '#3f6b34',
+    macroAmount: 0.4,
+    cloudShadow: 0.2,
+  });
   const carver = createCanyonCarver(RIVER_PARAMS);
 
   const { mesh, getHeightAt, noise2D } = buildTerrain({

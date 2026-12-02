@@ -15,10 +15,15 @@ const ELDER_TREE = { x: 150, z: -170, radius: 62, scale: 5.5 };
 const CRYSTAL_SPIRE = { x: -210, z: 120, radius: 46 };
 
 function generateTerrain(scene) {
-  const material = createTerrainMaterial('grass', {
+  const material = createTerrainMaterial('dirt', {
     seed: 7331,
     repeat: 30,
     roughnessBase: 0.95,
+    splatType: 'grass',
+    splatRepeat: 24,
+    macroTint: '#0b3b2a',
+    macroAmount: 0.45,
+    cloudShadow: 0.12,
   });
 
   const { mesh, getHeightAt, noise2D } = buildTerrain({

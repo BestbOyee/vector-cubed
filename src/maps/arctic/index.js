@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { buildTerrain, scatterOnTerrain } from '../../utils/terrainBuilder.js';
 import { createInstancedProps } from '../../utils/instancedProps.js';
+import { createTerrainMaterial } from '../../utils/terrainMaterial.js';
 import { createMapModule } from '../types.js';
 
 const ARENA_SIZE = 800;
@@ -8,11 +9,18 @@ const SPAWN_EXCLUSION = { x: 0, z: 0, radius: 35 };
 
 function generateTerrain(scene) {
   // Rougher than ice so the low sun does not paint a huge specular hotspot
-  // across the snowfield; the sparkle reads better as scattered highlight.
-  const material = new THREE.MeshStandardMaterial({
-    color: 0xe8f4fb,
-    roughness: 0.55,
+  // across the snowfield. Crevasse walls show fractured ice, drifts show snow.
+  const material = createTerrainMaterial('ice', {
+    seed: 9981,
+    repeat: 24,
+    roughnessBase: 0.55,
     metalness: 0.05,
+    splatType: 'snow',
+    splatRepeat: 15,
+    macroTint: '#b8d2e2',
+    macroAmount: 0.35,
+    strata: { tint: '#bddfef', frequency: 0.6, amount: 0.15 },
+    cloudShadow: 0.1,
   });
 
   const { mesh, getHeightAt } = buildTerrain({
@@ -29,6 +37,12 @@ function generateTerrain(scene) {
       offset: 0,
     },
     material,
+    slopeColors: {
+      flatColor: [226, 240, 248],  // packed snow
+      steepColor: [164, 200, 220], // blue ice in the crevasses
+      slopeStart: 0.88,
+      slopeEnd: 0.62,
+    },
   });
 
   scene.add(mesh);

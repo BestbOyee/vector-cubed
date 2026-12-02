@@ -77,6 +77,15 @@ Non-negotiable details:
 
 - Bolts, probes, enemies, spawn rings and camera collision all need terrain awareness. Any new
   system that "hits the ground" asks `getHeightAt`, not `y = 0`.
+- `createTerrainMaterial(detailType, opts)` is the only ground material. In the shader the **detail**
+  set is what cliffs keep and the **splat** set is what flats blend to, so choose `detailType` = the
+  cliff surface and `splatType` = the flat surface. Per-map fields: `splatType`/`splatRepeat`,
+  `macroTint`/`macroAmount`, `strata: { tint, frequency, amount }`, `cloudShadow`. Cyber and orbital
+  keep `cloudShadow: 0`; anything with painted/synthetic ground should not get strata.
+- Any mesh using that material must also get vertex colours (`slopeColors` in `buildTerrain`), because
+  the material sets `vertexColors: true` — a missing colour attribute renders black.
+- Cloud shadows need a clock: `updateTerrainShaders(elapsed)` runs once per frame in `App.jsx`. Do not
+  add a second time uniform or an `onBeforeRender` hook; the module registry handles disposal.
 - Collision responses use the sphere normal, cancel inward velocity, then apply friction. Follow the
   existing pattern in `DronePhysics.update`.
 
@@ -115,10 +124,23 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   screen-space particle sizes. Do not add square `PointsMaterial`s pinned at the origin — that was
   the old defect.
 - A module may own its atmosphere instead: jungle/storm/flooded/orbital create their own fields and
-  `update(delta, elapsed, playerPos)` receives the drone position. Flooded also owns its water plane
-  and orbital its stars/planet; dispose every texture, geometry and material with the module.
+  `update(delta, elapsed, playerPos)` receives the drone position. Flooded also owns its water plane,
+  orbital its stars/planet and canyon its river (`utils/water.js`); App calls the module atmosphere's
+  `dispose()` on teardown, so dispose every texture, geometry and material there.
+- Water is procedural and lives in `utils/water.js`: geometry follows the map's own height/centerline
+  functions, never a flat plane at `y = 0`; the second ripple normal map is a shader uniform, so it
+  must be disposed explicitly (it is not a material slot). Animated map water belongs to the module
+  atmosphere, not to `generateProps`.
 - Sky/environment images are procedural canvas gradients fed through `PMREMGenerator`. No image
   files, and any new atmosphere system must dispose its geometry, material and sprite textures.
+- `skyDome.js` is a shader dome: gradient, horizon band, sun halo and sun disc, all aligned to
+  `sunPosition`. It renders first (`renderOrder -1000`, no depth write) and is recentred on the full
+  camera position every frame so terrain occludes the sun. Sun look is data-driven via
+  `sunVisibility` (and optional `sunSize`); never hardcode a second sun mesh or a sky texture.
+- Valley mist is `createValleyMist` in `utils/atmosphere.js`, opted into per map with a `mist` block
+  in `mapsConfig.js` (`level`, `opacity`, `color`, `layers`, `spread`, `drift`). It is a stack of
+  fixed-altitude sheets that follow the player; it only reads as fog where terrain drops below the
+  level, so pick `level` from the map's actual carved floor, not from `y = 0`.
 - Lightning is module-owned. A module atmosphere may expose a numeric `flash` (0–1); App applies a
   brief exposure kick and otherwise leaves exposure at the map's base value. Do not reintroduce the
   old global lightning system in `App.jsx`.
@@ -237,6 +259,9 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 
 ### Phase 4 — Flight feel & juice
 - [ ] Auto-level and altitude hold wired to the existing `flightMode` state (`G`, `H`)
+- [x] World-look pass (2026-12-01): shader sky with sun disc/halo, terrain slope splatting, macro
+      noise, strata bands, drifting cloud shadows and valley mist on canyon/verdant
+- [x] Canyon river: carved-floor ribbon, depth tint, dual scrolling ripples and foam banks
 - [x] Camera collision against props (done 2026-11-30)
 - [ ] Rotor/arm tilt, boost trail, speed lines, prop wash, hit shake
 - [ ] Re-enable audio (explicit request only): rebuild the `EngineSound` wiring, acceleration-driven

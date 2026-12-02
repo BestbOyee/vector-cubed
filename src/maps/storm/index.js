@@ -36,6 +36,12 @@ function generateTerrain(scene) {
     repeat: 30,
     roughnessBase: 0.7,
     metalness: 0.05,
+    splatType: 'dirt',
+    splatRepeat: 20,
+    macroTint: '#2a3138',
+    macroAmount: 0.4,
+    strata: { tint: '#4a525c', frequency: 0.45, amount: 0.16 },
+    cloudShadow: 0.35,
   });
 
   const { mesh, getHeightAt, noise2D } = buildTerrain({

@@ -344,6 +344,108 @@ export function createCloudLayer({ count = 320, color = '#f8fafc', opacity = 0.5
   return { points, update, dispose };
 }
 
+/**
+ * Valley mist: a stack of soft, drifting sheets that sit at a fixed altitude,
+ * so they only appear where the terrain drops below them (canyon floors,
+ * river channels) and disappear as the drone climbs above the inversion.
+ * The sheets follow the player horizontally and tile a procedural blotch
+ * texture, so the layer never runs out at the arena edge.
+ */
+export function createValleyMist({
+  level = -50,
+  color = '#dfe8f0',
+  opacity = 0.45,
+  area = 1600,
+  layers = 3,
+  spread = 9,
+  scale = 2.6,
+  drift = 0.006,
+} = {}) {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, size, size);
+
+  // Soft blobs drawn nine times (wrapped) so the texture tiles seamlessly.
+  for (let i = 0; i < 110; i++) {
+    const x = Math.random() * size;
+    const y = Math.random() * size;
+    const radius = 24 + Math.random() * 86;
+    const alpha = 0.06 + Math.random() * 0.2;
+
+    for (let ox = -1; ox <= 1; ox++) {
+      for (let oy = -1; oy <= 1; oy++) {
+        const gradient = ctx.createRadialGradient(
+          x + ox * size, y + oy * size, 0,
+          x + ox * size, y + oy * size, radius
+        );
+        gradient.addColorStop(0, `rgba(255,255,255,${alpha})`);
+        gradient.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = gradient;
+        ctx.beginPath();
+        ctx.arc(x + ox * size, y + oy * size, radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+  }
+
+  const geometry = new THREE.PlaneGeometry(area, area);
+  geometry.rotateX(-Math.PI / 2);
+
+  const group = new THREE.Group();
+  group.name = 'valley-mist';
+
+  const sheetTextures = [];
+  const sheetMaterials = [];
+
+  for (let i = 0; i < layers; i++) {
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.wrapT = THREE.RepeatWrapping;
+    texture.repeat.set(scale + i * 0.35, scale + i * 0.35);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    sheetTextures.push(texture);
+
+    const material = new THREE.MeshBasicMaterial({
+      map: texture,
+      color,
+      transparent: true,
+      opacity: opacity * (1 - i * 0.32),
+      depthWrite: false,
+      side: THREE.FrontSide,
+      fog: true,
+    });
+    sheetMaterials.push(material);
+
+    const sheet = new THREE.Mesh(geometry, material);
+    sheet.position.y = level + i * spread;
+    sheet.renderOrder = 3;
+    group.add(sheet);
+  }
+
+  function update(delta, elapsed, playerPos) {
+    group.position.x = playerPos.x;
+    group.position.z = playerPos.z;
+
+    for (let i = 0; i < sheetTextures.length; i++) {
+      const texture = sheetTextures[i];
+      const speed = drift * delta * (1 + i * 0.5);
+      texture.offset.x = (texture.offset.x + speed) % 1;
+      texture.offset.y = (texture.offset.y + speed * 0.6) % 1;
+    }
+  }
+
+  function dispose() {
+    geometry.dispose();
+    sheetTextures.forEach(texture => texture.dispose());
+    sheetMaterials.forEach(material => material.dispose());
+  }
+
+  return { group, update, dispose };
+}
+
 /** Fixed-size star shell that travels with the player (orbital sky). */
 export function createStarField({ count = 1800, radius = 620 } = {}) {
   const positions = new Float32Array(count * 3);

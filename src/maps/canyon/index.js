@@ -4,6 +4,7 @@ import { createInstancedPropVariants } from '../../utils/instancedProps.js';
 import { createTerrainMaterial } from '../../utils/terrainMaterial.js';
 import { generateRockVariants } from '../../utils/rockVariants.js';
 import { createCanyonCarver } from '../../utils/canyonCarver.js';
+import { createRiver } from '../../utils/water.js';
 import { createMapModule } from '../types.js';
 
 const ARENA_SIZE = 800;
@@ -22,7 +23,18 @@ const CANYON_CARVE_PARAMS = {
 };
 
 function generateTerrain(scene) {
-  const material = createTerrainMaterial('rock', { seed: 4242, repeat: 28, roughnessBase: 1.0 });
+  // Cliffs keep the striated rock detail; the mesa tops splat toward sand.
+  const material = createTerrainMaterial('rock', {
+    seed: 4242,
+    repeat: 28,
+    roughnessBase: 1.0,
+    splatType: 'sand',
+    splatRepeat: 18,
+    macroTint: '#8a5136',
+    macroAmount: 0.45,
+    strata: { tint: '#c07a52', frequency: 0.5, amount: 0.32 },
+    cloudShadow: 0.18,
+  });
   const carver = createCanyonCarver(CANYON_CARVE_PARAMS);
 
   const { mesh, getHeightAt, noise2D } = buildTerrain({
@@ -181,8 +193,28 @@ function generateProps(scene, THREE_, getHeightAt, noise2D) {
   };
 }
 
-function generateAtmosphere() {
-  return { update: () => {}, dispose: () => {} };
+function generateAtmosphere(scene, THREE_, getHeightAt) {
+  // The river lives in the chasm floor and follows the same carve as the
+  // terrain, so it drops with the meander instead of sitting on a flat plane.
+  const carver = createCanyonCarver(CANYON_CARVE_PARAMS);
+  const river = createRiver({
+    getHeightAt,
+    getCenterlineX: carver.getCenterlineX,
+    getHalfWidth: carver.getHalfWidth,
+    minZ: -ARENA_SIZE / 2 + 20,
+    maxZ: ARENA_SIZE / 2 - 20,
+    widthFactor: 0.42,
+    depth: 1.4,
+  });
+  scene.add(river.group);
+
+  return {
+    update: (delta) => river.update(delta),
+    dispose: () => {
+      scene.remove(river.group);
+      river.dispose();
+    },
+  };
 }
 
 function generateHazards() {

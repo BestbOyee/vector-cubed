@@ -12,7 +12,9 @@ import {
   createParticleField,
   createCloudLayer,
   createEnvironment,
+  createValleyMist,
 } from './utils/atmosphere';
+import { updateTerrainShaders } from './utils/terrainMaterial';
 
 // Start on a fully migrated arena so the first load has terrain and prop
 // collision; verdant is the park-style default.
@@ -75,9 +77,14 @@ export default function App() {
     // 1. Scene, Camera, Renderer Setup
     const scene = new THREE.Scene();
     scene.fog = new THREE.FogExp2(selectedMap.fogColor, selectedMap.fogDensity);
+    const sunDirection = new THREE.Vector3(...(selectedMap.sunPosition ?? [0.55, 0.75, 0.35])).normalize();
     const skyDome = buildSkyDome({
       horizonColor: selectedMap.fogColor,
       zenithColor: selectedMap.skyColor,
+      sunDirection,
+      sunColor: selectedMap.dirLightColor,
+      sunVisibility: selectedMap.sunVisibility ?? 1,
+      sunSize: selectedMap.sunSize ?? 1.5,
     });
     scene.add(skyDome.mesh);
 
@@ -113,7 +120,6 @@ export default function App() {
     hemisphereLight.position.set(0, 50, 0);
     scene.add(hemisphereLight);
 
-    const sunDirection = new THREE.Vector3(...(selectedMap.sunPosition ?? [0.55, 0.75, 0.35])).normalize();
     const SUN_DISTANCE = 240;
     const dirLight = new THREE.DirectionalLight(selectedMap.dirLightColor, selectedMap.sunIntensity ?? 1.8);
     dirLight.position.copy(sunDirection).multiplyScalar(SUN_DISTANCE);
@@ -198,6 +204,12 @@ export default function App() {
       opacity: selectedMap.cloudOpacity,
     });
     if (cloudLayer) scene.add(cloudLayer.points);
+
+    // Low-lying mist sheets for maps with a carved floor (canyon, riverbed).
+    const valleyMist = selectedMap.mist
+      ? createValleyMist({ color: selectedMap.fogColor, ...selectedMap.mist })
+      : null;
+    if (valleyMist) scene.add(valleyMist.group);
 
     // 6. Physics, Probe & Combat Manager Systems
     const physics = new DronePhysics(selectedDrone);
@@ -339,6 +351,8 @@ export default function App() {
       }
       cloudLayer?.update(delta, elapsed, physics.position);
       particleField?.update(delta, elapsed, physics.position);
+      valleyMist?.update(delta, elapsed, physics.position);
+      updateTerrainShaders(elapsed);
 
       // Pulsing fog density (Desert Dust Storm)
       if (selectedMap.fogPulse && scene.fog) {
@@ -456,9 +470,9 @@ export default function App() {
                         dirLight.target.position.copy(physics.position);
                         dirLight.target.updateMatrixWorld();
 
-                        // Sky dome follows the camera horizontally so the gradient
-                        // horizon never slips out of reach at the arena edge.
-                        skyDome.mesh.position.set(camera.position.x, 0, camera.position.z);
+                        // The dome is camera-centred so its gradient, horizon band
+                        // and sun disc stay fixed to the view at any altitude.
+                        skyDome.mesh.position.copy(camera.position);
 
                         // Fade the beacon by horizontal distance to the pad so it
                         // is invisible at takeoff and a clear marker from the air.
@@ -522,7 +536,14 @@ export default function App() {
       // beacons, drone, probes), then anything the systems own.
       particleField?.dispose();
       cloudLayer?.dispose();
+      if (valleyMist) {
+        scene.remove(valleyMist.group);
+        valleyMist.dispose();
+      }
       environment.dispose();
+      // Module-owned VFX (water, stars, weather) release their own textures and
+      // meshes before the general scene sweep runs.
+      activeMapBuilt.atmosphere.dispose?.();
       disposeSceneContents(scene);
       combatManager.dispose();
       activeMapModule.dispose(scene, activeMapBuilt);

@@ -1,16 +1,24 @@
 import * as THREE from 'three';
 import { buildTerrain, scatterOnTerrain } from '../../utils/terrainBuilder.js';
 import { createInstancedProps } from '../../utils/instancedProps.js';
+import { createTerrainMaterial } from '../../utils/terrainMaterial.js';
 import { createMapModule } from '../types.js';
 
 const ARENA_SIZE = 800;
 const SPAWN_EXCLUSION = { x: 0, z: 0, radius: 35 };
 
 function generateTerrain(scene) {
-  const material = new THREE.MeshStandardMaterial({
-    color: 0xc9a06a,
-    roughness: 1.0,
-    metalness: 0.0,
+  // Wind-scoured rock on the dune faces, loose sand on the crests.
+  const material = createTerrainMaterial('rock', {
+    seed: 5521,
+    repeat: 22,
+    roughnessBase: 1.0,
+    splatType: 'sand',
+    splatRepeat: 14,
+    macroTint: '#a8794a',
+    macroAmount: 0.5,
+    strata: { tint: '#c09060', frequency: 0.32, amount: 0.18 },
+    cloudShadow: 0.12,
   });
 
   const { mesh, getHeightAt } = buildTerrain({
@@ -27,6 +35,12 @@ function generateTerrain(scene) {
       offset: 0,
     },
     material,
+    slopeColors: {
+      flatColor: [214, 176, 126],  // sunlit sand
+      steepColor: [150, 116, 82],  // shaded dune flank
+      slopeStart: 0.9,
+      slopeEnd: 0.65,
+    },
   });
 
   scene.add(mesh);

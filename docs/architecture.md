@@ -17,8 +17,8 @@ everything that moves.
 
 Stack: **React 18.3 · Three.js 0.186 · Vite 5.4 · Tailwind CSS 4** (via `@tailwindcss/vite`) ·
 lucide-react icons. Plain JavaScript, JSX, no TypeScript, no test runner, no linter config.
-Production bundle is a single ~1,014 kB chunk (274 kB gzip) plus a 40.6 kB
-stylesheet (7.7 kB gzip).
+Production bundle is a single ~1,028 kB chunk (279 kB gzip) plus a 42.3 kB
+stylesheet (7.8 kB gzip).
 
 ---
 
@@ -31,7 +31,7 @@ stylesheet (7.7 kB gzip).
 │   └── AGENTS.md                # rules, contracts, ordered backlog
 ├── public/
 ├── src/
-│   ├── App.jsx                  # 556 lines: scene bootstrap, world build, render loop, UI state
+│   ├── App.jsx                  # 575 lines: scene bootstrap, world build, render loop, UI state
 │   ├── main.jsx
 │   ├── index.css
 │   ├── audio/
@@ -45,7 +45,7 @@ stylesheet (7.7 kB gzip).
 │   │   ├── types.js             # createMapModule() factory + contract comments
 │   │   ├── registry.js          # all 10 arena modules
 │   │   ├── verdant/index.js     # 800² grass, river, 480 trees, henge/obelisk/oak, 970 colliders
-│   │   ├── canyon/index.js      # 800² carved chasm, 974 prop colliders, 4 buttes
+│   │   ├── canyon/index.js      # 800² carved chasm, 974 prop colliders, 4 buttes, river
 │   │   ├── arctic/index.js      # 800² icy heightfield, 260 spires + 180 boulders
 │   │   ├── dust/index.js        # 800² dunes, 240 dune rocks + 6 buried ruins
 │   │   ├── volcanic/index.js    # 800² obsidian, crags, textured lava river + 49 hazard zones
@@ -61,15 +61,16 @@ stylesheet (7.7 kB gzip).
 │   └── utils/
 │       ├── noise.js             # seeded 2D simplex + fbm + sampleHeight
 │       ├── terrainBuilder.js    # buildTerrain (PlaneGeometry heightfield) + scatterOnTerrain
-│       ├── terrainMaterial.js   # procedural rock/sand/snow/ice material + slope vertex colors
+│       ├── terrainMaterial.js   # 293 lines: PBR material + slope splat/macro/strata/cloud-shadow shader
 │       ├── proceduralTextures.js# canvas albedo/normal/roughness generators
 │       ├── rockVariants.js      # noise-displaced icosahedron geometry variants
 │       ├── canyonCarver.js      # deterministic meandering chasm height modifier
 │       ├── instancedProps.js    # InstancedMesh wrapper w/ computed bounds + variants + unused culling
 │       ├── flora.js             # shared instanced tree geometries, props and colliders
 │       ├── buildings.js         # instanced box blocks + multi-sphere building colliders
-│       ├── atmosphere.js        # player-following particles/clouds/stars/lightning + sky PMREM env
-│       └── skyDome.js           # inverted vertex-colored sphere, radius 600
+│       ├── atmosphere.js        # player-following particles/clouds/stars/mist/lightning + PMREM env
+│       ├── water.js             # 293 lines: river ribbon, dual-scroll ripples, depth tint, foam banks
+│       └── skyDome.js           # shader sky dome: gradient, horizon band, sun disc + halo
 ```
 
 ---
@@ -84,9 +85,9 @@ stylesheet (7.7 kB gzip).
 | AI | ⚠️ Minimal | Distance-gated chase + orbit patrol; **no state machine, no LOS, no terrain avoidance** |
 | Map modules | ✅ 10 of 10 | all arenas are registered modules: eight 800² heightfields plus a flooded heightfield and a 390 m station deck |
 | Prop collision | ✅ | Every solid prop in all 10 modules has a world-space collider; no legacy generation branch remains |
-| Terrain materials | ⚠️ Uneven | seven modules use procedural PBR/vertex colours, orbital uses a generated deck atlas; arctic/dust still use flat-colour heightfields |
-| Atmosphere | ✅ Improved | Soft player-following particle fields, clouds and lightning; per-map tints/counts; jungle/storm/flooded/orbital own their atmosphere |
-| Lighting | ✅ | Per-map sun angle/colour/intensity, hemisphere bounce, exposure and a 220 m shadow frustum that follows the drone |
+| Terrain materials | ✅ | Every heightfield uses the slope-splat shader (two procedural textures, macro noise, optional strata, drifting cloud shadows); orbital uses a generated deck atlas |
+| Atmosphere | ✅ Improved | Soft player-following particle fields, clouds, valley mist and lightning; per-map tints/counts; jungle/storm/flooded/orbital own their atmosphere |
+| Lighting | ✅ | Per-map sun angle/colour/intensity, hemisphere bounce, exposure, a 220 m shadow frustum that follows the drone, and a visible procedural sun disc |
 | Audio | ❌ Removed | No AudioContext, no audio UI, no engine calls; `src/audio/EngineSound.js` kept for a later re-add |
 | HUD | ✅ | Compass tape, hull percentage, telemetry, radar and the world-projected tactical map work |
 | Flight assists | ❌ Not built | `flightMode` state exists but is never read by physics or HUD |
@@ -94,8 +95,8 @@ stylesheet (7.7 kB gzip).
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
 
 **Playable today:** all ten arenas — verdant is the default. Every map still fights 3 enemies spawned
-near the world origin. Eight have environmental texture work; arctic and dust still use flat ground
-colours on their heightfields.
+near the world origin. All ten heightfields are procedurally textured and every map has a sky with
+a sun in it (dimmed per biome); canyon and verdant also get a low-lying mist layer.
 
 ---
 
@@ -214,8 +215,34 @@ The contract comment matches the code and documents the optional third `getHeigh
 callback, computes normals, then optional per-vertex slope/depth colors. `getHeightAt` re-samples
 the same noise analytically (so it matches far better than raycasting the mesh).
 `scatterOnTerrain` does rejection sampling with exclusion zones, optional density noise, and height
-limits. `createTerrainMaterial` generates 512² canvas albedo/normal/roughness and enables
-`vertexColors`. Available surface ramps: rock, sand, snow, ice, dirt, grass, obsidian.
+limits. Available surface ramps: rock, sand, snow, ice, dirt, grass, obsidian.
+`createTerrainMaterial` generates 512² canvas albedo/normal/roughness for the detail surface, an
+optional second set for the splat surface, and enables `vertexColors`. It patches the standard
+fragment shader (`onBeforeCompile`) with four layers, all driven by world position:
+
+- **Slope splatting:** world normal Y blends the detail set (used on cliff faces) into the splat set
+  (used on flats) for albedo, roughness and the tangent-space normal map. Which set is "detail" vs
+  "splat" is per map: canyon/dust/storm/flooded use `rock` detail + `sand`/`dirt` splat, verdant and
+  jungle use `dirt` detail + `grass` splat, arctic uses `ice` + `snow`, volcanic uses `obsidian` +
+  `dirt`.
+- **Macro noise:** one low-frequency value-noise blotch (`uMacroScale` 0.007) multiplies the albedo
+  toward `macroTint`, breaking the 20–30× texture tiling across the 800 m arena.
+- **Strata:** `sin(worldY × uStrataFrequency + noise)` multiplies toward `strata.tint`, strongest on
+  walls and softened on flats. Enabled for canyon (0.5), dust (0.32), arctic (0.6) and storm (0.45).
+- **Cloud shadows:** a scrolling value-noise field (`uCloudScale` 0.0045, drift ~7 m/s) darkens the
+  albedo up to `cloudShadow` (0 for cyber/orbital and props that reuse the material at small scales).
+
+The shader's clock is a module-level uniform registry: `updateTerrainShaders(elapsed)` in App's frame
+loop advances every live material, and each material removes itself and disposes both texture sets
+on `dispose`. Instanced materials get the instance matrix folded into the world position.
+
+`water.js` builds the canyon river: a ribbon that samples `getCenterlineX`/`getHalfWidth` from the
+canyon carver and `getHeightAt` for its surface, so it drops and bends with the floor. Nine columns
+across give a vertex-colour depth tint (dark teal centre → lighter banks), two tileable ripple normal
+maps are generated from summed integer-frequency sine waves and blended in the shader at different
+scales/scrolling speeds, and a pair of foam strips with a procedurally drawn, edge-faded white texture
+marks the shorelines. Water and foam are transparent, write no depth, and render at order 2/3.
+
 `instancedProps` computes an InstancedMesh's world bounds from local geometry + instance matrices
 (the geometry sphere must stay local), supports variant round-robin, and exposes an unused
 `updateInstancedCulling`.
@@ -285,8 +312,20 @@ the three.js default 10 m box at the origin.
   assigns `scene.environment`; this is what stops metal drones/buildings rendering as black
   silhouettes. PMREM targets are disposed on map teardown.
 
-The sky dome (radius 600, vertex-coloured, `fog:false`) follows the camera on X/Z so the horizon
-gradient does not slip away at the arena edge.
+The sky dome (radius 600, `fog:false`, `depthWrite:false`, render order −1000) is a `ShaderMaterial`
+rendered first and recentred on the full camera position each frame, so terrain and props occlude it
+normally. Its fragment shader draws the horizon→zenith gradient, a warm horizon band that brightens
+in the sun's azimuth, a wide halo plus tight glow, and a sun disc at `sunPosition` (`0.55°` angular
+radius × `sunSize`, `5×` brightness). `sunVisibility` scales the whole sun (cyan city 0.18, storm
+0.12, volcanic 0.35, arctic 0.7, flooded 0.55, dust 0.85, jungle 0.3, others 1). Because the chase
+camera always looks ~22° down, the disc itself is mostly seen in FPV or when looking up; what players
+see in normal flight is the horizon glow and halo.
+
+`createValleyMist` (in `atmosphere.js`) stacks 2–3 soft, tiling, drifting sheets at a fixed altitude
+and follows the player on X/Z. The sheets only appear where terrain drops below them, so canyon's
+chasm fills with haze at `mist.level: -58` while the mesa stays clear; verdant's river gets two thin
+sheets at `-1.8`. Sheets are `FrontSide`, `depthWrite:false`, render order 3, and dispose with the
+map.
 
 Weather VFX helpers live in `utils/atmosphere.js`. App uses them for maps that do not own their
 weather; jungle, storm, flooded and orbital build their own atmosphere:
@@ -305,6 +344,8 @@ weather; jungle, storm, flooded and orbital build their own atmosphere:
   peak) with a double-pulse decay. It is owned by the storm module, not App. The module exposes an
   optional numeric `flash` (0–1) on its atmosphere; App turns that into a tone-mapping exposure kick
   of up to 0.65 and otherwise leaves exposure at the map's base value.
+- Canyon owns its river (`utils/water.js`) in the module atmosphere: it is built from the same carve
+  as the terrain and updated with `delta`, so it is not placed as a static prop.
 - Volcanic owns its lava bounce: four flickering orange `PointLight`s along the channel, created in
   that module's `generateAtmosphere` (which receives `getHeightAt` as a third argument). Jungle owns
   its teal/violet firefly fields in the same module atmosphere. Storm owns 2,200 rain sprites, a low
@@ -316,8 +357,8 @@ weather; jungle, storm, flooded and orbital build their own atmosphere:
 
 `physics.update` (skipped while dead) → `probeManager.update` → `combatManager.update` → sync drone
 mesh + rotor spin → map atmosphere (weather, water, stars, lightning `flash` → exposure) → global
-clouds → particles → fog pulse → camera → sun/shadow follow → sky-dome follow → beacon fade →
-telemetry/combat `setState` at 60 Hz → render.
+clouds → particles → valley mist → `updateTerrainShaders` → fog pulse → camera → sun/shadow follow →
+sky-dome follow → beacon fade → telemetry/combat `setState` at 60 Hz → render.
 
 React state is pushed every frame (two `setState` calls), which forces a HUD re-render at frame
 rate. Fine today; watch it when adding HUD complexity.
@@ -408,6 +449,19 @@ rate. Fine today; watch it when adding HUD complexity.
   `getHeightAt` for ground-anchored effects.
 - Arctic ground roughness raised 0.25 → 0.55 to remove a large sun specular hotspot; orbital deck and
   station modules de-metalled enough to pick up diffuse light instead of rendering black.
+- World-look pass (2026-12-01): the sky dome is now a shader with a sun disc/halo aligned to
+  `sunPosition`, a horizon band that brightens under the sun, and a below-horizon ground haze; it is
+  camera-centred on all three axes (previously X/Z only, y=0). Terrain gained slope splatting, macro
+  noise, optional strata bands and drifting cloud shadows, and arctic/dust moved off flat-colour
+  heightfields onto procedurally textured PBR ground with slope vertex colours. Canyon and verdant
+  gained stacked valley-mist sheets. Verified: `npm run build` passes; headless Chrome shows no
+  console errors on verdant, canyon, dust, arctic, flooded and volcanic; a temporary `sun-test.html`
+  render confirmed the disc/halo, and a temporary spawn over the chasm confirmed strata and mist.
+- Canyon river (2026-12-01): a carved-floor river ribbon with vertex depth tint, two scrolling
+  ripple normal maps, animated foam banks and a per-frame update in the module atmosphere. Module
+  atmospheres are now actually disposed on teardown — App calls `activeMapBuilt.atmosphere.dispose()`
+  before the scene sweep, which previously left module-owned textures (the river's second normal map,
+  flooded's water normal, etc.) to be collected only when the WebGL context was lost.
 - HUD UI pass (2026-12-01): the compass is a real tick tape instead of a static label strip, the
   radar's 70 px pip space is centred in its 140 px container (was 2 px off), the camera chip shows
   the live `CHASE`/`FPV` mode, the arena name replaces the fake `LEVEL 1` badge, the hull readout
@@ -423,7 +477,7 @@ rate. Fine today; watch it when adding HUD complexity.
 | 1 | AI | No FSM, no LOS, no terrain/prop avoidance; patrol altitude can clip hills | `CombatManager.js` |
 | 2 | Flight assists | `flightMode` state exists in App but is not read by physics or rendered in the HUD | `App.jsx` |
 | 3 | Colliders | O(n) sphere loop; no broadphase (up to 1,408 spheres on jungle) | `DronePhysics.js:185` |
-| 4 | Bundle | Single ~1,014 kB chunk, three.js included eagerly | build output |
+| 4 | Bundle | Single ~1,028 kB chunk, three.js included eagerly | build output |
 
 Ordered by "how badly they break the current experience", not file order.
 
@@ -587,7 +641,7 @@ audibly differs per map.
   cross 2,000. Add the spatial hash before that, not after the frame rate drops.
 - **StrictMode:** dev mounts effects twice; without the Phase 0 cleanup guard you get two renderers,
   two audio contexts and doubled AI.
-- **Single-chunk bundle:** already ~1,014 kB. Code-split before adding more map content.
+- **Single-chunk bundle:** already ~1,028 kB. Code-split before adding more map content.
 - **Docs drift is the default outcome.** The previous draft described green player lasers, 100 HP,
   zero-G orbit and flat test planes as shipped. Update §3–§5 whenever behavior changes; treat a
   stale number as a bug.
