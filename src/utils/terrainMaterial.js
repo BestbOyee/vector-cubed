@@ -81,6 +81,21 @@ export function createTerrainMaterial(detailType = 'rock', {
     vertexColors: true,
   });
 
+  // Optional layers are compiled out when a material does not use them: prop
+  // rocks, cyber's city floor and any map without strata would otherwise run
+  // three noise fields and three extra texture fetches per fragment for
+  // results multiplied by zero. The defines keep the shaded result identical.
+  const hasSplat = !!splat;
+  const hasMacro = !!macroTint && macroAmount > 0;
+  const hasStrata = !!strata && (strata.amount ?? 0.3) > 0;
+  const hasCloudShadow = cloudShadow > 0;
+
+  material.defines = {};
+  if (hasSplat) material.defines.TERRAIN_SPLAT = '';
+  if (hasMacro) material.defines.TERRAIN_MACRO = '';
+  if (hasStrata) material.defines.TERRAIN_STRATA = '';
+  if (hasCloudShadow) material.defines.TERRAIN_CLOUD = '';
+
   const uniforms = {
     uTime: { value: 0 },
     uSplatMap: { value: splat ? splat.map : detail.map },
@@ -158,32 +173,46 @@ ${TERRAIN_NOISE_GLSL}`
       .replace(
         '#include <clipping_planes_fragment>',
         `#include <clipping_planes_fragment>
-float terrainFlat = clamp( ( vTerrainWorldNormal.y - 0.55 ) / 0.30, 0.0, 1.0 ) * uSplatStrength;
-#ifdef USE_MAP
-  vec2 terrainSplatUv = vMapUv * uSplatScale + ${SPLAT_OFFSET};
+#ifdef TERRAIN_SPLAT
+  // 1 = flat ground, 0 = cliff face.
+  float terrainFlat = clamp( ( vTerrainWorldNormal.y - 0.55 ) / 0.30, 0.0, 1.0 ) * uSplatStrength;
+  #ifdef USE_MAP
+    vec2 terrainSplatUv = vMapUv * uSplatScale + ${SPLAT_OFFSET};
+  #endif
 #endif`
       )
       .replace(
         '#include <map_fragment>',
         `#ifdef USE_MAP
-  vec3 terrainAlbedo = mix(
-    texture2D( map, vMapUv ).rgb,
+  vec3 terrainAlbedo = texture2D( map, vMapUv ).rgb;
+#ifdef TERRAIN_SPLAT
+  terrainAlbedo = mix(
+    terrainAlbedo,
     texture2D( uSplatMap, terrainSplatUv ).rgb,
     terrainFlat
   );
+#endif
 
+#ifdef TERRAIN_MACRO
   // Large-scale blotches: damp ground, mineral streaks, wind-blown dust.
   float terrainMacro = smoothstep( 0.32, 0.72, terrainNoise( vTerrainWorldPosition.xz * uMacroScale ) );
   terrainAlbedo = mix( terrainAlbedo, terrainAlbedo * uMacroTint, terrainMacro * uMacroAmount );
+#endif
 
+#ifdef TERRAIN_STRATA
   // Sedimentary bands, strongest on walls, softened on flats.
   float terrainStrataWave = sin(
     vTerrainWorldPosition.y * uStrataFrequency +
     terrainNoise( vTerrainWorldPosition.xz * 0.012 ) * 7.0
   );
-  float terrainStrata = ( 0.5 + 0.5 * terrainStrataWave ) * uStrataAmount * ( 1.0 - terrainFlat * 0.55 );
+  float terrainStrata = ( 0.5 + 0.5 * terrainStrataWave ) * uStrataAmount;
+  #ifdef TERRAIN_SPLAT
+    terrainStrata *= 1.0 - terrainFlat * 0.55;
+  #endif
   terrainAlbedo = mix( terrainAlbedo, terrainAlbedo * uStrataTint, terrainStrata );
+#endif
 
+#ifdef TERRAIN_CLOUD
   // Drifting cloud shadows.
   float terrainCloud = smoothstep(
     0.38,
@@ -191,6 +220,7 @@ float terrainFlat = clamp( ( vTerrainWorldNormal.y - 0.55 ) / 0.30, 0.0, 1.0 ) *
     terrainNoise( vTerrainWorldPosition.xz * uCloudScale + uTime * uCloudDrift )
   );
   terrainAlbedo *= 1.0 - uCloudShadow * terrainCloud;
+#endif
 
   diffuseColor.rgb *= terrainAlbedo;
 #else
@@ -202,7 +232,7 @@ float terrainFlat = clamp( ( vTerrainWorldNormal.y - 0.55 ) / 0.30, 0.0, 1.0 ) *
         `float roughnessFactor = roughness;
 #ifdef USE_ROUGHNESSMAP
   vec4 texelRoughness = texture2D( roughnessMap, vRoughnessMapUv );
-  #ifdef USE_MAP
+  #if defined( TERRAIN_SPLAT ) && defined( USE_MAP )
     texelRoughness.g = mix(
       texelRoughness.g,
       texture2D( uSplatRoughness, terrainSplatUv ).g,
@@ -216,7 +246,7 @@ float terrainFlat = clamp( ( vTerrainWorldNormal.y - 0.55 ) / 0.30, 0.0, 1.0 ) *
         '#include <normal_fragment_maps>',
         `#ifdef USE_NORMALMAP_TANGENTSPACE
   vec3 terrainMapN = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
-  #ifdef USE_MAP
+  #if defined( TERRAIN_SPLAT ) && defined( USE_MAP )
     vec3 terrainSplatN = texture2D( uSplatNormal, terrainSplatUv ).xyz * 2.0 - 1.0;
     terrainMapN = normalize( mix( terrainMapN, terrainSplatN, terrainFlat ) );
   #endif

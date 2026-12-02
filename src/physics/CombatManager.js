@@ -29,11 +29,19 @@ export class CombatManager {
 
     this.playerBoltGeo = new THREE.CylinderGeometry(0.08, 0.08, 1.8, 8);
     this.playerBoltGeo.rotateX(Math.PI / 2);
-    this.playerBoltMat = new THREE.MeshBasicMaterial({ color: '#38bdf8' });
+    // Bolt colours are pushed above 1.0 in linear space so the HDR bloom pass
+    // picks them up; terrain stays under its threshold and renders matte.
+    this.playerBoltMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#38bdf8').multiplyScalar(4),
+    });
 
     this.enemyBoltGeo = new THREE.CylinderGeometry(0.09, 0.09, 1.8, 8);
     this.enemyBoltGeo.rotateX(Math.PI / 2);
-    this.enemyBoltMat = new THREE.MeshBasicMaterial({ color: '#ef4444' });
+    // Red carries little luminance, so it needs a higher multiplier than cyan
+    // to cross the same bloom threshold.
+    this.enemyBoltMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#ef4444').multiplyScalar(6),
+    });
 
     this.explosions = [];
     this.enemies = [];

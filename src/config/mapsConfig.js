@@ -1,6 +1,7 @@
 export const MAPS = [
   {
     id: 'verdant',
+    clutter: 'tuft',
     name: 'Verdant Park',
     description: 'Lush green parkland with scattered forest cover',
     skyColor: '#87CEEB',
@@ -62,6 +63,7 @@ export const MAPS = [
   },
   {
     id: 'canyon',
+    clutter: 'pebble',
     name: 'Canyon Desert',
     description: 'Winding rock corridor with narrow sightlines',
     skyColor: '#e8a855',
@@ -93,6 +95,7 @@ export const MAPS = [
   },
   {
     id: 'arctic',
+    clutter: 'drift',
     name: 'Arctic Tundra',
     description: 'Frozen wasteland with heavy snowfall and limited visibility',
     skyColor: '#c9dde8',
@@ -123,6 +126,7 @@ export const MAPS = [
   },
   {
     id: 'volcanic',
+    clutter: 'shard',
     name: 'Volcanic Wasteland',
     description: 'Molten hazard zone — low flight near lava deals damage',
     skyColor: '#2d0a0a',
@@ -176,6 +180,7 @@ export const MAPS = [
   },
   {
     id: 'flooded',
+    clutter: 'pebble',
     name: 'Flooded Megacity',
     description: 'Half-submerged skyline — fly low through corridors or risk the open sky',
     skyColor: '#5a6b73',
@@ -201,6 +206,7 @@ export const MAPS = [
   },
   {
     id: 'storm',
+    clutter: 'pebble',
     name: 'Storm Front',
     description: 'Lightning-wracked skies with disorienting thunderclaps',
     skyColor: '#2a2a3a',
@@ -226,6 +232,7 @@ export const MAPS = [
   },
   {
     id: 'dust',
+    clutter: 'pebble',
     name: 'Desert Dust Storm',
     description: 'Pulsing haze reduces visibility — trust your radar',
     skyColor: '#a87a4a',
@@ -256,6 +263,7 @@ export const MAPS = [
   },
   {
     id: 'jungle',
+    clutter: 'tuft',
     name: 'Bioluminescent Jungle',
     description: 'Alien glowing flora under a dark canopy sky',
     skyColor: '#0a1a2a',

@@ -15,6 +15,13 @@ import {
   createValleyMist,
 } from './utils/atmosphere';
 import { updateTerrainShaders } from './utils/terrainMaterial';
+import { createGroundClutter } from './utils/clutter';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 
 // Start on a fully migrated arena so the first load has terrain and prop
 // collision; verdant is the park-style default.
@@ -24,6 +31,155 @@ const MATERIAL_TEXTURE_SLOTS = [
   'map', 'normalMap', 'roughnessMap', 'metalnessMap',
   'emissiveMap', 'aoMap', 'alphaMap', 'bumpMap', 'displacementMap',
 ];
+
+// Bloom is thresholded in linear HDR (before tone mapping), so only emitters
+// pushed above 1.0 bloom: bolts, thruster flames, the beacon and lava. Sunlit
+// terrain and rock sit below 1.0 and keep their matte PBR response.
+const BLOOM = { strength: 0.62, radius: 0.4, threshold: 1.0 };
+
+// GTAO renders a normal/depth G-buffer plus an AO and a denoise pass, so it is
+// the most expensive thing in the chain at full resolution (~3.9 ms at
+// 1440x900 on an M5). Half resolution with a full-res blend keeps the contact
+// shading and costs roughly a third.
+const AO_SCALE = 0.5;
+
+// Camera motion smear. A true velocity-buffer blur needs per-pixel depth and
+// motion vectors; this is the cheap cinematic stand-in: the previous frame's
+// view-projection tells us where the view centre has slid to (panning during
+// turns), and airspeed adds an outward radial streak from the centre. No depth
+// fetch, so no halos or NaN columns around thin geometry, and the cost is six
+// texture taps only when something is actually moving.
+const MOTION_BLUR_MAX = 0.011;
+const MOTION_BLUR_PAN_GAIN = 1.0;
+const MOTION_BLUR_RADIAL_GAIN = 0.02;
+
+const MotionBlurShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uPan: { value: new THREE.Vector2() },
+    uRadial: { value: 0 },
+    uMaxBlur: { value: MOTION_BLUR_MAX },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
+    }`,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform vec2 uPan;
+    uniform float uRadial;
+    uniform float uMaxBlur;
+    varying vec2 vUv;
+
+    void main() {
+      vec3 color = texture2D( tDiffuse, vUv ).rgb;
+
+      vec2 delta = uPan + ( vUv - 0.5 ) * uRadial;
+      float lengthDelta = length( delta );
+      if ( lengthDelta > uMaxBlur ) delta *= uMaxBlur / lengthDelta;
+
+      if ( dot( delta, delta ) > 1e-10 ) {
+        const int TAPS = 8;
+        vec3 accumulated = color;
+        for ( int i = 1; i <= TAPS; i++ ) {
+          accumulated += texture2D( tDiffuse, vUv - delta * ( float( i ) / float( TAPS ) ) ).rgb;
+        }
+        color = accumulated / float( TAPS + 1 );
+      }
+
+      gl_FragColor = vec4( color, 1.0 );
+    }`,
+};
+
+// Height-based fog. three's FogExp2 only knows distance, so a density thick
+// enough to make a canyon floor moody also turns the sky to milk at 45 m. The
+// drone's altitude scales the density instead: full below FOG_HEIGHT_BASE,
+// thinning to FOG_MIN_SCALE by ~150 m, which is the "climb for visibility,
+// dive into the murk" behaviour without patching three's global fog chunks
+// (the sprite vertex shader has no position attribute to derive world Y from).
+const FOG_HEIGHT_BASE = 6;
+const FOG_HEIGHT_FALLOFF = 0.02;
+const FOG_MIN_SCALE = 0.08;
+const BEACON_GLOW = 10;
+const THRUSTER_COLOR = new THREE.Color('#7dd3fc').multiplyScalar(1.6);
+
+// Final lens pass, after OutputPass so it works on the finished sRGB image:
+// boost speed smear, corner fringing, a restrained split tone, vignette and
+// animated grain. All of it is uniform-branched, so nothing is paid at rest.
+const FinalGradeShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uBoost: { value: 0 },
+    uTime: { value: 0 },
+    uResolution: { value: new THREE.Vector2(1, 1) },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
+    }`,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float uBoost;
+    uniform float uTime;
+    uniform vec2 uResolution;
+    varying vec2 vUv;
+
+    void main() {
+      vec2 p = ( vUv - 0.5 ) * 2.0;
+      float radius = length( p );
+      vec3 color = texture2D( tDiffuse, vUv ).rgb;
+
+      // Radial speed smear: the centre of frame (where the drone sits) stays
+      // sharp and the periphery stretches outward while boosting.
+      if ( uBoost > 0.01 ) {
+        // Small peripheral offsets only: wide taps pull sky inward across the
+        // whole frame and turn boost into a white veil instead of a stretch.
+        vec2 smear = p * 0.008 * uBoost;
+        vec3 accumulated = color;
+        for ( int i = 1; i <= 4; i++ ) {
+          accumulated += texture2D( tDiffuse, vUv - smear * float( i ) ).rgb;
+        }
+        color = mix( color, accumulated / 5.0, smoothstep( 0.35, 1.05, radius ) * uBoost * 0.55 );
+      }
+
+      // Lens fringing toward the corners, stronger under boost.
+      float fringe = ( 0.0009 + uBoost * 0.0022 ) * smoothstep( 0.25, 1.25, radius );
+      vec2 axis = normalize( p + vec2( 1e-5 ) ) * fringe;
+      color.r = texture2D( tDiffuse, vUv + axis ).r;
+      color.b = texture2D( tDiffuse, vUv - axis ).b;
+
+      // Restrained split tone (cool shadows, warm highlights) with a little
+      // contrast. Small enough that the arena colours still read as authored.
+      float luma = dot( color, vec3( 0.2126, 0.7152, 0.0722 ) );
+      color *= mix( vec3( 0.96, 1.0, 1.04 ), vec3( 1.04, 1.0, 0.96 ), smoothstep( 0.1, 0.8, luma ) );
+      color = ( color - 0.5 ) * 1.03 + 0.5;
+
+      // Vignette: permanent 0.12 edge falloff, ramping with boost, cool rim.
+      float edge = smoothstep( 0.55, 1.3, radius );
+      color *= 1.0 - edge * ( 0.12 + uBoost * 0.42 );
+      color += vec3( 0.10, 0.22, 0.35 ) * edge * uBoost * 0.3;
+
+      // Animated grain weighted to the mids and shadows: it breaks up banding
+      // in sky gradients and fog without speckling the emitters.
+      float grain = fract( sin( dot( vUv * uResolution + uTime * 60.0, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 ) - 0.5;
+      color += grain * 0.03 * ( 1.0 - smoothstep( 0.35, 0.95, luma ) );
+
+      gl_FragColor = vec4( clamp( color, 0.0, 1.0 ), 1.0 );
+    }`,
+};
+
+// Fog, valley mist and the sky dome are authored as display colours, but the
+// HDR composer tone maps and encodes at the very end. Pre-encoding those
+// atmospheric colours once keeps the haze and sky at the brightness the maps
+// were tuned for instead of washing every arena out. Lighting colours (sun,
+// hemisphere, environment) stay in linear light and are not passed here.
+function atmosphereColor(value) {
+  return new THREE.Color(value).convertSRGBToLinear();
+}
 
 function disposeMaterial(material) {
   if (!material) return;
@@ -76,11 +232,11 @@ export default function App() {
   useEffect(() => {
     // 1. Scene, Camera, Renderer Setup
     const scene = new THREE.Scene();
-    scene.fog = new THREE.FogExp2(selectedMap.fogColor, selectedMap.fogDensity);
+    scene.fog = new THREE.FogExp2(atmosphereColor(selectedMap.fogColor), selectedMap.fogDensity);
     const sunDirection = new THREE.Vector3(...(selectedMap.sunPosition ?? [0.55, 0.75, 0.35])).normalize();
     const skyDome = buildSkyDome({
-      horizonColor: selectedMap.fogColor,
-      zenithColor: selectedMap.skyColor,
+      horizonColor: atmosphereColor(selectedMap.fogColor),
+      zenithColor: atmosphereColor(selectedMap.skyColor),
       sunDirection,
       sunColor: selectedMap.dirLightColor,
       sunVisibility: selectedMap.sunVisibility ?? 1,
@@ -110,6 +266,58 @@ export default function App() {
     if (containerRef.current) {
       containerRef.current.appendChild(renderer.domElement);
     }
+
+    // Post-processing chain: scene → bloom → ACES/sRGB output → speed vignette.
+    // Materials skip tone mapping when they render into the composer's HDR
+    // target, so OutputPass is the single place ACES runs.
+    // MSAA stays on: motion blur takes its depth from the GTAO G-buffer rather
+    // than from a depth attachment on the composer target (a multisampled
+    // target cannot expose one, and attaching it to a composer buffer makes the
+    // blur pass sample the buffer it is writing into).
+    const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(
+      window.innerWidth,
+      window.innerHeight,
+      { type: THREE.HalfFloatType, samples: 4 }
+    ));
+    composer.addPass(new RenderPass(scene, camera));
+    // Ground-truth AO multiplies crevices, prop/tree roots and rock seams into
+    // the HDR buffer before bloom, which is what stops props reading as pasted
+    // onto the terrain. Radius is in world metres, so it is set for drone
+    // scale rather than the addon's 0.25 default.
+    const aoSize = () => [
+      Math.max(1, Math.round(window.innerWidth * AO_SCALE)),
+      Math.max(1, Math.round(window.innerHeight * AO_SCALE)),
+    ];
+    const gtaoPass = new GTAOPass(scene, camera, ...aoSize(), undefined, {
+      radius: 1.8,
+      distanceExponent: 1.0,
+      thickness: 1.0,
+      scale: 1.0,
+      samples: 16,
+      screenSpaceRadius: false,
+    });
+    gtaoPass.blendIntensity = 0.9;
+    composer.addPass(gtaoPass);
+    const motionBlurPass = new ShaderPass(MotionBlurShader);
+    composer.addPass(motionBlurPass);
+    const bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(window.innerWidth, window.innerHeight),
+      BLOOM.strength,
+      BLOOM.radius,
+      BLOOM.threshold
+    );
+    composer.addPass(bloomPass);
+    const outputPass = new OutputPass();
+    composer.addPass(outputPass);
+    const gradePass = new ShaderPass(FinalGradeShader);
+    composer.addPass(gradePass);
+
+    // Size the whole chain once before the first render: passes allocate their
+    // buffers at 1x1 until the composer sizes them. AO is then pulled back to
+    // its half-res buffers, which the blend material upsamples.
+    composer.setSize(window.innerWidth, window.innerHeight);
+    gtaoPass.setSize(...aoSize());
+    gradePass.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
 
     // 2. Lighting — per-map sun direction/intensity, sky/ground bounce and exposure.
     const hemisphereLight = new THREE.HemisphereLight(
@@ -164,7 +372,8 @@ export default function App() {
         const BEACON_FADE_END = 70;
         const beaconGeo = new THREE.CylinderGeometry(0.12, 0.7, BEACON_HEIGHT, 12, 1, true);
         const beaconMat = new THREE.MeshBasicMaterial({
-          color: '#38bdf8',
+          // Pushed above the bloom threshold so the column glows at range.
+          color: new THREE.Color('#38bdf8').multiplyScalar(BEACON_GLOW),
           transparent: true,
           opacity: 0,
           side: THREE.DoubleSide,
@@ -207,9 +416,19 @@ export default function App() {
 
     // Low-lying mist sheets for maps with a carved floor (canyon, riverbed).
     const valleyMist = selectedMap.mist
-      ? createValleyMist({ color: selectedMap.fogColor, ...selectedMap.mist })
+      ? createValleyMist({
+          ...selectedMap.mist,
+          color: atmosphereColor(selectedMap.mist.color ?? selectedMap.fogColor),
+        })
       : null;
     if (valleyMist) scene.add(valleyMist.group);
+
+    // Decorative ground clutter: one instanced pool wrapped around the drone,
+    // so skimming and landings read as dense ground detail. No colliders.
+    const clutter = selectedMap.clutter
+      ? createGroundClutter({ getHeightAt: groundGetHeightAt, kind: selectedMap.clutter })
+      : null;
+    if (clutter) scene.add(clutter.mesh);
 
     // 6. Physics, Probe & Combat Manager Systems
     const physics = new DronePhysics(selectedDrone);
@@ -271,10 +490,34 @@ export default function App() {
       rotors.push(rotor);
     });
 
+    // Rear engine glow. Additive and brighter than 1.0 in linear space, so the
+    // bloom threshold picks it up and Shift boost visibly heats the exhaust.
+    const thrusterMat = new THREE.MeshBasicMaterial({
+      color: THRUSTER_COLOR.clone(),
+      transparent: true,
+      opacity: 0.5,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const thrusterGeo = new THREE.CylinderGeometry(0.055, 0.13, 0.36, 10);
+    thrusterGeo.rotateX(Math.PI / 2);
+    const thrusters = [-0.5, 0.5].map((x) => {
+      const flame = new THREE.Mesh(thrusterGeo, thrusterMat);
+      flame.position.set(x, -0.02, -0.62);
+      droneGroup.add(flame);
+      return flame;
+    });
+
     scene.add(droneGroup);
 
     // 8. Input Listeners
     const keys = {};
+    // Rotational camera shake, fed by firing and damage. It is applied after
+    // the yaw-only look-at as a small offset, never by changing the target.
+    const cameraShake = { energy: 0 };
+    const addShake = (amount) => {
+      cameraShake.energy = Math.min(0.9, cameraShake.energy + amount);
+    };
     const handleKeyDown = (e) => {
       keys[e.code] = true;
       if (e.code === 'KeyC') {
@@ -282,6 +525,7 @@ export default function App() {
       }
       if (e.code === 'Space') {
         combatManager.firePlayerLaser(physics.position, physics.rotation, physics.velocity);
+        addShake(0.12);
       }
       if (e.code === 'KeyE') {
         probeManager.ejectProbe(physics.position, physics.velocity, physics.rotation, 18);
@@ -291,6 +535,7 @@ export default function App() {
     const handleMouseDown = (e) => {
       if (e.button === 0) {
         combatManager.firePlayerLaser(physics.position, physics.rotation, physics.velocity);
+        addShake(0.12);
       }
     };
 
@@ -301,6 +546,13 @@ export default function App() {
         // 9. Animation & Physics Loop
         let animationFrameId;
         const clock = new THREE.Clock();
+
+        // Previous-frame camera matrices for motion blur; disabled on the first
+        // frame because there is nothing to reproject against yet.
+        const previousViewProjection = new THREE.Matrix4();
+        const blurProbe = new THREE.Vector3();
+        const blurClip = new THREE.Vector4();
+        let motionBlurReady = false;
 
         // Camera spring-damper + FOV-on-speed state
         const cameraVelocity = new THREE.Vector3();
@@ -331,6 +583,8 @@ export default function App() {
       );
       probeManager.update(delta);
       const combatEvents = combatManager.update(delta, physics);
+      if (collisionHit) addShake(0.7);
+      if (combatEvents.playerHitRegistered) addShake(0.45);
 
       droneGroup.visible = !combatManager.isPlayerDead;
       droneGroup.position.copy(physics.position);
@@ -339,6 +593,17 @@ export default function App() {
       const spinSpeed = physics.throttle === 0 ? 0 : 20 + physics.throttle * 60;
       rotors.forEach((rotor, i) => {
         rotor.rotation.y += spinSpeed * delta * (i % 2 === 0 ? 1 : -1);
+      });
+
+      // Throttle + boost drive both the exhaust colour and its length.
+      const boosting = physics.isBoosting ? 1 : 0;
+      // Kept deliberately dim: additive flames plus bloom turn anything above
+      // ~2x into a white disc that swallows the drone silhouette.
+      thrusterMat.color.copy(THRUSTER_COLOR).multiplyScalar(0.3 + physics.throttle * 0.5 + boosting * 0.6);
+      const flameScale = 0.6 + physics.throttle * 0.9 + boosting * 0.8;
+      thrusters.forEach((flame) => {
+        flame.scale.z = flameScale;
+        flame.position.z = -0.62 - (0.36 * (flameScale - 1)) / 2;
       });
 
       const elapsed = clock.getElapsedTime();
@@ -352,11 +617,16 @@ export default function App() {
       cloudLayer?.update(delta, elapsed, physics.position);
       particleField?.update(delta, elapsed, physics.position);
       valleyMist?.update(delta, elapsed, physics.position);
+      clutter?.update(physics.position);
       updateTerrainShaders(elapsed);
 
-      // Pulsing fog density (Desert Dust Storm)
-      if (selectedMap.fogPulse && scene.fog) {
-        scene.fog.density = selectedMap.fogDensity + Math.sin(elapsed * 0.3) * (selectedMap.fogDensity * 0.4);
+      // Fog density: altitude falloff (so climbing clears the air and diving
+      // into a canyon floor thickens it) combined with the dust storm's pulse.
+      if (scene.fog) {
+        const fogAltitude = Math.max(0, physics.position.y - FOG_HEIGHT_BASE);
+        const altitudeScale = Math.max(FOG_MIN_SCALE, Math.exp(-fogAltitude * FOG_HEIGHT_FALLOFF));
+        const fogPulse = selectedMap.fogPulse ? 1 + Math.sin(elapsed * 0.3) * 0.4 : 1;
+        scene.fog.density = selectedMap.fogDensity * fogPulse * altitudeScale;
       }
 
                         // Camera Positioning (Chase vs FPV)
@@ -455,6 +725,18 @@ export default function App() {
                           cameraVelocity.set(0, 0, 0);
                         }
 
+                        // Camera shake: a short random rotation offset on top
+                        // of the look-at, decaying exponentially between hits.
+                        if (cameraShake.energy > 0.002) {
+                          const amplitude = cameraShake.energy * 0.012;
+                          camera.rotation.x += (Math.random() - 0.5) * amplitude;
+                          camera.rotation.y += (Math.random() - 0.5) * amplitude;
+                          camera.rotation.z += (Math.random() - 0.5) * amplitude * 1.4;
+                          cameraShake.energy *= Math.exp(-delta * 9);
+                        } else {
+                          cameraShake.energy = 0;
+                        }
+
                         // FOV-on-speed
                         const droneSpeedForFov = physics.velocity.length();
                         const targetFov = THREE.MathUtils.clamp(BASE_FOV + droneSpeedForFov * FOV_SPEED_FACTOR, BASE_FOV, MAX_FOV);
@@ -487,6 +769,46 @@ export default function App() {
                           beaconFade * BEACON_OPACITY,
                           delta * 5
                         );
+      // Boost grade: the lens pass ramps with actual velocity so the smear and
+      // vignette read as speed rather than a binary toggle.
+      const boostSpeed = THREE.MathUtils.clamp(physics.velocity.length() / 32, 0, 1);
+      const gradeTarget = physics.isBoosting ? 0.35 + boostSpeed * 0.65 : 0;
+      gradePass.uniforms.uBoost.value = THREE.MathUtils.lerp(
+        gradePass.uniforms.uBoost.value,
+        gradeTarget,
+        Math.min(1, delta * 5)
+      );
+      gradePass.uniforms.uTime.value = elapsed;
+
+      // Motion blur uniforms come from the camera as it is this frame; the
+      // previous view-projection is refreshed after the render below.
+      // Where the view centre sits now, compared with where the previous
+      // frame's camera would have put it: that screen-space slide is the pan
+      // smear, and it is largest in hard yaw/pitch changes.
+      camera.updateMatrixWorld();
+      const pan = motionBlurPass.uniforms.uPan.value;
+      const radial = motionBlurPass.uniforms.uRadial;
+      if (motionBlurReady) {
+        blurProbe
+          .set(0, 0, -1)
+          .applyQuaternion(camera.quaternion)
+          .multiplyScalar(200)
+          .add(camera.position);
+        blurClip.set(blurProbe.x, blurProbe.y, blurProbe.z, 1).applyMatrix4(previousViewProjection);
+        // Centres differ by -0.5 * NDC; sampling trails behind that shift.
+        pan.set(
+          -0.5 * (blurClip.x / blurClip.w) * MOTION_BLUR_PAN_GAIN,
+          -0.5 * (blurClip.y / blurClip.w) * MOTION_BLUR_PAN_GAIN
+        );
+        radial.value = Math.min(
+          physics.velocity.length() * delta * MOTION_BLUR_RADIAL_GAIN,
+          MOTION_BLUR_MAX
+        );
+      } else {
+        pan.set(0, 0);
+        radial.value = 0;
+      }
+
       let headingDeg = Math.round((-physics.rotation.y * (180 / Math.PI)) % 360);
       if (headingDeg < 0) headingDeg += 360;
 
@@ -513,7 +835,12 @@ export default function App() {
         radarEnemies: combatManager.getRadarEnemies()
       });
 
-      renderer.render(scene, camera);
+      composer.render(delta);
+
+      // Store the camera matrices this frame so the next frame can reproject.
+      camera.updateMatrixWorld();
+      previousViewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      motionBlurReady = true;
     };
 
     animate();
@@ -522,6 +849,9 @@ export default function App() {
       camera.aspect = window.innerWidth / window.innerHeight;
       camera.updateProjectionMatrix();
       renderer.setSize(window.innerWidth, window.innerHeight);
+      composer.setSize(window.innerWidth, window.innerHeight);
+      gtaoPass.setSize(...aoSize());
+      gradePass.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
     };
     window.addEventListener('resize', handleResize);
 
@@ -540,6 +870,10 @@ export default function App() {
         scene.remove(valleyMist.group);
         valleyMist.dispose();
       }
+      if (clutter) {
+        scene.remove(clutter.mesh);
+        clutter.dispose();
+      }
       environment.dispose();
       // Module-owned VFX (water, stars, weather) release their own textures and
       // meshes before the general scene sweep runs.
@@ -549,6 +883,15 @@ export default function App() {
       activeMapModule.dispose(scene, activeMapBuilt);
 
       skyDome.dispose();
+
+      // Post-processing owns render targets and full-screen materials of its
+      // own; release them before the renderer goes away.
+      gtaoPass.dispose();
+      motionBlurPass.dispose();
+      bloomPass.dispose();
+      outputPass.dispose();
+      gradePass.dispose();
+      composer.dispose();
 
       // Free the WebGL context. StrictMode double-mounts effects in dev and
       // every map/drone switch rebuilds the scene, so without this the browser

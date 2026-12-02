@@ -86,8 +86,17 @@ Non-negotiable details:
   the material sets `vertexColors: true` — a missing colour attribute renders black.
 - Cloud shadows need a clock: `updateTerrainShaders(elapsed)` runs once per frame in `App.jsx`. Do not
   add a second time uniform or an `onBeforeRender` hook; the module registry handles disposal.
+- Optional shader layers are compile-time `#define`s (`TERRAIN_SPLAT`, `TERRAIN_MACRO`,
+  `TERRAIN_STRATA`, `TERRAIN_CLOUD`) set from the options. Keep new per-fragment work behind a
+  define: prop rocks reuse this material with every option off, and paying for three noise fields
+  multiplied by zero is how the cyber floor wasted ~0.3 ms at 4K.
 - Collision responses use the sphere normal, cancel inward velocity, then apply friction. Follow the
   existing pattern in `DronePhysics.update`.
+- Ground clutter (`utils/clutter.js`) is decorative: one `InstancedMesh`, no colliders, no gameplay
+  effect. Maps opt in with `clutter: 'tuft' | 'pebble' | 'drift' | 'shard'` in `mapsConfig.js`;
+  palettes live in the util. Keep it one draw call, keep the wrap square (72 m) and the 3 m re-snap
+  threshold — a per-frame re-snap costs ~0.8 ms for 2 400 instances — and keep the edge fade, or the
+  pool ends in a visible square from the air.
 
 ### 2.4 Tuning constants
 
@@ -137,6 +146,11 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   `sunPosition`. It renders first (`renderOrder -1000`, no depth write) and is recentred on the full
   camera position every frame so terrain occludes the sun. Sun look is data-driven via
   `sunVisibility` (and optional `sunSize`); never hardcode a second sun mesh or a sky texture.
+- Fog is three's distance fog with an altitude factor applied in `App.jsx`
+  (`FOG_HEIGHT_BASE 6`, `FOG_HEIGHT_FALLOFF 0.02`, `FOG_MIN_SCALE 0.08`, multiplied by the dust
+  pulse). Per-map `fogColor`/`fogDensity` are the grounded values — do not tune maps around the
+  altitude factor. Do not patch `ShaderChunk.fog_*` to get per-fragment height fog: the sprite
+  vertex shader has no `position`/`transformed` attribute, so a global patch breaks sprites.
 - Valley mist is `createValleyMist` in `utils/atmosphere.js`, opted into per map with a `mist` block
   in `mapsConfig.js` (`level`, `opacity`, `color`, `layers`, `spread`, `drift`). It is a stack of
   fixed-altitude sheets that follow the player; it only reads as fog where terrain drops below the
@@ -144,6 +158,25 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
 - Lightning is module-owned. A module atmosphere may expose a numeric `flash` (0–1); App applies a
   brief exposure kick and otherwise leaves exposure at the map's base value. Do not reintroduce the
   old global lightning system in `App.jsx`.
+- Post-processing lives in `App.jsx`: `RenderPass → GTAOPass → UnrealBloomPass → OutputPass →
+  FinalGradeShader ShaderPass`, rendered with `composer.render(delta)`.
+- GTAO runs at `AO_SCALE = 0.5`: full resolution costs ~3.9 ms/frame at 1440×900, half resolution
+  ~2.0 ms. `composer.setSize` resizes every pass to the canvas, so re-apply `gtaoPass.setSize` after
+  it on resize. `radius` is in world metres (1.8 given drone/prop scale), not the addon's 0.25.
+- The final grade pass owns every boost/lens effect (radial smear, fringing, split tone, grain,
+  vignette). Keep new full-screen effects there instead of adding passes; keep heavy loops behind
+  the `uBoost > 0.01` uniform branch so a stationary frame stays cheap, and refresh `uResolution`
+  on resize.
+- Bloom is thresholded at **1.0 in linear HDR**,
+  so anything meant to glow must be pushed above 1.0 in linear space (bolt, thruster, beacon and
+  lava colours already are). Do not lower the threshold to make something glow: sunlit terrain and
+  snow will bloom and the arenas read washed out. `OutputPass` is the only tone mapper — three skips
+  per-material tone mapping when rendering into a target, and adding another tone-mapping pass will
+  double-apply it. The composer target is `HalfFloatType` with `samples: 4`; keep the MSAA, wire
+  `composer.setSize` into the resize listener, and dispose the passes with the composer on teardown.
+- Fog, valley mist and the sky dome's horizon/zenith colours go through `atmosphereColor()`, which
+  pre-encodes these display-authored colours once for the HDR chain. Lighting colours (sun,
+  hemisphere, environment) must stay linear and must not be passed through it.
 
 ### 2.7 HUD & styling
 
@@ -263,7 +296,18 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       noise, strata bands, drifting cloud shadows and valley mist on canyon/verdant
 - [x] Canyon river: carved-floor ribbon, depth tint, dual scrolling ripples and foam banks
 - [x] Camera collision against props (done 2026-11-30)
+- [x] Post-processing pass (2026-12-02): HDR bloom on bolts/thrusters/beacon/lava, ACES OutputPass,
+      boost speed vignette, 4× MSAA half-float composer target
 - [ ] Rotor/arm tilt, boost trail, speed lines, prop wash, hit shake
+- [x] Height-fog altitude falloff + firing/damage camera shake (2026-12-02)
+- [x] Camera motion smear (2026-12-02): 8-tap pan + airspeed radial in `MotionBlurShader`
+- [ ] True velocity-buffer motion blur (needs a depth/velocity pipeline and a depth target that
+      does not fight the composer's buffers or MSAA)
+- [ ] Cascaded shadow maps (`three/addons/csm/CSM.js`) — replaces the single ±110 m shadow frustum
+- [x] Camera-centred micro-clutter clipmap (2026-12-02): `utils/clutter.js`, 8 maps opted in
+- [ ] Triplanar terrain projection for zero cliff stretching
+- [ ] Camera bank roll (3–6°) — blocked by the yaw-only look-at rule until someone flies it and
+      confirms it doesn't invert the feel
 - [ ] Re-enable audio (explicit request only): rebuild the `EngineSound` wiring, acceleration-driven
       pitch, `playAmbience` + `ambienceTrackId`, rotor rebuild on drone change
 - [ ] Proximity warning chevrons + beep

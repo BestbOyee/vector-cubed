@@ -151,7 +151,9 @@ function createLavaRiver(getHeightAt) {
     emissiveMap: lavaTexture,
     color: '#ffffff',
     emissive: '#ff4a10',
-    emissiveIntensity: 0.85,
+    // Hot enough to cross the HDR bloom threshold so the channel glows;
+    // the albedo keeps the crust readable underneath the glow.
+    emissiveIntensity: 3.2,
     roughness: 0.6,
     metalness: 0.05,
     side: THREE.DoubleSide,

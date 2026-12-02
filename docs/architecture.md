@@ -1,6 +1,6 @@
 # Drone Combat Simulator — Architecture & Build Plan
 
-**Status checked:** 2026-12-01 on the current working tree (`npm run build` passes).
+**Status checked:** 2026-12-02 on the current working tree (`npm run build` passes).
 This document describes the code **as it exists**, not as it was originally intended. Where the
 previous draft of this document and the code disagreed, the code wins and the difference is called
 out in §5. Keep it that way: re-verify before trusting any number here.
@@ -17,8 +17,8 @@ everything that moves.
 
 Stack: **React 18.3 · Three.js 0.186 · Vite 5.4 · Tailwind CSS 4** (via `@tailwindcss/vite`) ·
 lucide-react icons. Plain JavaScript, JSX, no TypeScript, no test runner, no linter config.
-Production bundle is a single ~1,028 kB chunk (279 kB gzip) plus a 42.3 kB
-stylesheet (7.8 kB gzip).
+Production bundle is a single ~1,086 kB chunk (294 kB gzip) plus a 41–42 kB
+stylesheet (7.7–7.8 kB gzip; the exact size moves with what Tailwind scans).
 
 ---
 
@@ -31,7 +31,7 @@ stylesheet (7.8 kB gzip).
 │   └── AGENTS.md                # rules, contracts, ordered backlog
 ├── public/
 ├── src/
-│   ├── App.jsx                  # 575 lines: scene bootstrap, world build, render loop, UI state
+│   ├── App.jsx                  # 918 lines: scene bootstrap, world build, post chain, render loop, UI state
 │   ├── main.jsx
 │   ├── index.css
 │   ├── audio/
@@ -66,6 +66,7 @@ stylesheet (7.8 kB gzip).
 │       ├── rockVariants.js      # noise-displaced icosahedron geometry variants
 │       ├── canyonCarver.js      # deterministic meandering chasm height modifier
 │       ├── instancedProps.js    # InstancedMesh wrapper w/ computed bounds + variants + unused culling
+│       ├── clutter.js           # 163 lines: player-wrapped instanced ground detail (tufts/pebbles/drifts/shards)
 │       ├── flora.js             # shared instanced tree geometries, props and colliders
 │       ├── buildings.js         # instanced box blocks + multi-sphere building colliders
 │       ├── atmosphere.js        # player-following particles/clouds/stars/mist/lightning + PMREM env
@@ -88,6 +89,8 @@ stylesheet (7.8 kB gzip).
 | Terrain materials | ✅ | Every heightfield uses the slope-splat shader (two procedural textures, macro noise, optional strata, drifting cloud shadows); orbital uses a generated deck atlas |
 | Atmosphere | ✅ Improved | Soft player-following particle fields, clouds, valley mist and lightning; per-map tints/counts; jungle/storm/flooded/orbital own their atmosphere |
 | Lighting | ✅ | Per-map sun angle/colour/intensity, hemisphere bounce, exposure, a 220 m shadow frustum that follows the drone, and a visible procedural sun disc |
+| Ground detail | ✅ | One instanced pool of tufts/pebbles/drifts/shards wrapped around the drone (72 m, 2 400 instances), snapped to `getHeightAt`, edge-faded, no colliders |
+| Post-processing | ✅ | EffectComposer: HDR render → half-res GTAO → camera motion smear → thresholded bloom → ACES/sRGB OutputPass → boost speed smear + fringing + split-tone + grain + vignette, on a 4× MSAA half-float target |
 | Audio | ❌ Removed | No AudioContext, no audio UI, no engine calls; `src/audio/EngineSound.js` kept for a later re-add |
 | HUD | ✅ | Compass tape, hull percentage, telemetry, radar and the world-projected tactical map work |
 | Flight assists | ❌ Not built | `flightMode` state exists but is never read by physics or HUD |
@@ -153,6 +156,10 @@ Controls: `W/S` throttle, `↑/↓` pitch, `←/→` roll, `A/D` yaw, `Shift` bo
   floor 0.5 m). A rock directly behind the drone can therefore pull the camera closer than 2 m
   rather than letting it clip through.
 - Look-at is intentionally yaw-only (`position + 0.8 Y`). Do not reintroduce full-attitude look-at.
+- Shake: firing adds `0.12` to an energy value, a bolt hit `0.45`, a collision `0.7` (capped at 0.9).
+  It decays at `e^(-9δ)` and is applied **after** `lookAt` as a random rotation offset of
+  `±0.012 rad × energy` (roll weighted 1.4×). The look-at target is never moved, so this does not
+  reintroduce the inverted-feel bug.
 
 ### 4.3 Combat & AI — `src/physics/CombatManager.js`
 
@@ -321,6 +328,14 @@ radius × `sunSize`, `5×` brightness). `sunVisibility` scales the whole sun (cy
 camera always looks ~22° down, the disc itself is mostly seen in FPV or when looking up; what players
 see in normal flight is the horizon glow and halo.
 
+Fog density is scaled every frame by the drone's altitude: full strength below `FOG_HEIGHT_BASE`
+(6 m), then `exp(-0.02 × (y − 6))`, floored at `FOG_MIN_SCALE` (0.08, reached around 150 m), and
+multiplied by the dust storm's pulse where `fogPulse` is set. Climbing therefore clears the air while
+diving into a canyon floor thickens it. This scales three's existing `FogExp2.density` instead of
+patching `ShaderChunk.fog_*`: the sprite vertex shader has no `position` attribute from which to
+write a world-Y varying, so a global chunk patch would break sprite materials. Per-map `fogColor`
+and `fogDensity` remain the grounded values.
+
 `createValleyMist` (in `atmosphere.js`) stacks 2–3 soft, tiling, drifting sheets at a fixed altitude
 and follows the player on X/Z. The sheets only appear where terrain drops below them, so canyon's
 chasm fills with haze at `mist.level: -58` while the mesa stays clear; verdant's river gets two thin
@@ -357,11 +372,92 @@ weather; jungle, storm, flooded and orbital build their own atmosphere:
 
 `physics.update` (skipped while dead) → `probeManager.update` → `combatManager.update` → sync drone
 mesh + rotor spin → map atmosphere (weather, water, stars, lightning `flash` → exposure) → global
-clouds → particles → valley mist → `updateTerrainShaders` → fog pulse → camera → sun/shadow follow →
-sky-dome follow → beacon fade → telemetry/combat `setState` at 60 Hz → render.
+clouds → particles → valley mist → ground clutter → `updateTerrainShaders` → altitude/pulse fog →
+camera → sun/shadow follow →
+sky-dome follow → camera shake decay/offset → boost grade uniforms → telemetry/combat `setState` at
+60 Hz → `composer.render(delta)` (RenderPass → GTAO → motion smear → bloom → OutputPass → final grade).
 
 React state is pushed every frame (two `setState` calls), which forces a HUD re-render at frame
 rate. Fine today; watch it when adding HUD complexity.
+
+### 4.10 Ground clutter — `src/utils/clutter.js`
+
+A single `InstancedMesh` pool that makes the ground read as packed detail when landing or skimming,
+without scattering anything across the 800 m arena:
+
+- **Kinds:** `tuft` (conifer-ish spike, verdant/jungle), `pebble` (icosahedron shard,
+  canyon/dust/storm/flooded), `drift` (squashed sphere, arctic) and `shard` (tetrahedron, volcanic).
+  A map opts in with one string, `clutter: 'pebble'`, in `mapsConfig.js`; palettes and geometry live
+  in `clutter.js`. Cyber and orbital have no clutter.
+- **Wrapping:** 2 400 instances in a 72 m square around the drone. Each instance's base offset is
+  wrapped into that square with modulo maths, so the pool follows the player forever without drifting
+  or duplicating. Instances are clumped five-at-a-time around shared centres, because evenly spaced
+  dots read as noise rather than ground cover.
+- **Snapping:** positions are sampled with the map's analytic `getHeightAt` (never `y = 0`) and sunk
+  5 cm. Re-snapping only happens once the drone has moved 3 m, because a full pass costs ~0.5 ms for
+  1 400 instances (2 400 measured at ~0.8 ms); a per-frame pass would waste that for no visual gain.
+- **Edge fade:** instances shrink toward the pool boundary (`smoothstep` from 78 % to 100 % of the
+  half-size), so the detail fades out instead of ending in a visible square.
+- **Cost:** one draw call, no shadows cast, `frustumCulled: false` because it tracks the camera.
+  Purely decorative — **no colliders and no gameplay effect** — and disposed with the scene.
+
+### 4.11 Post-processing — `App.jsx`
+
+`renderer.render` is replaced by `composer.render(delta)`. The chain is
+`RenderPass → GTAOPass → ShaderPass(MotionBlurShader) → UnrealBloomPass → OutputPass →
+ShaderPass(FinalGradeShader)`, all from `three/addons/postprocessing/` (no new dependency).
+
+- **Target:** the composer is constructed with an explicit `WebGLRenderTarget` at
+  `HalfFloatType` with `samples: 4`. Half float lets bloom threshold on linear values above 1.0;
+  the samples keep MSAA, which the `antialias: true` canvas flag cannot provide once the scene
+  renders into a render target.
+- **Motion smear:** `MotionBlurShader` runs on the HDR image before bloom. It is a camera smear,
+  not a velocity-buffer blur: the view centre's position under the previous frame's
+  view-projection gives a screen-space pan vector (large in hard yaw/pitch), and airspeed adds a
+  small outward radial term, both clamped to 1.1 % of the screen and averaged over 8 taps. It is
+  off on the first frame, near zero at rest, and peaks in turns and boost. A depth-reprojection
+  version was tried and rejected: it needed a depth attachment on a composer buffer, which either
+  breaks MSAA or forms a feedback loop with the pass writing into the buffer it samples, and the
+  half-res G-buffer depth produced column artifacts around thin geometry.
+- **Bloom:** strength 0.62, radius 0.4, threshold 1.0. It is deliberately high so only emitters
+  pushed above 1.0 in linear space glow. Terrain, rock and snow sit under it: with bloom toggled
+  off, 99.99 % of a pinned canyon terrain region changed by ≤ 2/255 (mean 0.03).
+- **HDR emitters:** player bolts ×4, enemy bolts ×6 (red carries ~⅓ the luminance of cyan), the
+  landing beacon ×10 on top of its 0.28 additive opacity, thruster flames ×1.6 with a 0.3–1.4
+  throttle/boost ramp, and volcanic lava `emissiveIntensity` 3.2. These are the only things that
+  should ever cross the threshold.
+- **OutputPass:** the sole tone mapper. three skips material tone mapping when rendering into a
+  render target (`WebGLPrograms` checks `currentRenderTarget === null`), so OutputPass applies the
+  renderer's ACESFilmic tone mapping plus sRGB conversion once, and picks up the lightning exposure
+  kick because it reads `renderer.toneMappingExposure` each frame.
+- **GTAO:** ground-truth ambient occlusion multiplies contact darkening into the HDR buffer before
+  bloom, so rock seams, prop bases and the drone's arm/hub joints stop reading as pasted on.
+  `radius: 1.8` is in world metres (the addon defaults to 0.25), `samples: 16`, `blendIntensity 0.9`.
+  It runs at `AO_SCALE = 0.5` resolution with a full-res blend: full-res cost was ~3.9 ms/frame at
+  1440×900 on an M5, half-res is ~2.0 ms. The composer resizes every pass to the canvas, so
+  `gtaoPass.setSize(...aoSize())` is re-applied after `composer.setSize`.
+- **Final grade:** a single `ShaderPass` after OutputPass, so it works on the finished sRGB image.
+  It contains the boost ramps for the whole lens look: a radial speed smear that keeps the centre of
+  frame (the drone) sharp, corner chromatic fringing, a restrained split tone (cool shadows, warm
+  highlights) with +3 % contrast, the 0.12 vignette that ramps to 0.54 under boost with a cool rim,
+  and animated grain (0.03, weighted to mids/shadows) that breaks up banding in sky gradients and
+  fog. The smear loop is behind a `uBoost > 0.01` uniform branch, so a stationary frame does not pay
+  for it. `uResolution` is refreshed on resize.
+- **Atmospheric colours:** `scene.fog`, valley mist and the sky dome's horizon/zenith colours are
+  authored as display colours but the HDR chain tone maps at the end, which lifted the haze and
+  washed maps out. `atmosphereColor()` pre-encodes those three once; lighting colours (sun,
+  hemisphere, environment) stay in linear light.
+- **Thrusters:** two small additive flame cylinders on the drone's rear that scale and brighten with
+  throttle and boost — the visual counterpart to the vignette. They are kept dim on purpose:
+  additive blending plus bloom turns anything above ~2× into a white disc that swallows the drone.
+- **Lifecycle:** `composer.setSize` runs beside `renderer.setSize` on resize; teardown disposes the
+  bloom, output and vignette passes and the composer targets before the renderer and context go.
+  Eight arena switches left one canvas and zero console errors.
+
+Measured cost at 1440×900 on an Apple M5 (ANGLE Metal), pinned canyon camera, chain from RenderPass
+to grade: **2.0 ms for GTAO** (5.85 ms with AO vs 3.85 ms without) on top of the **0.3–0.45 ms** for
+bloom + output + grade (cyber 2.16 ms vs 1.71 ms direct before AO). A full frame is ~5.9 ms
+uncapped, i.e. ~170 fps, inside a 60 fps budget with room for the map rebuilds.
 
 ---
 
@@ -462,6 +558,42 @@ rate. Fine today; watch it when adding HUD complexity.
   atmospheres are now actually disposed on teardown — App calls `activeMapBuilt.atmosphere.dispose()`
   before the scene sweep, which previously left module-owned textures (the river's second normal map,
   flooded's water normal, etc.) to be collected only when the WebGL context was lost.
+- Ground clutter (2026-12-02): a player-wrapped instanced pool (2 400 instances, 72 m square) of
+  tufts, pebbles, snow drifts and obsidian shards, clustered and edge-faded, snapped to
+  `getHeightAt` every 3 m of travel at ~0.8 ms. Eight heightfield maps opt in with `clutter: '<kind>'`;
+  cyber and orbital stay clear. Verified at 6 m over canyon (dense gravel to mid-ground with a soft
+  fade) and verdant (clumped grass tufts); no colliders were added, so flight physics is untouched.
+- Motion smear (2026-12-02): `MotionBlurShader` inserted between GTAO and bloom — 8-tap camera
+  pan (from the previous frame's view-projection) plus an airspeed radial term, clamped to 1.1 % of
+  screen. Verified sharp at rest and streaking during a hard turn; no depth buffer required, so the
+  4× MSAA composer target is unchanged.
+- Height fog + camera shake (2026-12-02): fog density now scales with the drone's altitude (full
+  below 6 m, floored at 8 % around 150 m) so verdant at 47 m reads as forest instead of milk while
+  low flight keeps its haze; the dust storm pulse multiplies on top. Firing/damage/collision feed a
+  decaying rotational shake applied after the yaw-only look-at. Verified with screenshots at 22 m
+  and 47 m on verdant and a clean firing pass; the shake itself is a feel effect and was not judged
+  in stills.
+- AO + lens pass (2026-12-02): `GTAOPass` at half resolution (radius 1.8 m, 16 samples, blend 0.9)
+  grounds rock contacts, prop bases and drone joints; the final `ShaderPass` adds boost radial smear,
+  corner fringing, a restrained split tone, grain and the existing vignette. Verified: AO on/off
+  changes 1.2 % of pixels by more than 6/255 with no haloing on the orbital deck, jungle canopy or
+  canyon rocks; all 10 arenas load with zero console errors; AO costs ~2.0 ms/frame at 1440×900
+  (down from ~3.9 ms at full resolution) and the complete chain ~5.9 ms.
+- Post-processing pass (2026-12-02): `EffectComposer` + `RenderPass` + `UnrealBloomPass` +
+  `OutputPass` + a boost speed vignette replace the direct render, on a half-float 4× MSAA target
+  so bloom thresholds on linear HDR without losing antialiasing. Verified with pinned-camera
+  captures: bloom changes ≤ 2/255 across 99.99 % of the terrain region, the beacon column and
+  neon facades glow, the canyon river and mist stay untouched, the vignette uniform reads 0.50
+  under boost and 0 after release, eight arena switches leave one canvas with no errors, and the
+  chain costs 0.3–0.45 ms/frame at 1440×900 on an Apple M5.
+- Terrain shader pruning (2026-12-02): the slope-splat, macro-noise, strata and cloud-shadow layers
+  are now `#define`-gated and compile out when a material does not use them, which removed the
+  three noise fields and three extra texture fetches that prop rocks and cyber's city floor were
+  paying for zero effect. At 4K with post off, cyber's full patch went from 3.51 ms to 3.21 ms —
+  identical to its shader-off baseline — while canyon keeps the complete look at 3.88 ms. Valley
+  mist costs ≈ 0.8 ms/frame at 4K (0.2 ms at 1080p) and the canyon river ≈ 0.5 ms at 4K
+  (0.12 ms at 1080p); both were left alone because the saving is inside measurement noise at
+  play resolution and either change would trade away visible atmosphere.
 - HUD UI pass (2026-12-01): the compass is a real tick tape instead of a static label strip, the
   radar's 70 px pip space is centred in its 140 px container (was 2 px off), the camera chip shows
   the live `CHASE`/`FPV` mode, the arena name replaces the fake `LEVEL 1` badge, the hull readout
@@ -641,7 +773,7 @@ audibly differs per map.
   cross 2,000. Add the spatial hash before that, not after the frame rate drops.
 - **StrictMode:** dev mounts effects twice; without the Phase 0 cleanup guard you get two renderers,
   two audio contexts and doubled AI.
-- **Single-chunk bundle:** already ~1,028 kB. Code-split before adding more map content.
+- **Single-chunk bundle:** already ~1,082 kB (292 kB gzip). Code-split before adding more map content.
 - **Docs drift is the default outcome.** The previous draft described green player lasers, 100 HP,
   zero-G orbit and flat test planes as shipped. Update §3–§5 whenever behavior changes; treat a
   stale number as a bug.
