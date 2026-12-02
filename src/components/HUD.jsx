@@ -2,7 +2,70 @@ import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { DRONES } from '../config/dronesConfig';
 import { MAPS } from '../config/mapsConfig';
-import { Activity, Compass, BatteryCharging, Gauge, Zap, Camera, Navigation, MapPin, Shield, Crosshair, Skull, Award } from 'lucide-react';
+import {
+  Activity, Compass, BatteryCharging, Zap, Camera, Navigation, MapPin,
+  Shield, Crosshair, Skull, Award, Radar, Swords, Layers, Rocket,
+} from 'lucide-react';
+
+const RADAR_RADIUS = 70;
+const RADAR_SIZE = RADAR_RADIUS * 2;
+const MAP_SCALE = 0.55;
+const RADAR_RANGE = Math.round(RADAR_RADIUS / MAP_SCALE);
+const COMPASS_PX_PER_DEG = 2.2;
+// Matches DronePhysics.cruiseThrustFactor; used only for the loadout readout.
+const CRUISE_THRUST_FACTOR = 3.0;
+const MAX_AGILITY = 2.5;
+
+const CARDINALS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+
+const KEYBINDS = [
+  ['SPACE', 'FIRE'],
+  ['W / S', 'THRUST'],
+  ['A / D', 'YAW'],
+  ['← →', 'ROLL'],
+  ['↑ ↓', 'PITCH'],
+  ['SHIFT', 'BOOST'],
+  ['X', 'BRAKE'],
+  ['E', 'PROBE'],
+  ['C', 'CAMERA'],
+];
+
+const TONE_ALT = { icon: 'text-cyan-400', value: 'text-cyan-200', bar: 'bg-cyan-400' };
+const TONE_SPD = { icon: 'text-amber-400', value: 'text-amber-200', bar: 'bg-amber-400' };
+const TONE_THR = { icon: 'text-emerald-400', value: 'text-emerald-200', bar: 'bg-emerald-400' };
+
+function Metric({ icon: Icon, label, value, unit, tone, percent }) {
+  return (
+    <div className="rounded-md border border-slate-800/70 bg-slate-950/40 px-2 py-1.5">
+      <div className="flex items-center gap-1">
+        <Icon className={`h-3 w-3 ${tone.icon}`} />
+        <span className="font-mono text-[8px] font-bold tracking-[0.12em] text-slate-500">{label}</span>
+      </div>
+      <div className="mt-0.5 flex items-baseline gap-0.5">
+        <span className={`hud-num font-mono text-base font-bold leading-none ${tone.value}`}>{value}</span>
+        <span className="text-[9px] text-slate-600">{unit}</span>
+      </div>
+      <div className="mt-1.5 h-0.5 w-full overflow-hidden rounded-full bg-slate-800">
+        <div
+          className={`h-full transition-[width] duration-200 ${tone.bar}`}
+          style={{ width: `${Math.min(100, Math.max(0, percent))}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function StatBlock({ icon: Icon, label, value, valueClass }) {
+  return (
+    <div className="flex flex-col items-center justify-center gap-0.5 px-2 py-2">
+      <div className="flex items-center gap-1">
+        <Icon className={`h-3 w-3 ${valueClass}`} />
+        <span className="font-mono text-[8px] font-bold tracking-[0.14em] text-slate-500">{label}</span>
+      </div>
+      <span className={`hud-num font-mono text-sm font-bold leading-none ${valueClass}`}>{value}</span>
+    </div>
+  );
+}
 
 export default function HUD({
   telemetry,
@@ -11,16 +74,14 @@ export default function HUD({
   onSelectDrone,
   selectedMap,
   onSelectMap,
-  flightMode,
-  setFlightMode
+  cameraMode = 'CHASE',
 }) {
   const [isPhotoMode, setIsPhotoMode] = useState(false);
   const [activeTab, setActiveTab] = useState('DRONES');
   const [showHitMarker, setShowHitMarker] = useState(false);
   const [showDamageFlash, setShowDamageFlash] = useState(false);
+  const [damageIndicator, setDamageIndicator] = useState(null);
   const [showFullMap, setShowFullMap] = useState(false);
-  const RADAR_RADIUS = 70;
-  const MAP_SCALE = 0.55;
 
   // Flash triggers
   useEffect(() => {
@@ -39,16 +100,32 @@ export default function HUD({
     setTimeout(() => setShowDamageFlash(false), 200);
   }, [combatState?.playerDamageFlash]);
 
-  const getCardinal = (heading) => {
-    const directions = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
-    const index = Math.round(heading / 45) % 8;
-    return directions[index];
+  // Directional indicator. CombatManager emits one hit per frame; the arrow
+  // lingers for 900 ms and a new hit restarts the timer.
+  useEffect(() => {
+    const event = combatState?.damageEvent;
+    if (!event) return;
+    setDamageIndicator(event);
+    const timer = setTimeout(() => setDamageIndicator(null), 900);
+    return () => clearTimeout(timer);
+  }, [combatState?.damageEvent]);
+
+  const getCardinal = (heading) => CARDINALS[Math.round(heading / 45) % 8];
+
+  // angle: 0 = front, +90 = right, ±180 = rear; null = no horizontal side.
+  const getDamageSideLabel = (angle) => {
+    if (angle === null || angle === undefined) return 'IMPACT';
+    const sides = ['FRONT', 'FRONT-RIGHT', 'RIGHT', 'REAR-RIGHT', 'REAR', 'REAR-LEFT', 'LEFT', 'FRONT-LEFT'];
+    const index = Math.round((((angle % 360) + 360) % 360) / 45) % 8;
+    return sides[index];
   };
 
   const landingPadPos = { x: 0, z: 0 };
   const arenaRadius = telemetry.arenaRadius || 390;
+  // North-up map: +Z is up/north and -X is east/right, matching the compass
+  // heading (heading 90° faces -X), so the player arrow and hostile pips agree.
   const toMapPercent = (x, z) => ({
-    left: `${((x + arenaRadius) / (arenaRadius * 2)) * 100}%`,
+    left: `${((arenaRadius - x) / (arenaRadius * 2)) * 100}%`,
     top: `${((arenaRadius - z) / (arenaRadius * 2)) * 100}%`,
   });
   const playerMapPos = toMapPercent(telemetry.position.x, telemetry.position.z);
@@ -57,394 +134,699 @@ export default function HUD({
     const relX = objX - telemetry.position.x;
     const relZ = objZ - telemetry.position.z;
     const yaw = telemetry.rotationY || 0;
-    const cos = Math.cos(yaw);
-    const sin = Math.sin(yaw);
-
-    const rotX = relX * cos - relZ * sin;
-    const rotZ = relX * sin + relZ * cos;
+    // Craft frame: forward is local +Z, right is local -X. Screen y grows
+    // downward, so something ahead of the drone must move toward the top.
+    const forward = relX * Math.sin(yaw) + relZ * Math.cos(yaw);
+    const right = -relX * Math.cos(yaw) + relZ * Math.sin(yaw);
 
     return {
-      x: RADAR_RADIUS + rotX * MAP_SCALE,
-      y: RADAR_RADIUS + rotZ * MAP_SCALE
+      x: RADAR_RADIUS + right * MAP_SCALE,
+      y: RADAR_RADIUS - forward * MAP_SCALE
     };
   };
+  const isOnRadar = (coord) =>
+    coord.x >= 6 && coord.x <= RADAR_SIZE - 6 && coord.y >= 6 && coord.y <= RADAR_SIZE - 6;
 
-  const hpSegments = 5;
+  const heading = ((Math.round(telemetry.heading) % 360) + 360) % 360;
+  const headingLabel = String(heading).padStart(3, '0');
+
+  // Heading tape: 15° ticks labelled every 45°, recentred on the current
+  // heading. +48° of travel either side covers the visible 288 px window.
+  const compassTicks = [];
+  const firstTick = Math.floor((heading - 48) / 15) * 15;
+  for (let deg = firstTick; deg <= heading + 48; deg += 15) {
+    const norm = ((deg % 360) + 360) % 360;
+    const isMajor = norm % 45 === 0;
+    compassTicks.push({
+      key: deg,
+      norm,
+      isMajor,
+      label: isMajor ? CARDINALS[norm / 45] : null,
+      offset: (deg - heading) * COMPASS_PX_PER_DEG,
+    });
+  }
+
   const hullPercent = Math.round((combatState.health / combatState.maxHealth) * 100);
-  const currentHpSegments = Math.ceil((combatState.health / combatState.maxHealth) * hpSegments);
+  const hullTone =
+    hullPercent > 55 ? 'bg-cyan-400' : hullPercent > 25 ? 'bg-amber-400' : 'bg-red-500';
+  const hullText =
+    hullPercent > 55 ? 'text-cyan-300' : hullPercent > 25 ? 'text-amber-300' : 'text-red-400';
+  const hostiles = combatState.radarEnemies?.length ?? 0;
+
+  const altitude = Number(telemetry.altitude);
+  const speed = Number(telemetry.speed);
+  const throttle = Number(telemetry.throttle);
+
+  const onRadarContacts = (combatState.radarEnemies || []).filter((enemy) =>
+    isOnRadar(getHeadingUpCoords(enemy.x, enemy.z))
+  ).length;
+  const padCoord = getHeadingUpCoords(landingPadPos.x, landingPadPos.z);
 
   return (
     <>
-      {/* Damage Screen Flash */}
+      {/* Damage screen flash — edge vignette instead of a full red wash */}
       {showDamageFlash && (
-        <div className="absolute inset-0 bg-red-600/30 pointer-events-none z-50 animate-pulse border-8 border-red-500/80" />
+        <div
+          className="pointer-events-none fixed inset-0 z-30"
+          style={{
+            background:
+              'radial-gradient(ellipse at center, rgba(239,68,68,0) 38%, rgba(239,68,68,0.42) 100%)',
+            boxShadow: 'inset 0 0 120px rgba(239,68,68,0.35)',
+          }}
+        />
       )}
 
-      {/* Respawn Death Screen */}
+      {/* Low-hull warning vignette */}
+      {!isPhotoMode && !combatState.isDead && hullPercent <= 25 && (
+        <div
+          className="hud-critical pointer-events-none fixed inset-0 z-10"
+          style={{
+            background:
+              'radial-gradient(ellipse at center, rgba(239,68,68,0) 48%, rgba(239,68,68,0.4) 100%)',
+          }}
+        />
+      )}
+
+      {/* Respawn death screen */}
       {combatState.isDead && (
-        <div className="absolute inset-0 bg-red-950/80 backdrop-blur-md flex flex-col items-center justify-center z-50">
-          <div className="text-red-500 text-3xl font-black font-mono tracking-widest uppercase flex items-center gap-3">
-            <Skull className="w-8 h-8 animate-bounce" /> DRONE DESTROYED
-          </div>
-          <div className="text-gray-300 font-mono text-sm mt-3">
-            RESPAWNING ON LANDING PAD IN <span className="text-cyan-400 font-bold text-xl">{combatState.respawnCountdown}</span>s
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-red-950/70 backdrop-blur-md">
+          <div className="hud-panel w-[min(420px,90vw)] rounded-2xl border-red-500/25 p-8 text-center">
+            <div className="relative mx-auto mb-5 flex h-16 w-16 items-center justify-center">
+              <div className="absolute inset-0 rounded-full border border-red-500/30" />
+              <div className="absolute inset-0 animate-ping rounded-full border border-red-500/30" />
+              <Skull className="h-7 w-7 text-red-400" />
+            </div>
+            <div className="font-mono text-xl font-black uppercase tracking-[0.22em] text-red-400">
+              Drone Destroyed
+            </div>
+            <div className="mt-1 font-mono text-[10px] uppercase tracking-[0.2em] text-slate-400">
+              Signal lost — rebuilding airframe
+            </div>
+
+            <div className="my-5 flex items-end justify-center gap-2 border-y border-slate-800/80 py-4">
+              <span className="hud-num font-mono text-4xl font-black leading-none text-cyan-300">
+                {combatState.respawnCountdown}
+              </span>
+              <span className="mb-0.5 font-mono text-[10px] uppercase tracking-widest text-slate-500">
+                sec to respawn
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <div className="rounded-lg border border-slate-800/70 bg-slate-950/40 py-2">
+                <div className="hud-label">Enemies Down</div>
+                <div className="hud-num mt-0.5 font-mono text-lg font-bold text-red-300">
+                  {combatState.kills}
+                </div>
+              </div>
+              <div className="rounded-lg border border-slate-800/70 bg-slate-950/40 py-2">
+                <div className="hud-label">Combat Score</div>
+                <div className="hud-num mt-0.5 font-mono text-lg font-bold text-amber-300">
+                  {combatState.score}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">
+              Respawning on landing pad
+            </div>
           </div>
         </div>
       )}
 
       {isPhotoMode && (
-        <button
-          onClick={() => setIsPhotoMode(false)}
-          className="absolute top-6 right-6 z-30 bg-cyan-500 hover:bg-cyan-400 text-gray-950 font-black px-4 py-2 rounded-xl shadow-2xl transition-all flex items-center gap-2 text-xs uppercase tracking-wider"
-        >
-          <Camera className="w-4 h-4" /> Exit Photo Mode
-        </button>
+        <>
+          <div className="hud-panel absolute left-6 top-6 z-30 flex items-center gap-2 rounded-lg px-3 py-2">
+            <Camera className="h-3.5 w-3.5 text-cyan-400" />
+            <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-cyan-300">
+              Photo Mode
+            </span>
+            <span className="font-mono text-[9px] uppercase tracking-widest text-slate-500">
+              HUD hidden
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setIsPhotoMode(false)}
+            className="absolute right-6 top-6 z-30 flex items-center gap-2 rounded-lg border border-cyan-400/30 bg-cyan-500 px-4 py-2 text-[10px] font-black uppercase tracking-[0.16em] text-gray-950 shadow-2xl transition-all hover:bg-cyan-400"
+          >
+            <Camera className="h-4 w-4" /> Exit Photo Mode
+          </button>
+        </>
       )}
 
       {!isPhotoMode && (
         <>
-          {/* Central Combat Crosshair */}
-          <div className="absolute top-1/2 left-1/2 transform -translate-x-1/2 -translate-y-1/2 pointer-events-none z-20 flex items-center justify-center">
-            <div className={`relative w-12 h-12 flex items-center justify-center transition-transform ${showHitMarker ? 'scale-125' : 'scale-100'}`}>
-              <div className="absolute w-3 h-3 border border-cyan-400/80 rounded-full" />
-              <div className="absolute w-6 h-px bg-cyan-400/60" />
-              <div className="absolute h-6 w-px bg-cyan-400/60" />
+          {/* Central combat crosshair */}
+          <div className="pointer-events-none absolute left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center">
+            <div
+              className={`relative flex h-16 w-16 items-center justify-center transition-transform duration-150 ${
+                showHitMarker ? 'scale-110' : 'scale-100'
+              }`}
+            >
+              {/* Corner brackets */}
+              <div className="absolute left-0 top-0 h-3 w-3 border-l border-t border-cyan-400/60" />
+              <div className="absolute right-0 top-0 h-3 w-3 border-r border-t border-cyan-400/60" />
+              <div className="absolute bottom-0 left-0 h-3 w-3 border-b border-l border-cyan-400/60" />
+              <div className="absolute bottom-0 right-0 h-3 w-3 border-b border-r border-cyan-400/60" />
 
-              {/* Hit confirmation marker */}
+              {/* Reticle */}
+              <div className="absolute h-1.5 w-1.5 rounded-full bg-cyan-300/90 shadow-[0_0_6px_#22d3ee]" />
+              <div className="absolute h-px w-4 -translate-y-3 bg-cyan-400/70" />
+              <div className="absolute h-px w-4 translate-y-3 bg-cyan-400/70" />
+              <div className="absolute h-4 w-px -translate-x-3 bg-cyan-400/70" />
+              <div className="absolute h-4 w-px translate-x-3 bg-cyan-400/70" />
+
+              {/* Hit confirmation */}
               {showHitMarker && (
-                <div className="absolute text-red-400 font-mono text-xs font-black animate-ping">
-                  ✕
-                </div>
+                <>
+                  <div className="hud-hit-ring absolute inset-2 rounded-full border-2 border-red-400" />
+                  <div className="absolute font-mono text-lg font-black text-red-400">✕</div>
+                </>
               )}
             </div>
           </div>
 
-          {/* Top Center: Compass Heading Bar */}
-          <div className="absolute top-4 left-1/2 transform -translate-x-1/2 z-20 bg-gray-900/85 backdrop-blur-xl px-6 py-2 rounded-2xl border border-cyan-500/30 shadow-2xl flex flex-col items-center min-w-[280px]">
-            <div className="flex items-center gap-2 font-mono text-sm font-black text-cyan-400">
-              <Navigation className="w-4 h-4 text-cyan-400" style={{ transform: `rotate(${telemetry.heading}deg)` }} />
-              <span>{telemetry.heading}° {getCardinal(telemetry.heading)}</span>
+          {/* Directional damage indicator */}
+          {damageIndicator && (
+            <div className="pointer-events-none absolute left-1/2 top-1/2 z-30 h-[220px] w-[220px] -translate-x-1/2 -translate-y-1/2">
+              {damageIndicator.angle === null ? (
+                <div className="absolute inset-6 animate-pulse rounded-full border-2 border-red-500/70" />
+              ) : (
+                <svg
+                  viewBox="0 0 220 220"
+                  className="absolute inset-0 h-full w-full drop-shadow-[0_0_6px_#ef4444]"
+                  style={{ transform: `rotate(${damageIndicator.angle}deg)` }}
+                >
+                  <path
+                    d="M 77.2 19.8 A 96 96 0 0 1 142.8 19.8"
+                    fill="none"
+                    stroke="#ef4444"
+                    strokeWidth="7"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              )}
+              <div className="absolute left-1/2 top-[calc(50%+94px)] -translate-x-1/2 whitespace-nowrap rounded border border-red-500/30 bg-gray-950/70 px-2 py-0.5 font-mono text-[10px] font-black tracking-widest text-red-400">
+                {getDamageSideLabel(damageIndicator.angle)} −{damageIndicator.amount}
+              </div>
+            </div>
+          )}
+
+          {/* Top center: compass tape */}
+          <div className="hud-panel absolute left-1/2 top-4 z-20 w-[340px] -translate-x-1/2 rounded-xl px-4 pb-1.5 pt-2">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <Navigation
+                  className="h-3 w-3 text-cyan-400"
+                  style={{ transform: `rotate(${telemetry.heading}deg)` }}
+                />
+                <span className="hud-label">Heading</span>
+              </div>
+              <div className="hud-num flex items-baseline gap-1.5 font-mono">
+                <span className="text-sm font-black text-cyan-300">{headingLabel}°</span>
+                <span className="text-[10px] font-bold tracking-widest text-slate-400">
+                  {getCardinal(heading)}
+                </span>
+              </div>
             </div>
 
-            <div className="relative w-full h-3 overflow-hidden mt-1 border-t border-gray-800">
-              <div
-                className="absolute top-0 flex gap-8 font-mono text-[9px] text-gray-400 font-bold transition-all duration-75 whitespace-nowrap"
-                style={{ transform: `translateX(calc(50% - ${((telemetry.heading % 360) / 360) * 320}px))` }}
-              >
-                <span>N</span><span>NE</span><span>E</span><span>SE</span><span>S</span><span>SW</span><span>W</span><span>NW</span><span>N</span>
-              </div>
-              <div className="absolute top-0 left-1/2 transform -translate-x-1/2 w-0.5 h-full bg-cyan-400" />
+            <div
+              className="relative mt-1 h-8 overflow-hidden"
+              style={{
+                maskImage: 'linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent)',
+                WebkitMaskImage: 'linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent)',
+              }}
+            >
+              {compassTicks.map((tick) => (
+                <div
+                  key={tick.key}
+                  className="absolute top-0 flex -translate-x-1/2 flex-col items-center"
+                  style={{ left: `calc(50% + ${tick.offset}px)` }}
+                >
+                  <div
+                    className={
+                      tick.isMajor
+                        ? 'h-2.5 w-px bg-cyan-400/70'
+                        : 'h-1.5 w-px bg-slate-600'
+                    }
+                  />
+                  {tick.label && (
+                    <span
+                      className={`mt-1 font-mono text-[10px] font-bold leading-none ${
+                        tick.norm === 0 ? 'text-amber-300' : 'text-slate-200'
+                      }`}
+                    >
+                      {tick.label}
+                    </span>
+                  )}
+                </div>
+              ))}
+
+              <div className="absolute left-1/2 top-0 h-2.5 w-0 -translate-x-1/2 border-x-[4px] border-t-[5px] border-x-transparent border-t-amber-400" />
+              <div className="absolute bottom-0 left-1/2 top-0 w-px -translate-x-1/2 bg-cyan-400/30" />
             </div>
           </div>
 
-          {/* Left Panel: Mission Control & Score Status */}
-          <div className="absolute top-4 left-4 z-10 flex flex-col gap-3 bg-gray-900/85 backdrop-blur-xl p-4 rounded-2xl border border-cyan-500/30 shadow-2xl shadow-cyan-950/50 w-80">
-            <div className="flex items-center justify-between border-b border-gray-800 pb-3">
+          {/* Left: command / loadout */}
+          <div className="hud-panel absolute left-4 top-4 z-10 w-[300px] overflow-hidden rounded-xl">
+            <div className="flex items-center justify-between px-3.5 pt-3">
               <div className="flex items-center gap-2">
-                <Activity className="w-5 h-5 text-cyan-400 animate-pulse" />
-                <span className="text-cyan-400 font-black tracking-widest text-xs">TACTICAL COMBAT</span>
+                <Swords className="h-4 w-4 text-cyan-400" />
+                <span className="font-mono text-[11px] font-black tracking-[0.2em] text-cyan-300">
+                  COMMAND
+                </span>
               </div>
-              <span className="text-[10px] bg-red-500/20 text-red-400 px-2 py-0.5 rounded border border-red-500/40 font-mono font-bold">LEVEL 1</span>
+              <span className="flex items-center gap-1 rounded border border-slate-700/60 bg-slate-800/50 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wider text-slate-300">
+                <MapPin className="h-2.5 w-2.5 text-cyan-400" />
+                {selectedMap.name}
+              </span>
             </div>
 
-            {/* Combat Score & Frags */}
-            <div className="grid grid-cols-2 gap-2 bg-gray-950/60 p-2.5 rounded-xl border border-gray-800">
-              <div className="flex items-center gap-2">
-                <Skull className="w-4 h-4 text-red-400" />
-                <div>
-                  <div className="text-[9px] text-gray-400 font-mono uppercase">Enemies Down</div>
-                  <div className="text-sm font-bold text-white font-mono">{combatState.kills}</div>
-                </div>
-              </div>
-              <div className="flex items-center gap-2">
-                <Award className="w-4 h-4 text-yellow-400" />
-                <div>
-                  <div className="text-[9px] text-gray-400 font-mono uppercase">Combat Score</div>
-                  <div className="text-sm font-bold text-yellow-400 font-mono">{combatState.score}</div>
-                </div>
-              </div>
+            <div className="mt-2.5 grid grid-cols-3 divide-x divide-slate-800/70 border-y border-slate-800/70 bg-slate-950/30">
+              <StatBlock icon={Skull} label="Kills" value={combatState.kills} valueClass="text-red-300" />
+              <StatBlock icon={Award} label="Score" value={combatState.score} valueClass="text-amber-300" />
+              <StatBlock icon={Radar} label="Hostiles" value={hostiles} valueClass="text-cyan-300" />
             </div>
 
-            {/* Tab Toggle (Drones vs Maps) */}
-            <div className="grid grid-cols-2 gap-1 bg-gray-950 p-1 rounded-xl border border-gray-800">
-              <button
-                onClick={() => setActiveTab('DRONES')}
-                className={`py-1.5 text-xs font-bold rounded-lg transition-all ${activeTab === 'DRONES' ? 'bg-cyan-500 text-gray-950 shadow-md' : 'text-gray-400 hover:text-white'}`}
-              >
-                Drones
-              </button>
-              <button
-                onClick={() => setActiveTab('MAPS')}
-                className={`py-1.5 text-xs font-bold rounded-lg transition-all ${activeTab === 'MAPS' ? 'bg-cyan-500 text-gray-950 shadow-md' : 'text-gray-400 hover:text-white'}`}
-              >
-                Arenas
-              </button>
-            </div>
-
-            {activeTab === 'DRONES' ? (
-              <div className="flex flex-col gap-2 max-h-[280px] overflow-y-auto pr-1">
-                {DRONES.map((drone) => {
-                  const isSelected = selectedDrone.id === drone.id;
-                  return (
-                    <button
-                      key={drone.id}
-                      onClick={() => onSelectDrone(drone)}
-                      className={`w-full p-2.5 rounded-xl text-left transition-all flex items-center justify-between border ${
-                        isSelected
-                          ? 'bg-gradient-to-r from-cyan-500/20 to-blue-600/20 border-cyan-500 text-white'
-                          : 'bg-gray-950/40 border-gray-800 text-gray-300 hover:bg-gray-800/60'
-                      }`}
-                    >
-                      <div>
-                        <div className="font-bold text-xs text-cyan-300">{drone.name}</div>
-                        <div className="text-[10px] text-gray-400 font-mono">{drone.rotorCount} Rotors • {drone.mass} kg</div>
-                      </div>
-                      <div className={`w-2.5 h-2.5 rounded-full border ${isSelected ? 'bg-cyan-400 border-cyan-300' : 'border-gray-600 bg-transparent'}`} />
-                    </button>
-                  );
-                })}
+            <div className="space-y-2.5 p-3">
+              <div className="grid grid-cols-2 gap-1 rounded-lg border border-slate-800 bg-slate-950/60 p-1">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('DRONES')}
+                  className={`flex items-center justify-center gap-1.5 rounded-md py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider transition-colors ${
+                    activeTab === 'DRONES'
+                      ? 'bg-cyan-500 text-gray-950'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Rocket className="h-3 w-3" /> Drones
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('MAPS')}
+                  className={`flex items-center justify-center gap-1.5 rounded-md py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider transition-colors ${
+                    activeTab === 'MAPS'
+                      ? 'bg-cyan-500 text-gray-950'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  <Layers className="h-3 w-3" /> Arenas
+                </button>
               </div>
-            ) : (
-              <div className="flex flex-col gap-2 max-h-[170px] overflow-y-auto pr-1">
-                {MAPS.map((map) => {
-                  const isSelected = selectedMap.id === map.id;
-                  return (
-                    <button
-                      key={map.id}
-                      onClick={() => onSelectMap(map)}
-                      className={`w-full p-2.5 rounded-xl text-left transition-all flex items-center justify-between border ${
-                        isSelected
-                          ? 'bg-gradient-to-r from-cyan-500/20 to-blue-600/20 border-cyan-500 text-white'
-                          : 'bg-gray-950/40 border-gray-800 text-gray-300 hover:bg-gray-800/60'
-                      }`}
-                    >
-                      <div>
-                        <div className="font-bold text-xs text-cyan-300 flex items-center gap-1.5"><MapPin className="w-3.5 h-3.5 text-cyan-400"/> {map.name}</div>
-                        <div className="text-[10px] text-gray-400">{map.description}</div>
-                      </div>
-                      <div className={`w-2.5 h-2.5 rounded-full border ${isSelected ? 'bg-cyan-400 border-cyan-300' : 'border-gray-600 bg-transparent'}`} />
-                    </button>
-                  );
-                })}
-              </div>
-            )}
 
-            <button
-              onClick={() => setIsPhotoMode(true)}
-              className="mt-1 w-full py-2 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-bold rounded-xl transition-all shadow-lg flex items-center justify-center gap-2 text-xs uppercase tracking-wider border border-cyan-400/30"
-            >
-              <Camera className="w-3.5 h-3.5" /> Cinematic Camera
-            </button>
-            <button
-              onClick={() => setShowFullMap((prev) => !prev)}
-              className={`mt-1 w-full py-2.5 font-bold rounded-xl transition-all shadow-lg flex items-center justify-center gap-2 text-xs uppercase tracking-wider border ${showFullMap ? 'bg-red-500 text-white border-red-400' : 'bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 text-white border-amber-400/30'}`}
-            >
-              <MapPin className="w-4 h-4" /> {showFullMap ? 'CLOSE TACTICAL MAP' : 'OPEN TACTICAL MAP'}
-            </button>
-                  {/* Full Tactical Arena Map (activated by button) */}
-      {showFullMap && createPortal(
-        <div className="fixed inset-0 z-[15] bg-gray-950/70 backdrop-blur-md flex items-center justify-center pointer-events-none">
-          <div className="relative w-[600px] h-[500px] bg-gray-900/90 border-2 border-cyan-500/50 rounded-3xl shadow-2xl overflow-hidden pointer-events-auto">
-            {/* Header */}
-            <div className="absolute top-0 left-0 right-0 bg-gradient-to-r from-cyan-900/80 to-blue-900/80 border-b border-cyan-500/30 px-4 py-2 flex items-center justify-between z-10">
-              <span className="text-cyan-300 font-black text-sm tracking-widest">ARENA OVERVIEW — {selectedMap.name.toUpperCase()}</span>
-              <button onClick={() => setShowFullMap(false)} className="text-xs bg-red-500/20 text-red-300 px-2 py-0.5 rounded hover:bg-red-500 hover:text-white transition-colors">CLOSE</button>
-            </div>
-
-            {/* Arena Canvas Area */}
-            <div className="absolute top-[44px] left-3 right-3 bottom-10 rounded-xl bg-gradient-to-b from-gray-950 to-blue-950/50 border border-gray-800 overflow-hidden">
-              <div className="absolute inset-0 flex items-center justify-center">
-                <div className="relative h-full aspect-square border border-cyan-500/20 bg-gray-950/30">
-                  {/* Grid */}
-                  <div
-                    className="absolute inset-0 pointer-events-none"
-                    style={{
-                      backgroundImage:
-                        'linear-gradient(to right, rgba(34,211,238,0.08) 1px, transparent 1px), linear-gradient(to bottom, rgba(34,211,238,0.08) 1px, transparent 1px)',
-                      backgroundSize: '12.5% 12.5%',
-                    }}
-                  />
-
-                  {/* Range rings */}
-                  <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                    <div className="h-1/3 aspect-square rounded-full border border-cyan-500/15" />
-                    <div className="absolute h-2/3 aspect-square rounded-full border border-cyan-500/10" />
-                  </div>
-
-                  {/* Compass */}
-                  <span className="absolute top-1 left-1/2 -translate-x-1/2 text-[9px] font-mono font-bold text-cyan-500/70 pointer-events-none">N</span>
-                  <span className="absolute bottom-1 left-1/2 -translate-x-1/2 text-[9px] font-mono font-bold text-cyan-500/70 pointer-events-none">S</span>
-                  <span className="absolute right-1 top-1/2 -translate-y-1/2 text-[9px] font-mono font-bold text-cyan-500/70 pointer-events-none">E</span>
-                  <span className="absolute left-1 top-1/2 -translate-y-1/2 text-[9px] font-mono font-bold text-cyan-500/70 pointer-events-none">W</span>
-
-                  {/* Landing Pad */}
-                  {(() => {
-                    const padPos = toMapPercent(landingPadPos.x, landingPadPos.z);
-                    return (
-                      <div
-                        className="absolute -translate-x-1/2 -translate-y-1/2 z-10"
-                        style={{ left: padPos.left, top: padPos.top }}
-                        title="Landing Pad"
-                      >
-                        <div className="w-4 h-4 rounded-full border-2 border-cyan-400 bg-cyan-500/20 shadow-[0_0_8px_rgba(34,211,238,0.5)]" />
-                        <span className="absolute left-1/2 top-full mt-0.5 -translate-x-1/2 text-[8px] font-mono font-bold text-cyan-300/80 whitespace-nowrap">PAD</span>
-                      </div>
+              {activeTab === 'DRONES' ? (
+                <div className="hud-scroll flex max-h-[244px] flex-col gap-1.5 overflow-y-auto pr-1">
+                  {DRONES.map((drone) => {
+                    const isSelected = selectedDrone.id === drone.id;
+                    const topSpeed = Math.round(
+                      Math.sqrt((drone.maxThrust * CRUISE_THRUST_FACTOR) / drone.dragCoeff)
                     );
-                  })()}
-
-                  {/* Hostiles */}
-                  {combatState.radarEnemies?.map((enemy, i) => {
-                    const pos = toMapPercent(enemy.x, enemy.z);
+                    const agilityBars = Math.max(
+                      1,
+                      Math.round((drone.agility / MAX_AGILITY) * 5)
+                    );
                     return (
-                      <div
-                        key={i}
-                        className="absolute w-2.5 h-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-red-500 border border-red-300 shadow-[0_0_8px_#ef4444] animate-pulse z-10"
-                        style={{ left: pos.left, top: pos.top }}
-                        title="Hostile Drone"
-                      />
+                      <button
+                        type="button"
+                        key={drone.id}
+                        onClick={() => onSelectDrone(drone)}
+                        className={`group relative w-full rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                          isSelected
+                            ? 'border-cyan-500/60 bg-gradient-to-r from-cyan-500/15 to-blue-600/10'
+                            : 'border-slate-800/80 bg-slate-950/40 hover:border-slate-700 hover:bg-slate-800/40'
+                        }`}
+                      >
+                        {isSelected && (
+                          <span className="absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-full bg-cyan-400" />
+                        )}
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-[11px] font-bold text-slate-100">
+                            {drone.name}
+                          </span>
+                          <span className="hud-num shrink-0 font-mono text-[9px] font-bold text-cyan-300">
+                            {topSpeed} m/s
+                          </span>
+                        </div>
+                        <div className="mt-1.5 flex items-center justify-between">
+                          <span className="font-mono text-[9px] uppercase tracking-wider text-slate-500">
+                            {drone.rotorCount} rotors · {drone.mass} kg
+                          </span>
+                          <div className="flex items-end gap-[2px]" title={`Agility ${drone.agility}`}>
+                            {Array.from({ length: 5 }).map((_, i) => (
+                              <span
+                                key={i}
+                                className={`w-[3px] rounded-sm ${
+                                  i < agilityBars ? 'bg-cyan-400/80' : 'bg-slate-700'
+                                }`}
+                                style={{ height: `${5 + i * 2}px` }}
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      </button>
                     );
                   })}
+                </div>
+              ) : (
+                <div className="hud-scroll flex max-h-[244px] flex-col gap-1.5 overflow-y-auto pr-1">
+                  {MAPS.map((map) => {
+                    const isSelected = selectedMap.id === map.id;
+                    return (
+                      <button
+                        type="button"
+                        key={map.id}
+                        onClick={() => onSelectMap(map)}
+                        className={`relative w-full rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                          isSelected
+                            ? 'border-cyan-500/60 bg-gradient-to-r from-cyan-500/15 to-blue-600/10'
+                            : 'border-slate-800/80 bg-slate-950/40 hover:border-slate-700 hover:bg-slate-800/40'
+                        }`}
+                      >
+                        {isSelected && (
+                          <span className="absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-full bg-cyan-400" />
+                        )}
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 text-[11px] font-bold text-slate-100">
+                            <MapPin className="h-3 w-3 text-cyan-400" /> {map.name}
+                          </span>
+                          {isSelected && (
+                            <span className="font-mono text-[8px] uppercase tracking-widest text-cyan-300">
+                              Active
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 truncate text-[9px] text-slate-500">
+                          {map.description}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
-                  {/* Player */}
-                  <div
-                    className="absolute -translate-x-1/2 -translate-y-1/2 z-20"
-                    style={{ left: playerMapPos.left, top: playerMapPos.top }}
-                    title="Your drone"
-                  >
-                    <svg
-                      viewBox="0 0 24 24"
-                      className="w-4 h-4 fill-cyan-400 drop-shadow-[0_0_6px_#38bdf8]"
-                      style={{ transform: `rotate(${telemetry.heading}deg)` }}
+              <div className="grid grid-cols-[1fr_2.25rem] gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowFullMap((prev) => !prev)}
+                  className={`flex items-center justify-center gap-1.5 rounded-lg border py-2 font-mono text-[10px] font-bold uppercase tracking-wider transition-colors ${
+                    showFullMap
+                      ? 'border-cyan-400/40 bg-cyan-500/20 text-cyan-200'
+                      : 'border-amber-500/30 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
+                  }`}
+                >
+                  <MapPin className="h-3.5 w-3.5" />
+                  {showFullMap ? 'Close Map' : 'Tactical Map'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsPhotoMode(true)}
+                  title="Cinematic camera (hide HUD)"
+                  aria-label="Enter cinematic camera mode"
+                  className="flex items-center justify-center rounded-lg border border-slate-700/70 bg-slate-800/50 text-slate-300 transition-colors hover:border-cyan-500/50 hover:text-cyan-300"
+                >
+                  <Camera className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Full tactical arena map */}
+          {showFullMap &&
+            createPortal(
+              <div className="pointer-events-none fixed inset-0 z-[60] flex items-center justify-center bg-gray-950/70 p-4 backdrop-blur-md">
+                <div className="hud-panel pointer-events-auto relative flex w-[min(680px,94vw)] flex-col overflow-hidden rounded-2xl">
+                  <div className="flex items-center justify-between border-b border-slate-800/80 bg-gradient-to-r from-cyan-950/50 to-blue-950/40 px-4 py-2.5">
+                    <div className="flex items-center gap-2">
+                      <MapPin className="h-3.5 w-3.5 text-cyan-400" />
+                      <span className="font-mono text-[11px] font-black uppercase tracking-[0.18em] text-cyan-300">
+                        Arena Overview
+                      </span>
+                      <span className="font-mono text-[9px] uppercase tracking-widest text-slate-400">
+                        {selectedMap.name}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowFullMap(false)}
+                      className="rounded border border-red-500/30 bg-red-500/10 px-2 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider text-red-300 transition-colors hover:bg-red-500 hover:text-white"
                     >
-                      <polygon points="12,2 22,22 12,17 2,22" />
-                    </svg>
+                      Close
+                    </button>
+                  </div>
+
+                  <div className="relative p-4">
+                    <div className="relative mx-auto aspect-square w-full max-w-[460px] overflow-hidden rounded-lg border border-cyan-500/20 bg-slate-950/50">
+                      <div
+                        className="pointer-events-none absolute inset-0"
+                        style={{
+                          backgroundImage:
+                            'linear-gradient(to right, rgba(34,211,238,0.07) 1px, transparent 1px), linear-gradient(to bottom, rgba(34,211,238,0.07) 1px, transparent 1px)',
+                          backgroundSize: '12.5% 12.5%',
+                        }}
+                      />
+
+                      {/* Range rings */}
+                      <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+                        <div className="aspect-square w-1/3 rounded-full border border-cyan-500/15" />
+                        <div className="absolute aspect-square w-2/3 rounded-full border border-cyan-500/10" />
+                        <div className="absolute aspect-square w-full rounded-full border border-cyan-500/5" />
+                      </div>
+
+                      {/* Corner brackets */}
+                      <div className="pointer-events-none absolute left-1 top-1 h-3 w-3 border-l border-t border-cyan-400/50" />
+                      <div className="pointer-events-none absolute right-1 top-1 h-3 w-3 border-r border-t border-cyan-400/50" />
+                      <div className="pointer-events-none absolute bottom-1 left-1 h-3 w-3 border-b border-l border-cyan-400/50" />
+                      <div className="pointer-events-none absolute bottom-1 right-1 h-3 w-3 border-b border-r border-cyan-400/50" />
+
+                      {/* Compass */}
+                      <span className="pointer-events-none absolute left-1/2 top-1 -translate-x-1/2 font-mono text-[9px] font-bold text-amber-300">N</span>
+                      <span className="pointer-events-none absolute bottom-1 left-1/2 -translate-x-1/2 font-mono text-[9px] font-bold text-cyan-500/70">S</span>
+                      <span className="pointer-events-none absolute right-1 top-1/2 -translate-y-1/2 font-mono text-[9px] font-bold text-cyan-500/70">E</span>
+                      <span className="pointer-events-none absolute left-1 top-1/2 -translate-y-1/2 font-mono text-[9px] font-bold text-cyan-500/70">W</span>
+
+                      {/* Landing pad */}
+                      {(() => {
+                        const padPos = toMapPercent(landingPadPos.x, landingPadPos.z);
+                        return (
+                          <div
+                            className="absolute z-10 -translate-x-1/2 -translate-y-1/2"
+                            style={{ left: padPos.left, top: padPos.top }}
+                            title="Landing Pad"
+                          >
+                            <div className="h-3.5 w-3.5 rounded-full border-2 border-cyan-400 bg-cyan-500/20 shadow-[0_0_8px_rgba(34,211,238,0.6)]" />
+                            <span className="absolute left-full top-1/2 ml-1 -translate-y-1/2 whitespace-nowrap font-mono text-[8px] font-bold text-cyan-300/80">PAD</span>
+                          </div>
+                        );
+                      })()}
+
+                      {/* Hostiles */}
+                      {combatState.radarEnemies?.map((enemy, i) => {
+                        const pos = toMapPercent(enemy.x, enemy.z);
+                        return (
+                          <div
+                            key={i}
+                            className="absolute z-10 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 animate-pulse rounded-full border border-red-300 bg-red-500 shadow-[0_0_8px_#ef4444]"
+                            style={{ left: pos.left, top: pos.top }}
+                            title="Hostile Drone"
+                          />
+                        );
+                      })}
+
+                      {/* Player */}
+                      <div
+                        className="absolute z-20 -translate-x-1/2 -translate-y-1/2"
+                        style={{ left: playerMapPos.left, top: playerMapPos.top }}
+                        title="Your drone"
+                      >
+                        <svg
+                          viewBox="0 0 24 24"
+                          className="h-4 w-4 fill-cyan-400 drop-shadow-[0_0_6px_#38bdf8]"
+                          style={{ transform: `rotate(${telemetry.heading}deg)` }}
+                        >
+                          <polygon points="12,2 22,22 12,17 2,22" />
+                        </svg>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-slate-800/80 bg-black/40 px-4 py-2 font-mono text-[9px] uppercase tracking-wider text-slate-300">
+                    <span><span className="font-bold text-cyan-400">●</span> You</span>
+                    <span><span className="font-bold text-red-500">●</span> Hostile</span>
+                    <span><span className="font-bold text-cyan-300">◎</span> Landing Pad</span>
+                    <span className="ml-auto text-slate-500">
+                      Range {Math.round(arenaRadius)} m
+                    </span>
                   </div>
                 </div>
+              </div>,
+              document.body
+            )}
+
+          {/* Right: flight systems */}
+          <div className="hud-panel absolute right-4 top-4 z-10 w-[268px] rounded-xl p-3.5">
+            <div className="flex items-center justify-between border-b border-slate-800/80 pb-2">
+              <span className="flex items-center gap-1.5 font-mono text-[10px] font-black uppercase tracking-[0.16em] text-cyan-300">
+                <Crosshair className="h-3.5 w-3.5" /> Flight Systems
+              </span>
+              <span className="rounded border border-slate-700/70 bg-slate-800/50 px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-300">
+                {cameraMode}
+              </span>
+            </div>
+
+            {/* Hull integrity */}
+            <div className="mt-2.5 rounded-lg border border-slate-800/70 bg-slate-950/50 p-2.5">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-slate-400">
+                  <Shield className={`h-3 w-3 ${hullPercent > 25 ? 'text-cyan-400' : 'text-red-400'}`} />
+                  Hull Integrity
+                </span>
+                <span className={`hud-num font-mono text-xs font-black ${hullText}`}>
+                  {hullPercent}%
+                </span>
+              </div>
+              <div className="relative mt-1.5 h-2.5 overflow-hidden rounded-sm bg-slate-800/80">
+                <div
+                  className={`h-full transition-[width] duration-150 ${hullTone}`}
+                  style={{ width: `${hullPercent}%` }}
+                />
+                <div className="absolute inset-0 flex">
+                  {Array.from({ length: 10 }).map((_, i) => (
+                    <div key={i} className="flex-1 border-r border-slate-950/60 last:border-r-0" />
+                  ))}
+                </div>
+              </div>
+              <div className="mt-1 flex justify-between font-mono text-[9px] text-slate-500">
+                <span className="hud-num">
+                  {Math.round(combatState.health)} / {Math.round(combatState.maxHealth)}
+                </span>
+                <span>{hullPercent <= 25 ? 'CRITICAL' : hullPercent <= 55 ? 'DAMAGED' : 'NOMINAL'}</span>
               </div>
             </div>
 
-            {/* Legend / Stats */}
-            <div className="absolute bottom-1 left-1 right-1 bg-black/60 rounded-lg px-3 py-2 text-[9px] font-mono text-gray-300 flex items-center gap-4">
-              <span><span className="text-cyan-400 font-bold">●</span> YOU</span>
-              <span><span className="text-red-500 font-bold">●</span> HOSTILE</span>
-              <span><span className="text-cyan-300 font-bold">◎</span> LANDING PAD</span>
-              <span className="ml-auto text-gray-400">RANGE {Math.round(arenaRadius)} m</span>
+            {/* Telemetry */}
+            <div className="mt-2 grid grid-cols-3 gap-1.5">
+              <Metric
+                icon={Compass}
+                label="Alt"
+                value={telemetry.altitude}
+                unit="m"
+                tone={TONE_ALT}
+                percent={(altitude / 150) * 100}
+              />
+              <Metric
+                icon={Zap}
+                label="Spd"
+                value={telemetry.speed}
+                unit="m/s"
+                tone={TONE_SPD}
+                percent={(speed / 45) * 100}
+              />
+              <Metric
+                icon={BatteryCharging}
+                label="Thr"
+                value={telemetry.throttle}
+                unit="%"
+                tone={TONE_THR}
+                percent={throttle}
+              />
+            </div>
+
+            {/* Flight status */}
+            <div className="mt-2 flex items-center justify-between rounded-md border border-slate-800/70 bg-slate-950/40 px-2.5 py-1.5">
+              <span className="flex items-center gap-1.5 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-slate-500">
+                <Activity className="h-3 w-3 text-cyan-400" /> Systems
+              </span>
+              <span className="flex items-center gap-1 font-mono text-[9px] font-bold uppercase text-emerald-300">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" /> Online
+              </span>
             </div>
           </div>
-        </div>,
-        document.body
-      )}
-          </div>
 
-          {/* Right Panel: Health & Telemetry HUD */}
-          <div className="absolute top-4 right-4 z-10 bg-gray-900/85 backdrop-blur-xl p-4 rounded-2xl border border-cyan-500/30 shadow-2xl min-w-[270px]">
-            <div className="text-cyan-400 font-black mb-2.5 tracking-widest text-xs uppercase border-b border-gray-800 pb-2 flex items-center justify-between">
-              <span className="flex items-center gap-2"><Crosshair className="w-4 h-4" /> Drone Status</span>
-              <span className="text-[10px] bg-gray-800 px-2 py-0.5 rounded text-gray-300 font-mono">[C] FPV</span>
+          {/* Bottom right: proximity radar */}
+          <div className="hud-panel absolute bottom-4 right-4 z-10 rounded-xl p-2.5">
+            <div className="mb-2 flex items-center justify-between gap-3">
+              <span className="flex items-center gap-1.5 font-mono text-[9px] font-black uppercase tracking-[0.18em] text-cyan-300">
+                <Radar className="h-3 w-3" /> Radar
+              </span>
+              <span className="hud-num font-mono text-[9px] font-bold text-slate-400">
+                {RADAR_RANGE} m
+              </span>
             </div>
 
-            {/* 5-Segment Armor / Health Bar */}
-            <div className="mb-3 bg-gray-950/70 p-2.5 rounded-xl border border-gray-800">
-              <div className="flex justify-between items-center text-xs font-mono font-bold mb-1.5">
-                <span className="text-gray-300 flex items-center gap-1.5"><Shield className="w-3.5 h-3.5 text-cyan-400" /> HULL INTEGRITY</span>
-                <span className={hullPercent <= 40 ? 'text-red-400' : 'text-cyan-400'}>{hullPercent}%</span>
-              </div>
-              <div className="grid grid-cols-5 gap-1.5 h-3">
-                {[...Array(hpSegments)].map((_, i) => (
-                  <div
-                    key={i}
-                    className={`rounded-sm transition-all duration-200 ${
-                      i < currentHpSegments
-                        ? (currentHpSegments <= 2 ? 'bg-red-500 shadow-sm shadow-red-500' : 'bg-cyan-400 shadow-sm shadow-cyan-400')
-                        : 'bg-gray-800'
-                    }`}
-                  />
-                ))}
-              </div>
-            </div>
+            <div
+              className="relative overflow-hidden rounded-full border border-cyan-500/35 bg-slate-950/80 shadow-inner"
+              style={{ width: RADAR_SIZE, height: RADAR_SIZE }}
+            >
+              {/* Range rings + axes */}
+              <div className="absolute inset-0 rounded-full border border-cyan-500/10" style={{ margin: 18 }} />
+              <div className="absolute inset-0 rounded-full border border-cyan-500/10" style={{ margin: 40 }} />
+              <div className="absolute left-0 right-0 top-1/2 h-px bg-slate-800/70" />
+              <div className="absolute bottom-0 left-1/2 top-0 w-px bg-slate-800/70" />
 
-            {/* Telemetry Metrics */}
-            <div className="space-y-2 font-mono text-sm">
-              <div className="flex justify-between items-center bg-gray-950/50 px-3 py-1.5 rounded-lg border border-gray-800/60">
-                <span className="text-gray-400 text-xs flex items-center gap-1.5"><Compass className="w-3.5 h-3.5 text-cyan-400"/> ALTITUDE</span>
-                <span className="text-cyan-300 font-bold">{telemetry.altitude} <span className="text-xs text-gray-500">m</span></span>
-              </div>
-              <div className="flex justify-between items-center bg-gray-950/50 px-3 py-1.5 rounded-lg border border-gray-800/60">
-                <span className="text-gray-400 text-xs flex items-center gap-1.5"><Zap className="w-3.5 h-3.5 text-yellow-400"/> SPEED</span>
-                <span className="text-yellow-300 font-bold">{telemetry.speed} <span className="text-xs text-gray-500">m/s</span></span>
-              </div>
-              <div className="flex justify-between items-center bg-gray-950/50 px-3 py-1.5 rounded-lg border border-gray-800/60">
-                <span className="text-gray-400 text-xs flex items-center gap-1.5"><BatteryCharging className="w-3.5 h-3.5 text-emerald-400"/> THROTTLE</span>
-                <span className="text-emerald-300 font-bold">{telemetry.throttle} <span className="text-xs text-gray-500">%</span></span>
-              </div>
-            </div>
+              {/* Sweep */}
+              <div className="radar-sweep absolute inset-0 rounded-full" />
 
-          </div>
+              {/* Landing pad pip */}
+              {isOnRadar(padCoord) && (
+                <div
+                  className="absolute h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border border-cyan-400 bg-cyan-500/40"
+                  style={{ left: padCoord.x, top: padCoord.y }}
+                  title="Landing Pad"
+                />
+              )}
 
-          {/* Bottom Right: Radar Minimap with Enemy Tracking Pips */}
-          <div className="absolute bottom-4 right-4 z-10 bg-gray-900/85 backdrop-blur-xl p-3 rounded-2xl border border-cyan-500/30 shadow-2xl flex flex-col items-center">
-            <div className="text-[10px] text-cyan-400 font-mono font-bold mb-2 uppercase tracking-widest flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-red-500 animate-ping" /> RADAR
-            </div>
-            <div className="relative w-36 h-36 rounded-full border border-cyan-500/40 bg-gray-950/80 overflow-hidden flex items-center justify-center shadow-inner">
-              <div className="absolute w-24 h-24 rounded-full border border-gray-800/60" />
-              <div className="absolute w-12 h-12 rounded-full border border-gray-800/60" />
-              <div className="absolute w-full h-px bg-gray-800/50" />
-              <div className="absolute h-full w-px bg-gray-800/50" />
-
-              {/* Landing Pad Pip */}
-              {(() => {
-                const padCoord = getHeadingUpCoords(landingPadPos.x, landingPadPos.z);
-                if (padCoord.x >= 5 && padCoord.x <= 135 && padCoord.y >= 5 && padCoord.y <= 135) {
-                  return (
-                    <div
-                      className="absolute w-3.5 h-3.5 rounded-full border border-cyan-400 bg-cyan-500/40 transform -translate-x-1/2 -translate-y-1/2"
-                      style={{ left: `${padCoord.x}px`, top: `${padCoord.y}px` }}
-                      title="Landing Pad"
-                    />
-                  );
-                }
-                return null;
-              })()}
-
-              {/* Enemy Drone Pips (Red Pulsing Dots) */}
+              {/* Hostile pips */}
               {combatState.radarEnemies?.map((enemy, i) => {
                 const coord = getHeadingUpCoords(enemy.x, enemy.z);
-                if (coord.x >= 5 && coord.x <= 135 && coord.y >= 5 && coord.y <= 135) {
-                  return (
-                    <div
-                      key={i}
-                      className="absolute w-2.5 h-2.5 rounded-full bg-red-500 border border-red-300 shadow-md shadow-red-500 animate-pulse transform -translate-x-1/2 -translate-y-1/2"
-                      style={{ left: `${coord.x}px`, top: `${coord.y}px` }}
-                      title="Hostile Drone"
-                    />
-                  );
-                }
-                return null;
+                if (!isOnRadar(coord)) return null;
+                return (
+                  <div
+                    key={i}
+                    className="absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 animate-pulse rounded-full border border-red-300 bg-red-500 shadow-md shadow-red-500"
+                    style={{ left: coord.x, top: coord.y }}
+                    title="Hostile Drone"
+                  />
+                );
               })}
 
-              {/* Player Icon */}
-              <div className="absolute left-1/2 top-1/2 transform -translate-x-1/2 -translate-y-1/2 flex items-center justify-center">
-                <svg viewBox="0 0 24 24" className="w-4 h-4 fill-cyan-400 drop-shadow-[0_0_6px_#38bdf8]">
+              {/* Player icon (heading-up) */}
+              <div className="absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center">
+                <svg viewBox="0 0 24 24" className="h-4 w-4 fill-cyan-400 drop-shadow-[0_0_6px_#38bdf8]">
                   <polygon points="12,2 22,22 12,17 2,22" />
                 </svg>
               </div>
+
+              <span className="pointer-events-none absolute bottom-1.5 left-1/2 -translate-x-1/2 font-mono text-[8px] font-bold tracking-widest text-slate-600">
+                FWD
+              </span>
+            </div>
+
+            <div className="mt-1.5 flex items-center justify-between font-mono text-[9px] uppercase tracking-wider">
+              <span className={onRadarContacts > 0 ? 'text-red-400' : 'text-slate-500'}>
+                {onRadarContacts} contact{onRadarContacts === 1 ? '' : 's'}
+              </span>
+              <span className="flex items-center gap-1 text-slate-500">
+                <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" /> Pad
+              </span>
             </div>
           </div>
 
-          {/* Bottom Center: Combat Keybindings Banner */}
-          <div className="absolute bottom-4 left-1/2 transform -translate-x-1/2 z-10 bg-gray-900/85 backdrop-blur-xl px-6 py-3 rounded-2xl border border-gray-800 shadow-2xl text-xs text-gray-300 flex gap-4 items-center">
-            <div className="flex items-center gap-2"><kbd className="bg-red-500/20 px-2 py-1 rounded text-red-400 font-mono border border-red-500/30 font-bold">SPACE / CLICK</kbd> <span>Fire Laser</span></div>
-            <div className="w-px h-4 bg-gray-800" />
-            <div className="flex items-center gap-2"><kbd className="bg-gray-800 px-2 py-1 rounded text-cyan-400 font-mono border border-gray-700">W / S</kbd> <span>Throttle</span></div>
-            <div className="w-px h-4 bg-gray-800" />
-            <div className="flex items-center gap-2"><kbd className="bg-gray-800 px-2 py-1 rounded text-cyan-400 font-mono border border-gray-700">A / D</kbd> <span>Yaw</span></div>
-            <div className="w-px h-4 bg-gray-800" />
-            <div className="flex items-center gap-2"><kbd className="bg-gray-800 px-2 py-1 rounded text-cyan-400 font-mono border border-gray-700">Arrows</kbd> <span>Pitch & Roll</span></div>
-            <div className="w-px h-4 bg-gray-800" />
-            <div className="flex items-center gap-2"><kbd className="bg-gray-800 px-2 py-1 rounded text-cyan-400 font-mono border border-gray-700">E</kbd> <span>Probe</span></div>
-            <div className="w-px h-4 bg-gray-800" />
-            <div className="flex items-center gap-2"><kbd className="bg-gray-800 px-2 py-1 rounded text-cyan-400 font-mono border border-gray-700">C</kbd> <span>FPV</span></div>
+          {/* Bottom center: compact keybind strip */}
+          <div className="hud-panel absolute bottom-4 left-1/2 z-10 hidden -translate-x-1/2 items-center rounded-lg px-1.5 py-2 xl:flex">
+            {KEYBINDS.map(([key, label]) => (
+              <div
+                key={key}
+                className="flex items-center gap-1 whitespace-nowrap border-l border-slate-800/80 px-2.5 first:border-l-0"
+              >
+                <kbd className="rounded border border-slate-700/80 bg-slate-900/80 px-1.5 py-0.5 font-mono text-[9px] font-bold text-cyan-300">
+                  {key}
+                </kbd>
+                <span className="font-mono text-[8px] font-bold uppercase tracking-[0.12em] text-slate-500">
+                  {label}
+                </span>
+              </div>
+            ))}
           </div>
         </>
       )}

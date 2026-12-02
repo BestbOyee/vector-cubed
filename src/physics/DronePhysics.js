@@ -51,6 +51,9 @@ export class DronePhysics {
   }
 
   update(delta, keys) {
+    let maxCollisionImpact = 0;
+    let peakCollisionNormal = null;
+
     // Check Boost & Airbrake inputs
     this.isBoosting = !!(keys['ShiftLeft'] || keys['ShiftRight']);
     this.isBraking = !!(keys['KeyX'] || keys['ControlLeft']);
@@ -151,6 +154,10 @@ export class DronePhysics {
 
           const velAlongNormal = this.velocity.dot(horizontalNormal);
           if (velAlongNormal < 0) {
+            if (-velAlongNormal > maxCollisionImpact) {
+              maxCollisionImpact = -velAlongNormal;
+              peakCollisionNormal = horizontalNormal.clone();
+            }
             this.velocity.sub(horizontalNormal.clone().multiplyScalar(velAlongNormal));
             this.velocity.multiplyScalar(this.groundFriction);
           }
@@ -159,6 +166,10 @@ export class DronePhysics {
         this.position.y = groundY;
         const velAlongNormal = this.velocity.dot(normal);
         if (velAlongNormal < 0) {
+          if (-velAlongNormal > maxCollisionImpact) {
+            maxCollisionImpact = -velAlongNormal;
+            peakCollisionNormal = normal.clone();
+          }
           const normalComponent = normal.clone().multiplyScalar(velAlongNormal);
           this.velocity.sub(normalComponent);
           this.velocity.multiplyScalar(this.groundFriction);
@@ -175,6 +186,10 @@ export class DronePhysics {
 
       const velAlongNormal = this.velocity.dot(inwardNormal);
       if (velAlongNormal < 0) {
+        if (-velAlongNormal > maxCollisionImpact) {
+          maxCollisionImpact = -velAlongNormal;
+          peakCollisionNormal = inwardNormal.clone();
+        }
         this.velocity.sub(inwardNormal.clone().multiplyScalar(velAlongNormal));
         this.velocity.multiplyScalar(this.groundFriction);
       }
@@ -198,6 +213,10 @@ export class DronePhysics {
 
         const velAlongNormal = this.velocity.dot(pushNormal);
         if (velAlongNormal < 0) {
+          if (-velAlongNormal > maxCollisionImpact) {
+            maxCollisionImpact = -velAlongNormal;
+            peakCollisionNormal = pushNormal.clone();
+          }
           this.velocity.sub(pushNormal.clone().multiplyScalar(velAlongNormal));
           this.velocity.multiplyScalar(this.groundFriction);
         }
@@ -207,5 +226,14 @@ export class DronePhysics {
     this.rotation.x = THREE.MathUtils.lerp(this.rotation.x, this.currentPitch * 0.5 * this.agility, delta * this.controlRates.pitchRotation);
     this.rotation.z = THREE.MathUtils.lerp(this.rotation.z, this.currentRoll * 0.5 * this.agility, delta * this.controlRates.rollRotation);
     this.rotation.y -= this.currentYaw * 1.5 * delta * this.agility;
+
+    // Surface-normal impact speed and the normal at the strongest hit are
+    // reported once per frame; health and death are owned by CombatManager,
+    // not the flight model. The normal points from the surface into the drone,
+    // so the damage came from the opposite direction.
+    return {
+      collisionImpact: maxCollisionImpact,
+      collisionImpactNormal: peakCollisionNormal
+    };
   }
 }

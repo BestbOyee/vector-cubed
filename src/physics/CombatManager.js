@@ -13,6 +13,10 @@ export class CombatManager {
 
     this.playerHealth = 1000;
     this.playerMaxHealth = 1000;
+    this.collisionMinSpeed = 8;
+    this.collisionDamagePerMps = 6;
+    // Damage recorded during a frame; drained by update() into one HUD event.
+    this.pendingDamage = [];
     this.kills = 0;
     this.score = 0;
     this.isPlayerDead = false;
@@ -234,9 +238,60 @@ export class CombatManager {
       velocity: boltVel,
       isEnemy: true,
       damage: 20,
-      life: 2.5
+      life: 2.5,
+      source: enemyPos.clone()
     });
 
+  }
+
+  // Hit direction is expressed relative to the drone's heading so the HUD can
+  // place an indicator without knowing the world-to-screen mapping:
+  // 0° = front, +90° = right, ±180° = rear, -90° = left. `null` means the hit
+  // had no meaningful horizontal direction (floor slam or hazard underfoot).
+  _damageAngle(worldDir, playerYaw) {
+    if (!worldDir) return null;
+    const length = Math.hypot(worldDir.x, worldDir.z);
+    if (length < 0.05) return null;
+
+    const nx = worldDir.x / length;
+    const nz = worldDir.z / length;
+    // Object forward is local +Z. With +Y up that makes the pilot's right local
+    // -X (and the chase camera's screen-right, which also looks along +Z).
+    const forwardX = Math.sin(playerYaw);
+    const forwardZ = Math.cos(playerYaw);
+    const rightX = -Math.cos(playerYaw);
+    const rightZ = Math.sin(playerYaw);
+
+    const forward = nx * forwardX + nz * forwardZ;
+    const right = nx * rightX + nz * rightZ;
+    return THREE.MathUtils.radToDeg(Math.atan2(right, forward));
+  }
+
+  _recordDamage(kind, amount, worldDir, playerYaw) {
+    this.pendingDamage.push({
+      kind,
+      amount,
+      angle: this._damageAngle(worldDir, playerYaw)
+    });
+  }
+
+  applyCollisionImpact(impactSpeed, playerPos, impactNormal = null, playerYaw = 0) {
+    if (this.isPlayerDead || impactSpeed <= this.collisionMinSpeed) return false;
+
+    const damage = Math.round((impactSpeed - this.collisionMinSpeed) * this.collisionDamagePerMps);
+    if (damage <= 0) return false;
+
+    // The surface normal points into the drone; damage came from the surface.
+    const hitDir = impactNormal ? impactNormal.clone().multiplyScalar(-1) : null;
+    this._recordDamage('collision', damage, hitDir, playerYaw);
+
+    this.playerHealth = Math.max(0, this.playerHealth - damage);
+    if (this.playerHealth <= 0) {
+      this.isPlayerDead = true;
+      this.respawnTimer = 3.0;
+      this.spawnExplosion(playerPos);
+    }
+    return true;
   }
 
   spawnExplosion(pos) {
@@ -315,6 +370,12 @@ export class CombatManager {
             this.playerHealth = Math.max(0, this.playerHealth - p.damage);
             playerHitRegistered = true;
 
+            const hitDir = new THREE.Vector3().subVectors(
+              p.source || p.position,
+              playerPhysics.position
+            );
+            this._recordDamage('laser', p.damage, hitDir, playerPhysics.rotation.y);
+
             if (this.playerHealth <= 0) {
               this.isPlayerDead = true;
               this.respawnTimer = 3.0;
@@ -327,7 +388,8 @@ export class CombatManager {
 
       if (destroyed || p.life <= 0) {
         this.scene.remove(p.mesh);
-        p.mesh.geometry.dispose?.();
+        // Bolt geometry and materials are shared by every projectile, so they
+        // must not be disposed per hit; dispose() releases them once.
         this.projectiles.splice(i, 1);
       }
     }
@@ -354,6 +416,8 @@ export class CombatManager {
         if (this.hazardDamageTimer <= 0) {
           this.playerHealth = Math.max(0, this.playerHealth - 10);
           hazardHit = true;
+          // Hazards damage from below the drone: no horizontal direction.
+          this._recordDamage('hazard', 10, null, playerPhysics.rotation.y);
           this.hazardDamageTimer = 0.5;
 
           if (this.playerHealth <= 0 && !this.isPlayerDead) {
@@ -475,10 +539,19 @@ export class CombatManager {
       }
     }
 
+    // One HUD event per frame: the largest hit wins, so a big collision is not
+    // hidden by a simultaneous bolt or hazard tick.
+    let damageEvent = null;
+    if (this.pendingDamage.length > 0) {
+      damageEvent = this.pendingDamage.reduce((best, hit) => (hit.amount > best.amount ? hit : best));
+      this.pendingDamage = [];
+    }
+
     return {
       hitRegistered,
       playerHitRegistered,
       hazardHit,
+      damageEvent,
       isDead: this.isPlayerDead,
       respawnCountdown: Math.ceil(this.respawnTimer)
     };

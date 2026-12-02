@@ -17,7 +17,8 @@ everything that moves.
 
 Stack: **React 18.3 · Three.js 0.186 · Vite 5.4 · Tailwind CSS 4** (via `@tailwindcss/vite`) ·
 lucide-react icons. Plain JavaScript, JSX, no TypeScript, no test runner, no linter config.
-Production bundle is a single ~1,002 kB chunk (271 kB gzip).
+Production bundle is a single ~1,014 kB chunk (274 kB gzip) plus a 40.6 kB
+stylesheet (7.7 kB gzip).
 
 ---
 
@@ -30,13 +31,13 @@ Production bundle is a single ~1,002 kB chunk (271 kB gzip).
 │   └── AGENTS.md                # rules, contracts, ordered backlog
 ├── public/
 ├── src/
-│   ├── App.jsx                  # ~541 lines: scene bootstrap, world build, render loop, UI state
+│   ├── App.jsx                  # 556 lines: scene bootstrap, world build, render loop, UI state
 │   ├── main.jsx
 │   ├── index.css
 │   ├── audio/
 │   │   └── EngineSound.js       # Web Audio: rotor hum, wind, laser, hit, explosion, thunder, impact
 │   ├── components/
-│   │   └── HUD.jsx              # 433 lines: crosshair, compass, hull, telemetry, radar, map overlay
+│   │   └── HUD.jsx              # 835 lines: crosshair, compass tape, hull, telemetry, radar, map overlay
 │   ├── config/
 │   │   ├── dronesConfig.js      # 4 chassis: mass, maxThrust, dragCoeff, agility, rotorCount, color
 │   │   └── mapsConfig.js        # 10 arena definitions: lighting, fog, particleType, gravityScale…
@@ -87,7 +88,7 @@ Production bundle is a single ~1,002 kB chunk (271 kB gzip).
 | Atmosphere | ✅ Improved | Soft player-following particle fields, clouds and lightning; per-map tints/counts; jungle/storm/flooded/orbital own their atmosphere |
 | Lighting | ✅ | Per-map sun angle/colour/intensity, hemisphere bounce, exposure and a 220 m shadow frustum that follows the drone |
 | Audio | ❌ Removed | No AudioContext, no audio UI, no engine calls; `src/audio/EngineSound.js` kept for a later re-add |
-| HUD | ✅ | Compass, hull percentage, telemetry, radar and the world-projected tactical map work |
+| HUD | ✅ | Compass tape, hull percentage, telemetry, radar and the world-projected tactical map work |
 | Flight assists | ❌ Not built | `flightMode` state exists but is never read by physics or HUD |
 | Game loop | ❌ Not built | Endless 3-drone respawn skirmish, no waves, no win condition, no extraction |
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
@@ -121,6 +122,10 @@ collision → arena wall → prop spheres → attitude lerp.
   - Arena: radial wall at the module's `arenaRadius` (390 m default; orbital 360 m).
   - Props: sphere-vs-sphere against `propColliders`, drone radius 1.0 m. O(n) per frame, no
     broadphase (≈1 000 checks/frame on canyon).
+  - Impact damage: `update` reports the strongest surface-normal impact speed for the frame and the
+    surface normal at that hit. `CombatManager` ignores impacts ≤ 8 m/s and applies
+    `round((speed − 8) × 6)` hull damage, so high-speed rams hurt while soft landings and tangential
+    slides do not.
 - **Tuning is non-obvious:** top speed is set by `maxThrust / dragCoeff`; mass only changes
   acceleration. Derived reference values for the current chassis:
 
@@ -150,8 +155,9 @@ Controls: `W/S` throttle, `↑/↓` pitch, `←/→` roll, `A/D` yaw, `Shift` bo
 
 ### 4.3 Combat & AI — `src/physics/CombatManager.js`
 
-- Player: **1000 HP**, 20 damage per enemy bolt, 3 s respawn at origin. The HUD renders this as a
-  percentage of the max (0–100 %).
+- Player: **1000 HP**, 20 damage per enemy bolt, collision damage from surface-normal impacts
+  > 8 m/s (`round((speed − 8) × 6)`), 3 s respawn at origin. The HUD renders this as a percentage
+  of the max (0–100 %).
 - Enemies: 3, 60 HP each, 20 damage per player bolt (3 hits), 6 s respawn. Initial placement and
   every respawn use a 120–220 m ring around the player at `getGroundHeight(x,z) + 15`, biased inward
   near the arena edge and clamped inside `arenaRadius − 40`. The patrol center is the spawn point, so
@@ -162,11 +168,18 @@ Controls: `W/S` throttle, `↑/↓` pitch, `←/→` roll, `A/D` yaw, `Shift` bo
 - Engagement: enemy chases when player is within **140 m**, fires when within **85 m** and forward
   alignment > `0.93`; otherwise orbits its patrol center (radius 35–55 m). No `PATROL/CHASE/ATTACK`
   enum exists — it is one distance branch.
-- Projectiles are culled at `y <= 0.1`, i.e. **bolts pass through hills**; there is no prop or line
-  of sight test.
+- Projectiles are culled against the local terrain height, but there is no prop or line-of-sight
+  test.
 - Hazards: `{x,z,radius}` zones damage 10 HP per 0.5 s within 6 m of the local terrain height.
   Volcanic registers 49 zones along its lava channel; every other module returns `[]`.
-- No collision damage: ramming terrain or props costs nothing.
+- Collision damage is applied from the peak surface-normal impact speed per frame; the post-hit
+  HUD flash includes collision damage as well as bolts and hazards.
+- Every damage source records a HUD event `{ kind, amount, angle }`. `angle` is the hit direction
+  relative to the drone's heading: 0° front, +90° right, ±180° rear, negative to the left. It is
+  `null` when the hit has no horizontal side (floor slam or hazard underfoot). Collisions derive it
+  from the negated impact normal, bolts from the shooter's position, hazards pass `null`. `update`
+  drains all hits for the frame and returns only the largest, so a ram is not masked by a
+  simultaneous bolt tick.
 
 ### 4.4 Maps — `src/config/mapsConfig.js` + `src/maps/`
 
@@ -220,17 +233,40 @@ one-shots, master gain and mute. Known gaps for the re-add: `playAmbience` does 
 
 ### 4.7 HUD — `src/components/HUD.jsx`
 
-Crosshair + hit marker, compass ribbon, drone/map picker, cinematic (photo) mode toggle, big
-tactical-map overlay, 5-segment hull bar, altitude/speed/throttle, radar, keybind banner,
-death/respawn overlay, red damage flash.
+A single tactical console, styled by the shared `.hud-panel` / `.hud-label` / `.hud-num` classes in
+`src/index.css`. Layout at 1440×900: a centred heading tape, a 300 px command/loadout panel top
+left, a 268 px flight-systems panel top right, a 160 px radar bottom right and a keybind strip bottom
+centre (keybinds appear at `xl` and above; below that the flight HUD is intentionally the only
+chrome). The centred crosshair, 220 px damage arc and full-screen overlays are viewport-fixed.
 
-Radar is heading-up: `70 px` radius, `0.55 px/m` → **127 m** range; pips outside 5–135 px are
-clipped. This is correct but short-ranged for a 390 m arena.
+- **Compass tape:** ticks every 15°, cardinal labels every 45°, recentred on the live heading at
+  `2.2 px/deg`. N is amber and the centre caret is fixed. This replaced a static eight-label strip
+  whose hardcoded 320 px translate did not correspond to the rendered tick spacing.
+- **Command panel:** kills/score/live-hostile count, Drones/Arenas tabs, and rows that show each
+  chassis' derived top speed (`√(maxThrust × 3.0 / dragCoeff)`) and a 5-bar agility meter. The header
+  chip shows the selected arena's real name; the old hardcoded `LEVEL 1` badge is gone because no
+  run state exists yet. Tactical map and cinematic-camera buttons sit at the bottom.
+- **Flight systems:** hull percentage plus raw points (`1000 / 1000`), a 10-segment bar that shifts
+  cyan → amber → red at 55 %/25 %, and NOMINAL/DAMAGED/CRITICAL status. Altitude, speed and throttle
+  are three compact cells with 150 m / 45 m/s / 100 % reference bars, and the camera chip shows the
+  live `CHASE`/`FPV` mode instead of a static `[C] FPV`.
+- **Radar:** heading-up, `70 px` radius, `0.55 px/m` → **127 m** range; forward is screen-up and the
+  pilot's right (`-X` local) is screen-right. The container is now exactly 140 px, so the 70 px
+  centre matches the player icon (the old 144 px box put the pips 2 px off-centre). Pips are clipped
+  6 px inside the rim; the panel adds a rotating sweep, range rings, contact count and the pad pip.
+- **Low-hull warning:** a pulsing red edge vignette below 25 % hull, `prefers-reduced-motion` aware.
+- **Damage feedback:** 200 ms edge-vignette flash instead of a full red wash; the directional arc
+  still lingers 900 ms with a `RIGHT −9` label, and non-directional hits show a pulsing ring
+  labelled `IMPACT`.
+- **Overlays:** cinematic photo mode hides the HUD and keeps only an exit pill and a mode badge;
+  the death screen is a centred card with respawn countdown and the run's kills/score.
 
 The tactical map plots world X/Z onto a square using the active map's `arenaRadius` (390 m default,
-360 m orbital), +Z up, with the player's heading arrow, every hostile's real position and the pad
-at the origin. It is 600×500 and rendered through a portal to `document.body`: the left panel's
-`backdrop-filter` creates a containing block that breaks `position: fixed` for nested children.
+360 m orbital), +Z up/north and −X east/right (the same compass the heading readout uses), with the
+player's heading arrow, every hostile's real position and the pad at the origin. It is responsive
+(`min(680px, 94vw)` card, 460 px square plot) and rendered through a portal to `document.body`: the
+left panel's `backdrop-filter` creates a containing block that breaks `position: fixed` for nested
+children.
 
 ### 4.8 Lighting & atmosphere
 
@@ -340,6 +376,20 @@ rate. Fine today; watch it when adding HUD complexity.
 - Enemy placement no longer hardcodes positions near origin: initial spawns and respawns use a
   120–220 m ring around the player at terrain +15, biased inward near the edge and clamped inside
   `arenaRadius − 40`.
+- Collision damage now runs through the combat health pool: `DronePhysics` reports the strongest
+  surface-normal impact speed each frame, and `CombatManager` charges
+  `round((speed − 8) × 6)` above an 8 m/s threshold. A live 9.48 m/s landing impact dealt 9 damage;
+  sub-threshold impacts left health unchanged.
+- Damage direction is now reported for bolts, collisions and hazards: `DronePhysics` also returns
+  the normal of the peak impact, `CombatManager` converts every hit into a heading-relative
+  `{ kind, amount, angle }`, and the HUD draws a red arc on the hit side with a text label. Floor
+  slams and hazards have no horizontal side; they show a pulsing ring instead.
+- Fixed a mirrored hit-side bug: with the nose on local `+Z`, the pilot's right is local `-X`, not
+  `+X`. Damage arcs, labels, the heading-up radar and the tactical map now all agree with the chase
+  camera (before this, a hit on the screen-left showed its arc on the right, and radar contacts
+  ahead appeared below the player).
+- Projectile meshes no longer dispose the shared bolt geometry on every impact; the two bolt
+  geometries/materials are shared and released once in `CombatManager.dispose()`.
 - Hazard damage is relative to the local ground height (within 6 m of the channel floor) rather than
   absolute `y < 4`, so lava threatens low flight on a heightfield without damaging high passes.
 - HUD damage flash now clears after 200 ms: the timer is no longer cancelled when the one-frame
@@ -358,15 +408,22 @@ rate. Fine today; watch it when adding HUD complexity.
   `getHeightAt` for ground-anchored effects.
 - Arctic ground roughness raised 0.25 → 0.55 to remove a large sun specular hotspot; orbital deck and
   station modules de-metalled enough to pick up diffuse light instead of rendering black.
+- HUD UI pass (2026-12-01): the compass is a real tick tape instead of a static label strip, the
+  radar's 70 px pip space is centred in its 140 px container (was 2 px off), the camera chip shows
+  the live `CHASE`/`FPV` mode, the arena name replaces the fake `LEVEL 1` badge, the hull readout
+  shows points and a status band, and the panels were restyled around shared HUD classes with a
+  responsive tactical map, photo-mode badge and respawn card. Custom HUD CSS was also moved into
+  `@layer components`: unlayered rules outrank Tailwind utilities, which had knocked the right-side
+  panels out of their absolute positions in the first build of this pass.
 
 ### 5.2 Remaining defects
 
 | # | Area | Defect | Location |
 |---|---|---|---|
 | 1 | AI | No FSM, no LOS, no terrain/prop avoidance; patrol altitude can clip hills | `CombatManager.js` |
-| 2 | Flight assists | `flightMode` state plumbed to HUD but never read or rendered | `App.jsx`, `HUD.jsx:13` |
+| 2 | Flight assists | `flightMode` state exists in App but is not read by physics or rendered in the HUD | `App.jsx` |
 | 3 | Colliders | O(n) sphere loop; no broadphase (up to 1,408 spheres on jungle) | `DronePhysics.js:185` |
-| 4 | Bundle | Single ~1,002 kB chunk, three.js included eagerly | build output |
+| 4 | Bundle | Single ~1,014 kB chunk, three.js included eagerly | build output |
 
 Ordered by "how badly they break the current experience", not file order.
 
@@ -458,8 +515,8 @@ code, no flat 400² ground remains, and the HUD arena list has no "flat test pla
    enter geometry; add a `PITCH` clamp so they bank believably.
 3. **Projectile resolution:** swept sphere or segment test against terrain, props and enemies;
    impact sparks/decals; pool bolt meshes instead of dispose-per-hit.
-4. **Damage model:** collision damage from impact speed, one clear health pool, and damage
-   direction data for the HUD.
+4. **Damage model:** ✅ collision damage from impact speed with one health pool; ✅ heading-relative
+   damage direction (`{ kind, amount, angle }`) with HUD arc and side label.
 5. **Arena-scale tuning:** re-tune engagement radii (140 m is short on an 800 m field), bolt speeds
    and enemy count for 10-minute sessions.
 6. **HUD:** lead indicator for traveling bolts, off-screen threat arrows beyond radar range,
@@ -504,7 +561,7 @@ audibly differs per map.
   colliders before any map exceeds ~2 000 colliders.
 - Split the bundle: `three` in its own chunk, lazy-load the HUD; cap device pixel ratio; scale
   shadow map by device; pause the loop on `visibilitychange`.
-- Split the ~541-line `App.jsx`: `useWorld(map, drone)` hook for build/dispose, `useFlightLoop()`,
+- Split the ~555-line `App.jsx`: `useWorld(map, drone)` hook for build/dispose, `useFlightLoop()`,
   and keep the component as UI composition. No behaviour change.
 - Move per-frame telemetry out of React state or throttle it to ~10 Hz.
 - Optional, only when physics/terrain math starts changing: add Vitest for pure modules
@@ -530,7 +587,7 @@ audibly differs per map.
   cross 2,000. Add the spatial hash before that, not after the frame rate drops.
 - **StrictMode:** dev mounts effects twice; without the Phase 0 cleanup guard you get two renderers,
   two audio contexts and doubled AI.
-- **Single-chunk bundle:** already ~1,002 kB. Code-split before adding more map content.
+- **Single-chunk bundle:** already ~1,014 kB. Code-split before adding more map content.
 - **Docs drift is the default outcome.** The previous draft described green player lasers, 100 HP,
   zero-G orbit and flat test planes as shipped. Update §3–§5 whenever behavior changes; treat a
   stale number as a bug.

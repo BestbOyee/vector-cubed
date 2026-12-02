@@ -55,14 +55,15 @@ export default function App() {
   flightModeRef.current = flightMode;
 
   const [combatState, setCombatState] = useState({
-    health: 100,
-    maxHealth: 100,
+    health: 1000,
+    maxHealth: 1000,
     kills: 0,
     score: 0,
     isDead: false,
     respawnCountdown: 0,
     hitMarker: false,
     playerDamageFlash: false,
+    damageEvent: null,
     radarEnemies: []
   });
 
@@ -303,9 +304,19 @@ export default function App() {
       animationFrameId = requestAnimationFrame(animate);
       const delta = Math.min(clock.getDelta(), 0.1);
 
+      let collisionImpact = 0;
+      let collisionImpactNormal = null;
       if (!combatManager.isPlayerDead) {
-        physics.update(delta, keys);
+        const physicsFrame = physics.update(delta, keys);
+        collisionImpact = physicsFrame.collisionImpact;
+        collisionImpactNormal = physicsFrame.collisionImpactNormal;
       }
+      const collisionHit = combatManager.applyCollisionImpact(
+        collisionImpact,
+        physics.position,
+        collisionImpactNormal,
+        physics.rotation.y
+      );
       probeManager.update(delta);
       const combatEvents = combatManager.update(delta, physics);
 
@@ -483,7 +494,8 @@ export default function App() {
         isDead: combatManager.isPlayerDead,
         respawnCountdown: combatEvents.respawnCountdown,
         hitMarker: combatEvents.hitRegistered,
-        playerDamageFlash: combatEvents.playerHitRegistered || combatEvents.hazardHit,
+        playerDamageFlash: combatEvents.playerHitRegistered || combatEvents.hazardHit || collisionHit,
+        damageEvent: combatEvents.damageEvent,
         radarEnemies: combatManager.getRadarEnemies()
       });
 
@@ -536,8 +548,7 @@ export default function App() {
         onSelectDrone={setSelectedDrone}
         selectedMap={selectedMap}
         onSelectMap={setSelectedMap}
-        flightMode={flightMode}
-        setFlightMode={setFlightMode}
+        cameraMode={cameraMode}
       />
     </div>
   );

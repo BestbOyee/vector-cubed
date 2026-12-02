@@ -83,7 +83,10 @@ Non-negotiable details:
 ### 2.4 Tuning constants
 
 - Physics constants live in `DronePhysics` (`cruiseThrustFactor`, `boostMultiplier`, control rates,
-  friction, `arenaRadius`) and chassis numbers in `src/config/dronesConfig.js`.
+  friction, `arenaRadius`) and chassis numbers in `src/config/dronesConfig.js`. Collision damage
+  thresholds/rates live in `CombatManager` (`collisionMinSpeed`, `collisionDamagePerMps`). Damage
+  events must keep the HUD contract: `{ kind, amount, angle }`, angle in degrees relative to the
+  drone's heading (0 front, +90 right), `null` when there is no horizontal side.
 - Remember: **top speed ≈ √(maxThrust × cruiseFactor / dragCoeff)**; mass changes acceleration, not
   top speed. Changing `mass` to "make a drone faster" is wrong.
 - Change one constant at a time, state the before/after in the commit, and update the derived table
@@ -119,6 +122,25 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
 - Lightning is module-owned. A module atmosphere may expose a numeric `flash` (0–1); App applies a
   brief exposure kick and otherwise leaves exposure at the map's base value. Do not reintroduce the
   old global lightning system in `App.jsx`.
+
+### 2.7 HUD & styling
+
+- The HUD is one tactical console: centred compass tape, command/loadout panel (left),
+  flight-systems panel with hull and telemetry (right), radar (bottom right) and a keybind strip
+  (bottom centre, `xl` and up). Keep new readouts inside that layout; do not add another floating
+  panel without removing one.
+- Shared HUD classes (`.hud-panel`, `.hud-label`, `.hud-num`, `.hud-scroll`, `.radar-sweep`) live in
+  `src/index.css` under `@layer components`. **Keep them in a layer.** Unlayered CSS outranks every
+  Tailwind utility, so an unlayered `.hud-panel { position: relative }` breaks `absolute` on any
+  panel that combines them.
+- The compass is a live tape: 15° ticks, 45° labels, `2.2 px/deg`, recentred on `telemetry.heading`.
+  Do not go back to a static label strip, and keep N at the top of the north-up tactical map while
+  the radar stays heading-up.
+- Every number on the HUD must come from live state. There is no run/level system yet, so do not
+  reintroduce a `LEVEL 1`-style badge; show the selected arena, camera mode or hull status instead.
+- Damage UI keeps the `{ kind, amount, angle }` contract from §2.4: 220 px arc rotated by `angle`,
+  `IMPACT` ring when `angle` is `null`, 900 ms linger. The hull bar is a percentage of
+  `playerMaxHealth` (1000), not a fixed 100-point pool.
 
 ---
 
@@ -197,9 +219,14 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       re-rung on respawn
 - [ ] Explicit AI FSM (`PATROL/SEARCH/CHASE/ATTACK/EVADE`) with LOS + prop avoidance
 - [ ] Projectile sweep against terrain, props and enemies; pooled bolts; impact FX
-- [ ] Collision damage from impact speed
+- [x] Collision damage from impact speed (surface-normal impacts > 8 m/s)
+- [x] Damage direction for bolts, collisions and hazards (`{ kind, amount, angle }` relative to
+      heading; HUD arc + side label, `null` angle for floor slams/hazards)
 - [ ] Re-tune engagement radii, bolt speeds, enemy count for 800 m
 - [x] HUD tactical map uses real world coordinates (active arena radius, heading, hostiles, pad)
+- [x] HUD console pass: live compass tape, centred radar pips, hull points/status, drone top-speed
+      and agility readouts, live camera chip, responsive tactical map, photo-mode and respawn cards
+      (2026-12-01)
 - [ ] HUD lead indicator; long-range threat arrows
 
 ### Phase 3 — Game loop
