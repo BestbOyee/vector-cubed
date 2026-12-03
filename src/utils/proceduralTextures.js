@@ -167,6 +167,80 @@ function canvasToTexture(canvas, repeat = 8) {
  * Call once per material and cache/reuse — generation is a one-time cost
  * (512x512 canvas work), not meant to be called per-instance.
  */
+/**
+ * Carbon-fibre twill for the player chassis. Returns only the normal and
+ * roughness maps: the albedo stays the selected paint colour, so every drone
+ * tint reuses the same pair. Call once per drone build.
+ */
+export function generateCarbonWeave({ size = 256, repeat = 3 } = {}) {
+  const cells = 16;            // strands per tile
+  const cell = size / cells;
+  const field = new Float32Array(size * size);
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const bx = Math.floor(x / cell);
+      const by = Math.floor(y / cell);
+      // 2x2 twill: two strands over, two under, shifted one cell per row.
+      const over = ((bx + by) % 4) < 2;
+      const across = over ? (y % cell) / cell : (x % cell) / cell;
+      // Rounded strand crown rather than a square step, so the weave catches
+      // light in a soft highlight instead of a checkerboard.
+      field[y * size + x] = 0.35 + Math.sin(Math.PI * across) * 0.5;
+    }
+  }
+
+  return {
+    normalMap: canvasToTexture(buildNormalCanvas(size, field, 2.2), repeat),
+    // Crowns are resin-smooth, the gaps between strands stay matte.
+    roughnessMap: canvasToTexture(buildRoughnessCanvas(size, field, { base: 0.55, variance: 0.55, invert: true }), repeat),
+  };
+}
+
+/**
+ * Rotor motion-blur disc: a radial alpha ramp with blade streaks and a bright
+ * tip ring baked into one texture, so each rotor costs one transparent quad and
+ * the fade is a single shared-material opacity.
+ */
+export function generateRotorBlurTexture({ size = 256, seed = 3 } = {}) {
+  const canvas = createCanvas(size);
+  const ctx = canvas.getContext('2d');
+  const c = size / 2;
+  const rand = seededRandom(seed);
+
+  const gradient = ctx.createRadialGradient(c, c, c * 0.12, c, c, c);
+  gradient.addColorStop(0, 'rgba(255,255,255,0)');
+  gradient.addColorStop(0.4, 'rgba(255,255,255,0.03)');
+  gradient.addColorStop(0.78, 'rgba(255,255,255,0.12)');
+  gradient.addColorStop(0.93, 'rgba(255,255,255,0.26)');
+  gradient.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = gradient;
+  ctx.beginPath();
+  ctx.arc(c, c, c, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Arc streaks where a real blade sweeps fastest, just inside the tip ring.
+  for (let i = 0; i < 26; i++) {
+    const angle = rand() * Math.PI * 2;
+    const radius = c * (0.45 + rand() * 0.34);
+    ctx.strokeStyle = `rgba(255,255,255,${(0.04 + rand() * 0.1).toFixed(3)})`;
+    ctx.lineWidth = 1 + rand() * 2.5;
+    ctx.beginPath();
+    ctx.arc(c, c, radius, angle, angle + 0.9 + rand() * 1.4);
+    ctx.stroke();
+  }
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+  ctx.lineWidth = Math.max(2, size * 0.012);
+  ctx.beginPath();
+  ctx.arc(c, c, c * 0.94, 0, Math.PI * 2);
+  ctx.stroke();
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.needsUpdate = true;
+  return texture;
+}
+
 export function generateSurfaceTextures(type, { seed = 1, size = 512, repeat = 16 } = {}) {
   const ramps = {
     rock:     [{ stop: 0, color: [58, 48, 40] },  { stop: 0.5, color: [94, 80, 64] },   { stop: 1, color: [140, 124, 102] }],

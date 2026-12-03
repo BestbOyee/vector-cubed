@@ -15,6 +15,7 @@ import {
   createValleyMist,
 } from './utils/atmosphere';
 import { updateTerrainShaders } from './utils/terrainMaterial';
+import { generateCarbonWeave, generateRotorBlurTexture } from './utils/proceduralTextures';
 import { createGroundClutter } from './utils/clutter';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -113,6 +114,10 @@ const CSM_SHADOW_MAP_SIZE = 2048;
 
 const BEACON_GLOW = 10;
 const THRUSTER_COLOR = new THREE.Color('#7dd3fc').multiplyScalar(1.6);
+// Hero-drone emitters, pushed above 1.0 in linear space so bloom picks them up.
+const NAV_PORT_COLOR = new THREE.Color('#ff2b2b').multiplyScalar(2.0);
+const NAV_STARBOARD_COLOR = new THREE.Color('#34ff86').multiplyScalar(2.0);
+const STROBE_COLOR = new THREE.Color('#ffffff').multiplyScalar(2.6);
 
 // Final lens pass, after OutputPass so it works on the finished sRGB image:
 // boost speed smear, corner fringing, a restrained split tone, vignette and
@@ -485,19 +490,76 @@ export default function App() {
       getGroundHeight: groundGetHeightAt,
       playerPosition: physics.position,
       arenaRadius: physics.arenaRadius,
+      // Bolts collide with the same prop spheres the drone and camera use.
+      propColliders: activeMapBuilt.colliders,
     });
 
     // 7. Dynamic Drone Mesh Construction
     const droneGroup = new THREE.Group();
-    const bodyMat = new THREE.MeshStandardMaterial({ color: selectedDrone.color, metalness: 0.85, roughness: 0.2 });
+
+    // Carbon-fibre chassis: a procedural 2x2 twill supplies the normal and
+    // roughness (the albedo stays the chosen paint colour), and a view-angle
+    // edge-wear term lightens the silhouette toward bare grey resin. That layer
+    // is a compile-time define on this material only, so nothing else pays.
+    const carbon = generateCarbonWeave({ repeat: 3 });
+    const bodyMat = new THREE.MeshStandardMaterial({
+      color: selectedDrone.color,
+      // Resin over weave, not bare metal: too much metalness swallows both the
+      // paint colour and the weave under a low sun.
+      metalness: 0.35,
+      roughness: 0.45,
+      normalMap: carbon.normalMap,
+      roughnessMap: carbon.roughnessMap,
+    });
+    bodyMat.normalScale.set(1.3, 1.3);
+    bodyMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWearColor = { value: new THREE.Color('#aab2ba') };
+      shader.vertexShader = shader.vertexShader
+        .replace('#include <common>', '#include <common>\nvarying vec3 vWearView;')
+        .replace('#include <project_vertex>', '#include <project_vertex>\nvWearView = -mvPosition.xyz;');
+      shader.fragmentShader = `#define DRONE_EDGE_WEAR\n${shader.fragmentShader}`
+        .replace('#include <common>', '#include <common>\nvarying vec3 vWearView;\nuniform vec3 uWearColor;')
+        .replace(
+          '#include <normal_fragment_begin>',
+          `#include <normal_fragment_begin>
+          #ifdef DRONE_EDGE_WEAR
+            float wearF = pow(1.0 - clamp(dot(normal, normalize(vWearView)), 0.0, 1.0), 3.0);
+            diffuseColor.rgb = mix(diffuseColor.rgb, uWearColor, wearF * 0.5);
+            roughnessFactor = mix(roughnessFactor, 0.22, wearF * 0.7);
+          #endif`
+        );
+    };
 
     const hubWidth = selectedDrone.rotorCount > 6 ? 2.0 : (selectedDrone.rotorCount > 4 ? 1.6 : 1.8);
     const hub = new THREE.Mesh(new THREE.BoxGeometry(hubWidth, 0.35, 1.0), bodyMat);
     hub.castShadow = true;
     droneGroup.add(hub);
 
-    const bladeMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.5 });
+    const bladeMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.5, roughness: 0.4 });
+    // Shared blur material: one opacity change fades every disc on the frame.
+    const blurMat = new THREE.MeshBasicMaterial({
+      map: generateRotorBlurTexture(),
+      color: '#c7d2dc',
+      transparent: true,
+      opacity: 0,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
     const rotors = [];
+    const heatMeshes = [];
+    const nacelles = [];
+    // Muzzle flash on the front arms: two additive discs share one material and
+    // are driven by CombatManager's 0..1 glow. Black at rest, so additive
+    // leaves them invisible without touching `.visible` per frame.
+    const muzzleArmMat = new THREE.MeshBasicMaterial({
+      color: '#000000',
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    const muzzleArmGeo = new THREE.CircleGeometry(0.15, 12);
+    muzzleArmGeo.rotateX(-Math.PI / 2);
     const rotorCount = selectedDrone.rotorCount || 4;
     const motorOffsets = [];
 
@@ -509,27 +571,108 @@ export default function App() {
       motorOffsets.push({ x: -1.8, z: -1.0 }, { x: -0.8, z: -1.2 }, { x: 0.8, z: -1.2 }, { x: 1.8, z: -1.0 }, { x: 2.2, z: 0.0 }, { x: 1.8, z: 1.0 }, { x: -1.8, z: 1.0 }, { x: -2.2, z: 0.0 });
     }
 
+    const bladeLength = rotorCount > 6 ? 1.2 : 1.6;
+    const bladeGeo = new THREE.BoxGeometry(bladeLength, 0.04, 0.22);
+    const blurGeo = new THREE.CircleGeometry(bladeLength * 0.56, 28);
+    const heatGeo = new THREE.CircleGeometry(0.2, 14);
+    heatGeo.rotateX(-Math.PI / 2);
+
     motorOffsets.forEach((pos) => {
       const dist = Math.hypot(pos.x, pos.z);
       const angle = Math.atan2(pos.x, pos.z);
+
+      // One pivot per motor, so the arm can flex under load without the rotor
+      // drifting off its mount.
+      const nacelle = new THREE.Group();
+      nacelle.userData.side = Math.sign(pos.x) || 1;
+      droneGroup.add(nacelle);
+      nacelles.push(nacelle);
 
       const armGeo = new THREE.CylinderGeometry(0.06, 0.06, dist, 8);
       const arm = new THREE.Mesh(armGeo, bodyMat);
       arm.position.set(pos.x / 2, 0, pos.z / 2);
       arm.rotation.x = Math.PI / 2;
       arm.rotation.z = -angle;
-      droneGroup.add(arm);
+      arm.castShadow = true;
+      nacelle.add(arm);
 
       const motorMountGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.15, 12);
       const motorMount = new THREE.Mesh(motorMountGeo, bodyMat);
       motorMount.position.set(pos.x, 0.05, pos.z);
-      droneGroup.add(motorMount);
+      motorMount.castShadow = true;
+      nacelle.add(motorMount);
 
-      const rotor = new THREE.Mesh(new THREE.BoxGeometry(rotorCount > 6 ? 1.2 : 1.6, 0.04, 0.22), bladeMat);
+      const rotor = new THREE.Mesh(bladeGeo, bladeMat);
       rotor.position.set(pos.x, 0.18, pos.z);
-      droneGroup.add(rotor);
+      rotor.castShadow = true;
+      nacelle.add(rotor);
       rotors.push(rotor);
+
+      // Motion blur disc: the texture already carries the radial streaks and
+      // the bright tip ring, so this is one transparent quad per rotor.
+      const blur = new THREE.Mesh(blurGeo, blurMat);
+      blur.name = 'rotor-blur';
+      blur.rotation.x = -Math.PI / 2;
+      blur.position.set(pos.x, 0.205, pos.z);
+      nacelle.add(blur);
+
+      // Motor heat: an additive disc under the blade. Its colour is driven per
+      // motor each frame and only blooms once the heat term clears 1.0.
+      const heat = new THREE.Mesh(
+        heatGeo,
+        new THREE.MeshBasicMaterial({
+          color: '#000000',
+          transparent: true,
+          opacity: 0.9,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+        })
+      );
+      heat.name = 'motor-heat';
+      heat.position.set(pos.x, 0.145, pos.z);
+      nacelle.add(heat);
+      heatMeshes.push(heat);
+
+      // Forward nacelles only: the muzzle flash lights the two front arms.
+      if (pos.z > 0.5) {
+        const flash = new THREE.Mesh(muzzleArmGeo, muzzleArmMat);
+        flash.name = 'muzzle-arm-flash';
+        flash.position.set(pos.x, 0.13, pos.z + 0.2);
+        nacelle.add(flash);
+      }
     });
+
+    // Nav lights: emissive tips only (port +X red, starboard -X green) plus a
+    // white tail strobe. No per-LED lights — that budget stays with combat VFX.
+    const ledGeo = new THREE.SphereGeometry(0.07, 8, 6);
+    const portLed = new THREE.Mesh(ledGeo, new THREE.MeshBasicMaterial({ color: NAV_PORT_COLOR }));
+    portLed.position.set(hubWidth / 2 + 0.06, 0.1, 0.05);
+    const starboardLed = new THREE.Mesh(ledGeo, new THREE.MeshBasicMaterial({ color: NAV_STARBOARD_COLOR }));
+    starboardLed.position.set(-hubWidth / 2 - 0.06, 0.1, 0.05);
+    const strobeMat = new THREE.MeshBasicMaterial({ color: STROBE_COLOR.clone() });
+    const strobe = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 6), strobeMat);
+    strobe.position.set(0, 0.16, -0.54);
+    droneGroup.add(portLed, starboardLed, strobe);
+
+    // Nose sensor gimbal: the pod tracks the velocity vector; only this child
+    // rotates, so the yaw-only chase look-at is untouched.
+    const gimbal = new THREE.Group();
+    gimbal.name = 'sensor-gimbal';
+    gimbal.position.set(0, 0.02, 0.52);
+    const pod = new THREE.Mesh(
+      new THREE.SphereGeometry(0.16, 14, 10),
+      new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.7, roughness: 0.35 })
+    );
+    pod.scale.set(1, 0.72, 1.15);
+    pod.castShadow = true;
+    gimbal.add(pod);
+    const lens = new THREE.Mesh(
+      new THREE.CircleGeometry(0.07, 14),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color('#7dd3fc').multiplyScalar(1.4) })
+    );
+    lens.position.z = 0.15;
+    gimbal.add(lens);
+    droneGroup.add(gimbal);
 
     // Rear engine glow. Additive and brighter than 1.0 in linear space, so the
     // bloom threshold picks it up and Shift boost visibly heats the exhaust.
@@ -614,6 +757,16 @@ export default function App() {
         // that off the every-frame path during a long acceleration.
         let csmFov = BASE_FOV;
 
+    // Hero-drone animation state: per-motor heat, arm flex, gimbal aim, strobe.
+    const motorHeat = new Float32Array(rotorCount);
+    const heatColor = new THREE.Color();
+    let rotorFlex = 0;
+    let previousYaw = physics.rotation.y;
+    let gimbalYaw = 0;
+    let gimbalPitch = 0;
+    const localVelocity = new THREE.Vector3();
+    const droneQuatInverse = new THREE.Quaternion();
+
     const animate = () => {
       animationFrameId = requestAnimationFrame(animate);
       const delta = Math.min(clock.getDelta(), 0.1);
@@ -645,6 +798,50 @@ export default function App() {
         rotor.rotation.y += spinSpeed * delta * (i % 2 === 0 ? 1 : -1);
       });
 
+      // Rotor blur fades in above ~40% throttle; one shared material, so the
+      // whole quad pays a single opacity write per frame.
+      blurMat.opacity = THREE.MathUtils.smoothstep(physics.throttle, 0.35, 0.65) * 0.34;
+
+      // Motor heat: climbs with throttle (faster on boost), cools slowly. The
+      // colour goes above 1.0 linear only when hot, so bloom marks the motors.
+      const heatTarget = Math.min(1, physics.throttle * (physics.isBoosting ? 1.5 : 1));
+      heatMeshes.forEach((heat, i) => {
+        const target = heatTarget * (i % 2 === 0 ? 1 : 0.96);
+        const rate = target > motorHeat[i] ? 1.7 : 0.35;
+        motorHeat[i] += (target - motorHeat[i]) * Math.min(1, rate * delta);
+        // Idle/hover warmth stays below the visible threshold: additive red on
+        // a teal mount otherwise reads as a purple ring, not heat.
+        const glow = Math.pow(Math.max(0, motorHeat[i] - 0.35) / 0.65, 2.0);
+        heatColor.setRGB(3.0 * glow, 1.7 * glow * glow, 0.4 * glow * glow);
+        heat.material.color.copy(heatColor);
+      });
+
+      // Arms sweep back under yaw load; the sign flips per side so both sides
+      // sweep rearward instead of one going forward.
+      const yawRate = (physics.rotation.y - previousYaw) / Math.max(delta, 1e-4);
+      previousYaw = physics.rotation.y;
+      const flexTarget = THREE.MathUtils.clamp(yawRate * physics.velocity.length() * 0.006, -0.09, 0.09);
+      rotorFlex += (flexTarget - rotorFlex) * Math.min(1, delta * 6);
+      nacelles.forEach((nacelle) => {
+        nacelle.rotation.y = rotorFlex * nacelle.userData.side;
+      });
+
+      // Nose gimbal tracks the velocity vector in drone space. Only the pod
+      // turns; the chase look-at stays yaw-only.
+      droneQuatInverse.copy(droneGroup.quaternion).invert();
+      localVelocity.copy(physics.velocity).applyQuaternion(droneQuatInverse);
+      const planarSpeed = Math.hypot(localVelocity.x, localVelocity.z);
+      const tracking = planarSpeed > 1.5;
+      const wantYaw = tracking
+        ? THREE.MathUtils.clamp(Math.atan2(localVelocity.x, Math.max(0.001, localVelocity.z)) * 0.7, -0.6, 0.6)
+        : 0;
+      const wantPitch = tracking
+        ? THREE.MathUtils.clamp(Math.atan2(localVelocity.y, planarSpeed), -0.5, 0.5) * 0.7
+        : 0;
+      gimbalYaw += (wantYaw - gimbalYaw) * Math.min(1, delta * 5);
+      gimbalPitch += (wantPitch - gimbalPitch) * Math.min(1, delta * 5);
+      gimbal.rotation.set(-gimbalPitch, gimbalYaw, 0);
+
       // Throttle + boost drive both the exhaust colour and its length.
       const boosting = physics.isBoosting ? 1 : 0;
       // Kept deliberately dim: additive flames plus bloom turn anything above
@@ -657,6 +854,20 @@ export default function App() {
       });
 
       const elapsed = clock.getElapsedTime();
+
+      // Muzzle flash bleeds onto the front arms for 60 ms per shot; the flash
+      // ball and its pooled light live in CombatManager.
+      muzzleArmMat.color.setRGB(
+        2.2 * combatManager.muzzleGlow,
+        1.7 * combatManager.muzzleGlow,
+        1.15 * combatManager.muzzleGlow
+      );
+
+      // Tail strobe: a double flash every 2.2 s. The off value is dim rather
+      // than black so the lens still reads as a fixture.
+      const strobePhase = elapsed % 2.2;
+      const strobeOn = strobePhase < 0.055 || (strobePhase > 0.16 && strobePhase < 0.215);
+      strobeMat.color.copy(STROBE_COLOR).multiplyScalar(strobeOn ? 1 : 0.06);
 
       activeMapBuilt.atmosphere.update(delta, elapsed, physics.position);
       // Modules that own lightning expose a 0..1 flash value; apply the same

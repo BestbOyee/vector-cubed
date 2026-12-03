@@ -1,10 +1,393 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+
+// A bolt is one mesh with one material, so its three visual stages (core,
+// envelope, sparks) are merged into a single geometry and told apart by the
+// aStage attribute. Sparks animate from the same uTime uniform, so a bolt still
+// costs one draw call and no per-bolt material state.
+const BOLT_LENGTH = 1.8;
+const BOLT_SPARKS = 18;
+
+// Dynamic light budget (AGENTS §2.6): three short-range point lights shared by
+// every bolt in flight plus the muzzle flash. They live in the scene from the
+// first frame — a light appearing later would recompile every lit material —
+// and idle at intensity 0 instead of being removed.
+const BOLT_LIGHT_COUNT = 3;
+const BOLT_LIGHT_DISTANCE = 18;
+const BOLT_LIGHT_RANGE_SQ = 70 * 70;
+const PLAYER_LIGHT_INTENSITY = 20;
+const ENEMY_LIGHT_INTENSITY = 14;
+const MUZZLE_FLASH_TIME = 0.06;
+const MUZZLE_LIGHT_INTENSITY = 6;
+// The flash lights the drone, not the canyon floor: keep its range short.
+const MUZZLE_LIGHT_DISTANCE = 10;
+
+// Projectile sweep: a bolt is a segment from last frame's position, not a
+// point, so a fast bolt cannot tunnel through a ridge or a rock between frames.
+const TERRAIN_SWEEP_STEP = 0.8;
+const TERRAIN_SURFACE_OFFSET = 0.1;
+const BOLT_RADIUS = 0.05;
+const ENEMY_HIT_RADIUS = 4.5;
+const PLAYER_HIT_RADIUS = 2.0;
+
+// Impact reactions are pooled: one world-space quad per slot, aged in the
+// shader from a spawn timestamp, so a hit only writes a few vertices and the
+// per-frame cost is one uniform update.
+const IMPACT_DECAL_COUNT = 24;
+const SCORCH_LIFE = 3.0;
+const IMPACT_FLARE_LIFE = 0.22;
+// Each decal is a 3x3 patch, laid flat in the terrain's tangent plane and then
+// lifted as a whole above the highest ground under it so a 2 m scorch on a
+// slope cannot bury its edges in the sand.
+const DECAL_GRID = 3;
+const DECAL_VERTS = DECAL_GRID * DECAL_GRID;
+const DECAL_LIFT = 0.08;
+
+// Every stage must expose the same attribute set for mergeGeometries to work.
+function withStage(geometry, stage) {
+  const count = geometry.attributes.position.count;
+  geometry.deleteAttribute('uv');
+  geometry.setAttribute('aStage', new THREE.BufferAttribute(new Float32Array(count).fill(stage), 1));
+  geometry.setAttribute('aSparkDir', new THREE.BufferAttribute(new Float32Array(count * 3), 3));
+  geometry.setAttribute('aSparkSeed', new THREE.BufferAttribute(new Float32Array(count), 1));
+  geometry.setAttribute('aSparkCorner', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+  return geometry;
+}
+
+// Sparks are billboarded in the vertex shader: each is one quad whose corners
+// are placed on screen around the spark origin, so it never turns edge-on. The
+// per-spark length is derived from its seed to keep the attribute count down.
+function createSparkGeometry(coreRadius) {
+  const positions = [];
+  const normals = [];
+  const dirs = [];
+  const seeds = [];
+  const corners = [];
+  const indices = [];
+
+  for (let i = 0; i < BOLT_SPARKS; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const radial = 0.5 + Math.random() * 0.9;
+    const dir = new THREE.Vector3(
+      Math.cos(angle) * radial,
+      Math.sin(angle) * radial,
+      -1.1 - Math.random() * 0.5
+    ).normalize();
+    const cx = Math.cos(angle) * coreRadius * 4.5;
+    const cy = Math.sin(angle) * coreRadius * 4.5;
+    const startZ = -BOLT_LENGTH * (0.55 + Math.random() * 0.15);
+    const seed = Math.random();
+    const base = positions.length / 3;
+
+    for (const [cxCorner, cyCorner] of [[-1, 0], [1, 0], [1, 1], [-1, 1]]) {
+      positions.push(cx, cy, startZ);
+      normals.push(0, 0, 1);
+      dirs.push(dir.x, dir.y, dir.z);
+      seeds.push(seed);
+      corners.push(cxCorner, cyCorner);
+    }
+    indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geometry.setAttribute('aStage', new THREE.Float32BufferAttribute(new Array(positions.length / 3).fill(2), 1));
+  geometry.setAttribute('aSparkDir', new THREE.Float32BufferAttribute(dirs, 3));
+  geometry.setAttribute('aSparkSeed', new THREE.Float32BufferAttribute(seeds, 1));
+  geometry.setAttribute('aSparkCorner', new THREE.Float32BufferAttribute(corners, 2));
+  geometry.setIndex(indices);
+  return geometry;
+}
+
+function createBoltGeometry(coreRadius) {
+  const core = new THREE.CylinderGeometry(coreRadius, coreRadius, BOLT_LENGTH, 8, 1);
+  core.rotateX(Math.PI / 2);
+
+  const envelope = new THREE.CylinderGeometry(
+    coreRadius * 4.0,
+    coreRadius * 4.0,
+    BOLT_LENGTH * 1.05,
+    12,
+    1,
+    true
+  );
+  envelope.rotateX(Math.PI / 2);
+
+  const sparks = createSparkGeometry(coreRadius);
+  const merged = mergeGeometries([
+    withStage(core, 0),
+    withStage(envelope, 1),
+    withStage(sparks, 2),
+  ]);
+
+  core.dispose();
+  envelope.dispose();
+  sparks.dispose();
+
+  // The shader pushes sparks up to ~2.5 m behind the geometry, so the default
+  // bounding sphere from the baked positions would cull them too early.
+  merged.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, -0.8), 3.2);
+  return merged;
+}
+
+// Premultiplied alpha: the core is opaque so a bright sky cannot wash its
+// colour out, while the wider envelope and the sparks blend as translucent
+// plasma. Brightness is HDR so the whole bolt still reaches the bloom pass.
+function createBoltMaterial(color, intensity) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(color) },
+      uIntensity: { value: intensity },
+      uTime: { value: 0 },
+    },
+    vertexShader: `
+      attribute float aStage;
+      attribute vec3 aSparkDir;
+      attribute float aSparkSeed;
+      attribute vec2 aSparkCorner;
+      uniform float uTime;
+      varying float vStage;
+      varying float vSparkFade;
+      varying float vAxisT;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+
+      void main() {
+        vStage = aStage;
+        vAxisT = position.z / 1.8;
+        float sparkFade = 1.0;
+        vec4 mvPosition;
+
+        if (aStage > 1.5) {
+          float phase = fract(uTime * 1.4 + aSparkSeed);
+          float streakLen = 0.18 + fract(aSparkSeed * 7.31) * 0.24;
+          float streakHalfWidth = 0.014 + fract(aSparkSeed * 3.7) * 0.012;
+          vec3 origin = position + aSparkDir * (phase * 2.2);
+          mvPosition = modelViewMatrix * vec4(origin, 1.0);
+
+          // Screen-space axes: streaks run along the bolt's projected axis.
+          vec2 axisRaw = (modelViewMatrix * vec4(0.0, 0.0, -1.0, 0.0)).xy;
+          float axisLen = length(axisRaw);
+          vec2 axis = axisLen > 0.001 ? axisRaw / axisLen : vec2(0.0, 1.0);
+          vec2 perp = vec2(-axis.y, axis.x);
+          mvPosition.xy += perp * (aSparkCorner.x * streakHalfWidth) + axis * (aSparkCorner.y * streakLen);
+
+          sparkFade = smoothstep(0.0, 0.12, phase) * (1.0 - phase);
+        } else {
+          mvPosition = modelViewMatrix * vec4(position, 1.0);
+        }
+
+        vNormalView = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mvPosition.xyz);
+        vSparkFade = sparkFade;
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uIntensity;
+      varying float vStage;
+      varying float vSparkFade;
+      varying float vAxisT;
+      varying vec3 vNormalView;
+      varying vec3 vViewDir;
+
+      void main() {
+        float facing = abs(dot(normalize(vNormalView), normalize(vViewDir)));
+        vec3 color;
+        float alpha;
+
+        // Taper both tips so the bolt reads as plasma, not a neon bar.
+        float tip = 1.0 - smoothstep(0.34, 0.48, abs(vAxisT));
+
+        if (vStage < 0.5) {
+          color = mix(uColor, vec3(1.0), 0.3) * uIntensity;
+          alpha = tip;
+        } else if (vStage < 1.5) {
+          float rim = pow(1.0 - facing, 1.8);
+          color = uColor * uIntensity * 0.5;
+          alpha = (0.35 + rim * 0.5) * tip;
+        } else {
+          color = uColor * uIntensity;
+          alpha = vSparkFade * 0.9;
+        }
+
+        gl_FragColor = vec4(color * alpha, alpha);
+      }
+    `,
+    transparent: true,
+    blending: THREE.CustomBlending,
+    blendSrc: THREE.OneFactor,
+    blendDst: THREE.OneMinusSrcAlphaFactor,
+    blendSrcAlpha: THREE.OneFactor,
+    blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+}
+
+// One glowing ball reused for every shot: it is scaled up and faded over 60 ms,
+// never spawned per projectile. The colour is above 1.0 linear so it blooms.
+function createMuzzleFlash() {
+  const mesh = new THREE.Mesh(
+    new THREE.IcosahedronGeometry(0.14, 1),
+    new THREE.MeshBasicMaterial({
+      // Cool white: a warm triple turns the flash into a plain white disc under
+      // ACES, while blue-leaning values keep a trace of plasma colour.
+      color: new THREE.Color(1.9, 2.2, 2.5),
+      transparent: true,
+      opacity: 0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  mesh.name = 'muzzle-flash';
+  mesh.visible = false;
+  mesh.frustumCulled = false;
+  return mesh;
+}
+
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
+
+// A scorch decal is a charred, ragged quad that darkens the surface under it
+// and carries a brief ember flash; flares reuse the same pool for hits on
+// things that cannot take a decal (props, shields, the player hull). One
+// geometry holds every slot, so all live impacts cost a single draw call and
+// the shader ages them without touching a buffer per frame.
+function createImpactDecals(count) {
+  const positions = new Float32Array(count * DECAL_VERTS * 3);
+  const uvs = new Float32Array(count * DECAL_VERTS * 2);
+  const birth = new Float32Array(count * DECAL_VERTS);
+  const life = new Float32Array(count * DECAL_VERTS);
+  const flare = new Float32Array(count * DECAL_VERTS);
+  const seeds = new Float32Array(count * DECAL_VERTS);
+  const colors = new Float32Array(count * DECAL_VERTS * 3);
+  const indices = [];
+
+  for (let i = 0; i < count; i++) {
+    const base = i * DECAL_VERTS;
+    for (let iv = 0; iv < DECAL_GRID; iv++) {
+      for (let iu = 0; iu < DECAL_GRID; iu++) {
+        const at = (base + iv * DECAL_GRID + iu) * 2;
+        uvs[at] = iu / (DECAL_GRID - 1);
+        uvs[at + 1] = iv / (DECAL_GRID - 1);
+      }
+    }
+    for (let iv = 0; iv < DECAL_GRID - 1; iv++) {
+      for (let iu = 0; iu < DECAL_GRID - 1; iu++) {
+        const a = base + iv * DECAL_GRID + iu;
+        indices.push(a, a + 1, a + DECAL_GRID + 1, a, a + DECAL_GRID + 1, a + DECAL_GRID);
+      }
+    }
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  const dynamic = (array, size) => new THREE.BufferAttribute(array, size).setUsage(THREE.DynamicDrawUsage);
+  geometry.setAttribute('position', dynamic(positions, 3));
+  geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geometry.setAttribute('aBirth', dynamic(birth, 1));
+  geometry.setAttribute('aLife', dynamic(life, 1));
+  geometry.setAttribute('aFlare', dynamic(flare, 1));
+  geometry.setAttribute('aSeed', dynamic(seeds, 1));
+  geometry.setAttribute('aColor', dynamic(colors, 3));
+  geometry.setIndex(indices);
+  // The slots live all over the arena, so the baked bounds would cull them.
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e6);
+
+  const material = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+    },
+    vertexShader: `
+      uniform float uTime;
+      attribute float aBirth;
+      attribute float aLife;
+      attribute float aFlare;
+      attribute float aSeed;
+      attribute vec3 aColor;
+      varying vec2 vUv;
+      varying float vAge;
+      varying float vAlive;
+      varying float vFlare;
+      varying float vSeed;
+      varying vec3 vColor;
+
+      void main() {
+        vUv = uv;
+        vAge = aLife > 0.0 ? clamp((uTime - aBirth) / aLife, 0.0, 1.0) : 1.0;
+        vAlive = aLife > 0.0 ? 1.0 : 0.0;
+        vFlare = aFlare;
+        vSeed = aSeed;
+        vColor = aColor;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      varying vec2 vUv;
+      varying float vAge;
+      varying float vAlive;
+      varying float vFlare;
+      varying float vSeed;
+      varying vec3 vColor;
+
+      float hash21(vec2 p) {
+        return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453);
+      }
+
+      float valueNoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+          mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
+
+      void main() {
+        if (vAlive < 0.5) discard;
+
+        vec2 p = vUv * 2.0 - 1.0;
+        float r = length(p);
+        float grain = 0.62 + 0.38 * valueNoise(vUv * 7.0 + vSeed * 23.0);
+        float ragged = 0.72 + 0.28 * valueNoise(vUv * 3.0 + vSeed * 7.0);
+        float mask = 1.0 - smoothstep(0.35 * ragged, 1.0, r);
+
+        // The scorch is opaque enough to hide the sand underneath and cools
+        // from hot impact orange to near-black over its life. Flares are a
+        // short, bright impact flash instead.
+        float charFade = smoothstep(0.0, 0.05, vAge) * (1.0 - smoothstep(0.6, 1.0, vAge));
+        float alpha = mask * grain * (vFlare > 0.5 ? 1.0 - vAge : charFade);
+        vec3 color = vFlare > 0.5
+          ? mix(vColor * 1.8, vec3(0.25, 0.08, 0.02), vAge)
+          : mix(vec3(0.30, 0.11, 0.035), vec3(0.02, 0.017, 0.014), smoothstep(0.0, 0.22, vAge));
+
+        gl_FragColor = vec4(color, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.name = 'impact-decals';
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 3;
+
+  return { mesh, geometry, material, positions, birth, life, flare, seeds, colors };
+}
 
 export class CombatManager {
   constructor(scene, options = {}) {
     this.scene = scene;
     this.hazardZones = options.hazardZones || [];
     this.getGroundHeight = options.getGroundHeight || (() => 0);
+    // Same collision spheres the drone and camera use: a bolt now stops on
+    // rocks, trees and buildings instead of flying through them.
+    this.propColliders = options.propColliders || [];
     this.arenaRadius = options.arenaRadius ?? 390;
     this.initialPlayerPosition = options.playerPosition
       ? options.playerPosition.clone()
@@ -27,21 +410,57 @@ export class CombatManager {
     this.enemyLaserSpeed = 70;
     this.laserCooldown = 0;
 
-    this.playerBoltGeo = new THREE.CylinderGeometry(0.08, 0.08, 1.8, 8);
-    this.playerBoltGeo.rotateX(Math.PI / 2);
+    this.boltTime = 0;
+    this.playerBoltGeo = createBoltGeometry(0.045);
     // Bolt colours are pushed above 1.0 in linear space so the HDR bloom pass
     // picks them up; terrain stays under its threshold and renders matte.
-    this.playerBoltMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#38bdf8').multiplyScalar(4),
-    });
+    this.playerBoltMat = createBoltMaterial('#38bdf8', 1.8);
 
-    this.enemyBoltGeo = new THREE.CylinderGeometry(0.09, 0.09, 1.8, 8);
-    this.enemyBoltGeo.rotateX(Math.PI / 2);
+    this.enemyBoltGeo = createBoltGeometry(0.05);
     // Red carries little luminance, so it needs a higher multiplier than cyan
     // to cross the same bloom threshold.
-    this.enemyBoltMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#ef4444').multiplyScalar(6),
-    });
+    this.enemyBoltMat = createBoltMaterial('#ef4444', 2.4);
+
+    // Bolt meshes are pooled too: the geometry and material are shared, so a
+    // shot only borrows a mesh and a hit hides it again. No scene-graph churn
+    // and no allocation on the firing path.
+    this.playerBoltPool = [];
+    this.enemyBoltPool = [];
+    this._sweepTo = new THREE.Vector3();
+    this._decalTangent = new THREE.Vector3();
+    this._decalBitangent = new THREE.Vector3();
+
+    this.playerLightColor = new THREE.Color('#38bdf8');
+    this.enemyLightColor = new THREE.Color('#f87171');
+    this.boltLights = [];
+    for (let i = 0; i < BOLT_LIGHT_COUNT; i++) {
+      const light = new THREE.PointLight(0xffffff, 0, BOLT_LIGHT_DISTANCE, 2);
+      light.name = 'bolt-light';
+      this.scene.add(light);
+      this.boltLights.push(light);
+    }
+    this._claimedBolts = [];
+
+    // Muzzle flash: one pooled ball plus a 0..1 glow the player drone reads to
+    // light its front arms. Fired only after the cooldown check passes.
+    this.muzzleMesh = createMuzzleFlash();
+    this.scene.add(this.muzzleMesh);
+    this.muzzlePosition = new THREE.Vector3();
+    this.muzzleTimer = 0;
+    this.muzzleGlow = 0;
+
+    const decals = createImpactDecals(IMPACT_DECAL_COUNT);
+    this.decalMesh = decals.mesh;
+    this.decalGeometry = decals.geometry;
+    this.decalMaterial = decals.material;
+    this.decalPositions = decals.positions;
+    this.decalBirth = decals.birth;
+    this.decalLife = decals.life;
+    this.decalFlare = decals.flare;
+    this.decalSeeds = decals.seeds;
+    this.decalColors = decals.colors;
+    this.decalCursor = 0;
+    this.scene.add(this.decalMesh);
 
     this.explosions = [];
     this.enemies = [];
@@ -167,6 +586,26 @@ export class CombatManager {
     return group;
   }
 
+  _acquireBoltMesh(isEnemy) {
+    const pool = isEnemy ? this.enemyBoltPool : this.playerBoltPool;
+    const mesh = pool.pop();
+    if (mesh) {
+      mesh.visible = true;
+      return mesh;
+    }
+    const created = new THREE.Mesh(
+      isEnemy ? this.enemyBoltGeo : this.playerBoltGeo,
+      isEnemy ? this.enemyBoltMat : this.playerBoltMat
+    );
+    this.scene.add(created);
+    return created;
+  }
+
+  _releaseBoltMesh(projectile) {
+    projectile.mesh.visible = false;
+    (projectile.isEnemy ? this.enemyBoltPool : this.playerBoltPool).push(projectile.mesh);
+  }
+
   // ------------------------------------------------------------
   // Fire Player Laser — nose-fixed, with forgiving aim-assist
   // ------------------------------------------------------------
@@ -202,10 +641,9 @@ export class CombatManager {
 
     const boltVel = fireDir.multiplyScalar(this.playerLaserSpeed).add(playerVel.clone().multiplyScalar(0.3));
 
-    const mesh = new THREE.Mesh(this.playerBoltGeo, this.playerBoltMat);
+    const mesh = this._acquireBoltMesh(false);
     mesh.position.copy(spawnPos);
     mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), boltVel.clone().normalize());
-    this.scene.add(mesh);
 
     this.projectiles.push({
       mesh,
@@ -216,8 +654,272 @@ export class CombatManager {
       life: 2.2
     });
 
+    this._spawnMuzzleFlash(spawnPos, boltVel);
     this.laserCooldown = 0.16;
     return true;
+  }
+
+  _spawnMuzzleFlash(spawnPos, boltVel) {
+    this.muzzlePosition.copy(spawnPos).addScaledVector(boltVel, 0.0022);
+    this.muzzleMesh.position.copy(this.muzzlePosition);
+    this.muzzleMesh.visible = true;
+    this.muzzleTimer = MUZZLE_FLASH_TIME;
+    this.muzzleGlow = 1;
+  }
+
+  // Assign the fixed light pool to the muzzle flash (first slot while active)
+  // and the nearest bolts in flight. No per-projectile lights: every extra
+  // light re-keys every lit material.
+  _updateBoltLights(playerPos) {
+    this._claimedBolts.length = 0;
+    const boltSlots = BOLT_LIGHT_COUNT - (this.muzzleGlow > 0 ? 1 : 0);
+
+    // Nearest-first selection without sorting or allocating: projectiles in
+    // flight are few, so a repeated linear scan is cheaper than a sort.
+    for (let slot = 0; slot < boltSlots; slot++) {
+      let nearest = null;
+      let nearestDistSq = BOLT_LIGHT_RANGE_SQ;
+      for (const p of this.projectiles) {
+        if (this._claimedBolts.includes(p)) continue;
+        const distSq = p.position.distanceToSquared(playerPos);
+        if (distSq < nearestDistSq) {
+          nearestDistSq = distSq;
+          nearest = p;
+        }
+      }
+      if (nearest) this._claimedBolts.push(nearest);
+    }
+
+    let slot = 0;
+    if (this.muzzleGlow > 0) {
+      const light = this.boltLights[slot++];
+      light.position.copy(this.muzzlePosition);
+      light.color.copy(this.playerLightColor);
+      light.distance = MUZZLE_LIGHT_DISTANCE;
+      light.intensity = MUZZLE_LIGHT_INTENSITY * this.muzzleGlow;
+    }
+
+    for (let i = 0; i < this._claimedBolts.length; i++) {
+      const p = this._claimedBolts[i];
+      const light = this.boltLights[slot++];
+      // Sit the light just behind the bolt centre so it reads as coming from
+      // the plasma itself rather than floating ahead of it.
+      light.position.copy(p.position).addScaledVector(p.velocity, -0.004);
+      light.color.copy(p.isEnemy ? this.enemyLightColor : this.playerLightColor);
+      light.distance = BOLT_LIGHT_DISTANCE;
+      // Fade the last quarter-second so a despawn does not pop the pool.
+      light.intensity = (p.isEnemy ? ENEMY_LIGHT_INTENSITY : PLAYER_LIGHT_INTENSITY)
+        * Math.min(1, p.life / 0.25);
+    }
+
+    for (; slot < this.boltLights.length; slot++) {
+      this.boltLights[slot].intensity = 0;
+    }
+  }
+
+  // Ray/sphere entry time along the frame segment, or -1 for a miss.
+  _segmentSphereT(from, dx, dy, dz, segSq, center, radius) {
+    const ox = from.x - center.x;
+    const oy = from.y - center.y;
+    const oz = from.z - center.z;
+    const b = ox * dx + oy * dy + oz * dz;
+    const c = ox * ox + oy * oy + oz * oz - radius * radius;
+    const disc = b * b - segSq * c;
+    if (disc <= 0) return -1;
+    // Starting inside the sphere counts as an immediate hit.
+    return Math.max(0, (-b - Math.sqrt(disc)) / segSq);
+  }
+
+  // Sweep one frame of travel against terrain, prop spheres, enemies and the
+  // player, returning the earliest contact: a hill therefore always blocks a
+  // bolt that would otherwise reach a target behind it.
+  _sweepProjectile(p, from, to, playerPos) {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const dz = to.z - from.z;
+    const segSq = dx * dx + dy * dy + dz * dz;
+    if (segSq < 1e-8) return null;
+
+    let bestT = 1;
+    let bestKind = null;
+    let bestTarget = null;
+
+    // Terrain: march even steps, then bisect the first crossing. A pure
+    // endpoint height test steps over ridges at 135 m/s.
+    const segLen = Math.sqrt(segSq);
+    const steps = Math.min(48, Math.max(1, Math.ceil(segLen / TERRAIN_SWEEP_STEP)));
+    let prevT = 0;
+
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      const x = from.x + dx * t;
+      const y = from.y + dy * t;
+      const z = from.z + dz * t;
+
+      if (y - this.getGroundHeight(x, z) - TERRAIN_SURFACE_OFFSET <= 0) {
+        let lo = prevT;
+        let hi = t;
+        for (let k = 0; k < 5; k++) {
+          const mid = (lo + hi) * 0.5;
+          const mx = from.x + dx * mid;
+          const my = from.y + dy * mid;
+          const mz = from.z + dz * mid;
+          if (my - this.getGroundHeight(mx, mz) - TERRAIN_SURFACE_OFFSET <= 0) hi = mid;
+          else lo = mid;
+        }
+        bestT = hi;
+        bestKind = 'terrain';
+        break;
+      }
+      prevT = t;
+    }
+
+    // Props: one segment/sphere test per collider. A miss rejects on the
+    // discriminant, so even 500 colliders stay a few thousand multiply-adds.
+    for (let i = 0; i < this.propColliders.length; i++) {
+      const c = this.propColliders[i];
+      const t = this._segmentSphereT(from, dx, dy, dz, segSq, c, c.radius + BOLT_RADIUS);
+      if (t >= 0 && t < bestT) {
+        bestT = t;
+        bestKind = 'prop';
+        bestTarget = c;
+      }
+    }
+
+    if (p.isEnemy) {
+      if (!this.isPlayerDead) {
+        const t = this._segmentSphereT(from, dx, dy, dz, segSq, playerPos, PLAYER_HIT_RADIUS);
+        if (t >= 0 && t < bestT) {
+          bestT = t;
+          bestKind = 'player';
+          bestTarget = null;
+        }
+      }
+    } else {
+      for (const enemy of this.enemies) {
+        if (enemy.isDead) continue;
+        const t = this._segmentSphereT(from, dx, dy, dz, segSq, enemy.position, ENEMY_HIT_RADIUS);
+        if (t >= 0 && t < bestT) {
+          bestT = t;
+          bestKind = 'enemy';
+          bestTarget = enemy;
+        }
+      }
+    }
+
+    if (!bestKind) return null;
+
+    const point = new THREE.Vector3(
+      from.x + dx * bestT,
+      from.y + dy * bestT,
+      from.z + dz * bestT
+    );
+    const normal = new THREE.Vector3();
+
+    if (bestKind === 'terrain') {
+      // Height-field normal from the local gradient: the decal lies in it.
+      const e = 0.6;
+      const hL = this.getGroundHeight(point.x - e, point.z);
+      const hR = this.getGroundHeight(point.x + e, point.z);
+      const hD = this.getGroundHeight(point.x, point.z - e);
+      const hU = this.getGroundHeight(point.x, point.z + e);
+      normal.set(hL - hR, 2 * e, hD - hU);
+    } else if (bestKind === 'prop') {
+      normal.set(point.x - bestTarget.x, point.y - bestTarget.y, point.z - bestTarget.z);
+    } else {
+      const center = bestKind === 'player' ? playerPos : bestTarget.position;
+      normal.subVectors(point, center);
+    }
+
+    if (normal.lengthSq() < 1e-6) normal.set(-dx, -dy, -dz);
+    normal.normalize();
+
+    return { point, normal, kind: bestKind, target: bestTarget };
+  }
+
+  // Terrain takes a scorch; prop, shield and hull hits get a short flare.
+  _spawnImpact(hit, isEnemy) {
+    const color = isEnemy ? this.enemyLightColor : this.playerLightColor;
+    this._spawnImpactDecal(hit.point, hit.normal, hit.kind !== 'terrain', color);
+  }
+
+  _spawnImpactDecal(point, normal, isFlare, color) {
+    const slot = this.decalCursor;
+    this.decalCursor = (slot + 1) % IMPACT_DECAL_COUNT;
+
+    const size = isFlare ? 0.7 : 1.5 + Math.random() * 1.1;
+    this._decalTangent.crossVectors(UP_AXIS, normal);
+    // A vertical surface can align with the up axis; fall back to world X.
+    if (this._decalTangent.lengthSq() < 1e-6) this._decalTangent.set(1, 0, 0);
+    else this._decalTangent.normalize();
+    this._decalBitangent.crossVectors(normal, this._decalTangent).normalize();
+
+    // Lift the quad off the surface so it never z-fights the terrain.
+    const lift = 0.045;
+    const cx = point.x + normal.x * lift;
+    const cy = point.y + normal.y * lift;
+    const cz = point.z + normal.z * lift;
+
+    const base = slot * DECAL_VERTS;
+    const seed = Math.random();
+    const life = isFlare ? IMPACT_FLARE_LIFE : SCORCH_LIFE;
+    // Ground-facing scorches may be lifted clear of the terrain; flares and
+    // wall hits keep the flat tangent plane (the height sampler would smear
+    // them vertically).
+    const conform = !isFlare && normal.y > 0.6;
+
+    for (let iv = 0; iv < DECAL_GRID; iv++) {
+      for (let iu = 0; iu < DECAL_GRID; iu++) {
+        const cu = iu / (DECAL_GRID - 1) - 0.5;
+        const cv = iv / (DECAL_GRID - 1) - 0.5;
+        const ox = this._decalTangent.x * cu + this._decalBitangent.x * cv;
+        const oy = this._decalTangent.y * cu + this._decalBitangent.y * cv;
+        const oz = this._decalTangent.z * cu + this._decalBitangent.z * cv;
+        const vi = base + iv * DECAL_GRID + iu;
+        const pi = vi * 3;
+
+        this.decalPositions[pi] = cx + ox * size;
+        this.decalPositions[pi + 1] = cy + oy * size;
+        this.decalPositions[pi + 2] = cz + oz * size;
+
+        this.decalBirth[vi] = this.boltTime;
+        this.decalLife[vi] = life;
+        this.decalFlare[vi] = isFlare ? 1 : 0;
+        this.decalSeeds[vi] = seed;
+        this.decalColors[pi] = color.r;
+        this.decalColors[pi + 1] = color.g;
+        this.decalColors[pi + 2] = color.b;
+      }
+    }
+
+    // Lift the whole patch clear of the highest ground under it. Snapping each
+    // vertex independently folds the patch into little vertical walls where
+    // the terrain rises, and those walls read as hard black bars.
+    if (conform) {
+      let lift = 0;
+      for (let v = 0; v < DECAL_VERTS; v++) {
+        const pi = (base + v) * 3;
+        const need = this.getGroundHeight(this.decalPositions[pi], this.decalPositions[pi + 2])
+          + DECAL_LIFT - this.decalPositions[pi + 1];
+        if (need > lift) lift = need;
+      }
+      if (lift > 0) {
+        for (let v = 0; v < DECAL_VERTS; v++) {
+          const pi = (base + v) * 3;
+          this.decalPositions[pi] += normal.x * lift;
+          this.decalPositions[pi + 1] += normal.y * lift;
+          this.decalPositions[pi + 2] += normal.z * lift;
+        }
+      }
+    }
+
+    const attributes = this.decalGeometry.attributes;
+    attributes.position.needsUpdate = true;
+    attributes.aBirth.needsUpdate = true;
+    attributes.aLife.needsUpdate = true;
+    attributes.aFlare.needsUpdate = true;
+    attributes.aSeed.needsUpdate = true;
+    attributes.aColor.needsUpdate = true;
   }
 
   // ------------------------------------------------------------
@@ -235,10 +937,9 @@ export class CombatManager {
     const spawnPos = enemyPos.clone().add(dir.clone().multiplyScalar(1.4));
     const boltVel = dir.multiplyScalar(this.enemyLaserSpeed);
 
-    const mesh = new THREE.Mesh(this.enemyBoltGeo, this.enemyBoltMat);
+    const mesh = this._acquireBoltMesh(true);
     mesh.position.copy(spawnPos);
     mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), boltVel.clone().normalize());
-    this.scene.add(mesh);
 
     this.projectiles.push({
       mesh,
@@ -338,69 +1039,86 @@ export class CombatManager {
   update(delta, playerPhysics) {
     if (this.laserCooldown > 0) this.laserCooldown -= delta;
 
+    this.boltTime += delta;
+    this.playerBoltMat.uniforms.uTime.value = this.boltTime;
+    this.enemyBoltMat.uniforms.uTime.value = this.boltTime;
+    this.decalMaterial.uniforms.uTime.value = this.boltTime;
+
+    // Muzzle flash: 60 ms, expanding and fading, read by App to pulse the arms.
+    if (this.muzzleTimer > 0) {
+      this.muzzleTimer = Math.max(0, this.muzzleTimer - delta);
+      const t = this.muzzleTimer / MUZZLE_FLASH_TIME;
+      this.muzzleGlow = t;
+      this.muzzleMesh.material.opacity = t;
+      this.muzzleMesh.scale.setScalar(0.7 + (1 - t) * 1.0);
+      this.muzzleMesh.visible = t > 0;
+    }
+
     let hitRegistered = false;
     let playerHitRegistered = false;
     let hazardHit = false;
 
-    // 1. Projectiles
+    // 1. Projectiles: sweep the segment travelled this frame, so a bolt hits
+    // the surface it actually crossed rather than whatever is at its endpoint.
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       const p = this.projectiles[i];
       p.life -= delta;
-      p.position.addScaledVector(p.velocity, delta);
-      p.mesh.position.copy(p.position);
+
+      this._sweepTo.copy(p.position).addScaledVector(p.velocity, delta);
+      const hit = this._sweepProjectile(p, p.position, this._sweepTo, playerPhysics.position);
 
       let destroyed = false;
 
-      if (p.position.y <= this.getGroundHeight(p.position.x, p.position.z) + 0.1) destroyed = true;
+      if (hit) {
+        p.position.copy(hit.point);
+        destroyed = true;
 
-      if (!destroyed) {
-        if (!p.isEnemy) {
-          for (const enemy of this.enemies) {
-            if (enemy.isDead) continue;
-            if (p.position.distanceTo(enemy.position) < 4.5) {
-              enemy.health -= p.damage;
-              hitRegistered = true;
+        if (hit.kind === 'enemy') {
+          const enemy = hit.target;
+          enemy.health -= p.damage;
+          hitRegistered = true;
 
-              if (enemy.health <= 0) {
-                enemy.isDead = true;
-                enemy.respawnTimer = 6.0;
-                enemy.mesh.visible = false;
-                this.kills += 1;
-                this.score += 250;
-                this.spawnExplosion(enemy.position);
-              }
-              destroyed = true;
-              break;
-            }
+          if (enemy.health <= 0) {
+            enemy.isDead = true;
+            enemy.respawnTimer = 6.0;
+            enemy.mesh.visible = false;
+            this.kills += 1;
+            this.score += 250;
+            this.spawnExplosion(enemy.position);
           }
-        } else if (!this.isPlayerDead) {
-          if (p.position.distanceTo(playerPhysics.position) < 2.0) {
-            this.playerHealth = Math.max(0, this.playerHealth - p.damage);
-            playerHitRegistered = true;
+        } else if (hit.kind === 'player') {
+          this.playerHealth = Math.max(0, this.playerHealth - p.damage);
+          playerHitRegistered = true;
 
-            const hitDir = new THREE.Vector3().subVectors(
-              p.source || p.position,
-              playerPhysics.position
-            );
-            this._recordDamage('laser', p.damage, hitDir, playerPhysics.rotation.y);
+          const hitDir = p.source
+            ? new THREE.Vector3().subVectors(p.source, playerPhysics.position)
+            : hit.normal.clone().negate();
+          this._recordDamage('laser', p.damage, hitDir, playerPhysics.rotation.y);
 
-            if (this.playerHealth <= 0) {
-              this.isPlayerDead = true;
-              this.respawnTimer = 3.0;
-              this.spawnExplosion(playerPhysics.position);
-            }
-            destroyed = true;
+          if (this.playerHealth <= 0) {
+            this.isPlayerDead = true;
+            this.respawnTimer = 3.0;
+            this.spawnExplosion(playerPhysics.position);
           }
         }
+
+        this._spawnImpact(hit, p.isEnemy);
+      } else {
+        p.position.copy(this._sweepTo);
+        if (p.life <= 0) destroyed = true;
       }
 
-      if (destroyed || p.life <= 0) {
-        this.scene.remove(p.mesh);
-        // Bolt geometry and materials are shared by every projectile, so they
-        // must not be disposed per hit; dispose() releases them once.
+      p.mesh.position.copy(p.position);
+
+      if (destroyed) {
+        this._releaseBoltMesh(p);
+        // Bolt geometry and materials are shared by every projectile, so a hit
+        // only returns the mesh to the pool; dispose() frees the resources.
         this.projectiles.splice(i, 1);
       }
     }
+
+    this._updateBoltLights(playerPhysics.position);
 
     // 2. Environmental Hazard Damage (e.g. lava zones)
     if (this.hazardZones.length > 0 && !this.isPlayerDead) {
@@ -573,11 +1291,23 @@ export class CombatManager {
 
   dispose() {
     this.projectiles.forEach((p) => this.scene.remove(p.mesh));
+    this.playerBoltPool.forEach((mesh) => this.scene.remove(mesh));
+    this.enemyBoltPool.forEach((mesh) => this.scene.remove(mesh));
     this.enemies.forEach((e) => this.scene.remove(e.mesh));
     this.explosions.forEach((e) => this.scene.remove(e.points));
+    this.boltLights.forEach((light) => this.scene.remove(light));
+    this.scene.remove(this.muzzleMesh);
+    this.muzzleMesh.geometry.dispose();
+    this.muzzleMesh.material.dispose();
+    this.scene.remove(this.decalMesh);
+    this.decalGeometry.dispose();
+    this.decalMaterial.dispose();
     this.projectiles = [];
+    this.playerBoltPool = [];
+    this.enemyBoltPool = [];
     this.enemies = [];
     this.explosions = [];
+    this.boltLights = [];
 
     this.playerBoltGeo.dispose();
     this.enemyBoltGeo.dispose();

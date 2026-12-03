@@ -186,6 +186,28 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   decals and hull fragments are pooled, capped and disposed with the map. VFX may add optional fields
   to the damage event but must keep `{ kind, amount, angle }` and the existing 200 ms / 900 ms HUD
   timings intact.
+- A bolt is one mesh and one material: extra stages go into the merged `aStage` geometry, never a
+  second mesh or material. Keep its blending premultiplied — additive bolts turn into white blobs
+  against the golden-hour sky — and keep the core radius at ~0.045 m so the plasma colour survives at
+  chase distance.
+- Projectiles are swept from last frame's position to this frame's (terrain sampled + bisected, prop
+  collider spheres, enemy 4.5 m, player 2.0 m) and resolve against the earliest contact. Do not go
+  back to an endpoint distance test: at 135 m/s a bolt crosses ~2 m per frame and steps over ridges
+  and rocks.
+- Impacts are pooled into one 24-slot decal mesh: a 3×3 patch lifted flat above the highest ground
+  under it (never snap vertices individually — the fold reads as black bars), aged from a spawn
+  timestamp so nothing uploads per frame, and alpha-blended from hot orange to char. Terrain gets the
+  patch, every other surface gets a 0.22 s flare from the same pool. Keep both as ordinary alpha
+  blending; the premultiplied bolt setup is not the right tool for a darkening decal.
+- Bolt lighting is a fixed pool of three `PointLight`s created with `CombatManager` and left in the
+  scene at intensity 0; each frame they are assigned to the muzzle flash and the nearest bolts.
+  Never add or remove a light at runtime (it recompiles every lit material) and never attach one to a
+  bolt. Keep the muzzle light's range short (10 m) so a shot lights the drone, not the terrain.
+- The player drone's detail set is deliberately cheap: one shared blur material for every rotor, one
+  additive disc per motor whose colour is written per frame (and stays invisible below 0.35 heat),
+  emissive LED spheres with no lights, and a `DRONE_EDGE_WEAR`-gated chassis shader. Do not add a
+  second blur material, a light per LED, or a per-motor texture set — and do not lower the motor-heat
+  visibility threshold: additive red over the teal mounts reads as a purple ring.
 - Bloom is thresholded at **1.0 in linear HDR**,
   so anything meant to glow must be pushed above 1.0 in linear space (bolt, thruster, beacon and
   lava colours already are). Do not lower the threshold to make something glow: sunlit terrain and
@@ -292,7 +314,9 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 - [x] Terrain-height enemy spawn ring 120–220 m from player, clamped to `arenaRadius − 40`,
       re-rung on respawn
 - [ ] Explicit AI FSM (`PATROL/SEARCH/CHASE/ATTACK/EVADE`) with LOS + prop avoidance
-- [ ] Projectile sweep against terrain, props and enemies; pooled bolts; impact FX
+- [x] Projectile sweep against terrain, props and enemies; pooled bolts; impact FX (2026-12-03:
+      per-frame segment sweep with terrain bisection, prop/enemy/player spheres, pooled bolt meshes,
+      pooled scorch decals on terrain and 0.22 s flares on the other hits)
 - [x] Collision damage from impact speed (surface-normal impacts > 8 m/s)
 - [x] Damage direction for bolts, collisions and hazards (`{ kind, amount, angle }` relative to
       heading; HUD arc + side label, `null` angle for floor slams/hazards)
@@ -338,17 +362,24 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 - [ ] Code-split `three` and lazy-load HUD; DPR and shadow caps; pause on tab hidden
 - [ ] Split `App.jsx` into `useWorld` / `useFlightLoop`; HUD updates ≤ 10 Hz
 
-### Phase 6 — Presentation backlog (unscheduled, not started)
+### Phase 6 — Presentation backlog (A, B and E's golden hour shipped; rest unscheduled)
 
-Details, sizing and dependencies are in `docs/architecture.md` §6. Order inside the phase if it is
-ever opened: A → B → D → C → E. Do not open it before Phase 3 (game loop); B also wants Phase 2's
-swept projectile resolution for impact points/normals. E's golden-hour item shipped early as a
-map-data preset for Canyon (2026-12-02); the rest of the phase is still unstarted.
+Details, sizing and dependencies are in `docs/architecture.md` §6. Order inside the phase: A → B → D
+→ C → E. Phase 2's swept projectile resolution landed with the B impact work, so the hit
+point/normal is now available. A (hero drone), B's two-stage bolts, pooled bolt lights, muzzle flash
+and impact decals, and E's golden-hour preset shipped on 2026-12-03; the rest of B–D and E are
+unstarted.
 
-- **A. Hero drone** — [ ] carbon-fibre chassis + edge wear; [ ] rotor blur discs; [ ] motor heat glow;
-      [ ] nav/strobe LEDs; [ ] arm flex + nose gimbal
-- **B. Combat VFX** — [ ] two-stage bolts in one material; [ ] pooled bolt lights; [ ] muzzle flash;
-      [ ] impact scorch decals; [ ] shield hex ripple (needs hit point/normal on the damage event);
+- **A. Hero drone** — [x] carbon-fibre chassis + edge wear (define-gated fresnel); [x] rotor blur
+      discs (one shared material, tip ring baked in); [x] per-motor heat glow (visible only above 0.35
+      heat, blooms above 1.0 linear); [x] nav/strobe LEDs (emissive only, no lights); [x] arm flex on
+      nacelle pivots + velocity-tracking nose gimbal
+- **B. Combat VFX** — [x] two-stage bolts in one material (core + plasma shell + 18 billboarded
+      sparks, one premultiplied shader per team, one draw call per bolt); [x] three pooled bolt
+      lights assigned nearest-first; [x] 60 ms muzzle flash (nose ball + front-arm glow, same
+      event as the bolt); [x] pooled impact scorch decals + 0.22 s flares (2026-12-03, with the
+      swept projectile resolution);
+      [ ] shield hex ripple (needs hit point/normal on the damage event);
       [ ] multi-part enemy death
 - **C. Surface reactions** — [ ] rotor downwash; [ ] water wake hook on module atmospheres;
       [ ] flora wind deflection; [ ] volcanic heat haze

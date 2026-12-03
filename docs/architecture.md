@@ -31,7 +31,7 @@ stylesheet (7.7–7.8 kB gzip; the exact size moves with what Tailwind scans).
 │   └── AGENTS.md                # rules, contracts, ordered backlog
 ├── public/
 ├── src/
-│   ├── App.jsx                  # 975 lines: scene bootstrap, world build, CSM fit, post chain, render loop, UI state
+│   ├── App.jsx                  # 1159 lines: scene bootstrap, world build, player drone, CSM fit, post chain, loop, UI state
 │   ├── main.jsx
 │   ├── index.css
 │   ├── audio/
@@ -176,8 +176,37 @@ Controls: `W/S` throttle, `↑/↓` pitch, `←/→` roll, `A/D` yaw, `Shift` bo
 - Engagement: enemy chases when player is within **140 m**, fires when within **85 m** and forward
   alignment > `0.93`; otherwise orbits its patrol center (radius 35–55 m). No `PATROL/CHASE/ATTACK`
   enum exists — it is one distance branch.
-- Projectiles are culled against the local terrain height, but there is no prop or line-of-sight
-  test.
+- Bolts are one mesh and one `ShaderMaterial` each (two materials total, one per team). The
+  geometry merges three stages tagged by `aStage`: a thin white-hot core cylinder (radius 0.045
+  player / 0.05 enemy, `mix(colour, white, 0.3) × uIntensity`), a wider open plasma shell at 4×
+  that radius (`alpha = (0.35 + rim × 0.5) × tip taper` on a fresnel term) and 18 spark ribbons
+  that are billboarded in the vertex shader — a baked quad turns edge-on from the chase camera —
+  and peel backwards on `fract(uTime × 1.4 + seed)`, fading with their own phase. Blending is premultiplied
+  (`One / OneMinusSrcAlpha`) so the core stays solid against the bright golden-hour sky — additive
+  blending washed every bolt to white there — while the shell and sparks stay translucent. `uTime`
+  advances once per `update` and is shared by both materials; geometry and materials are shared by
+  every projectile and disposed with the manager.
+- Bolt lighting is a fixed pool of three `PointLight`s built with the manager and left in the scene
+  at intensity 0: a light added after the first frame recompiles every lit material, so the pool
+  never grows or empties. Each frame the muzzle flash (while its 60 ms runs) takes slot 0, then the
+  nearest bolts within 70 m fill the rest, nearest-first without sorting or allocating. Intensity
+  fades over a bolt's last 0.25 s so a despawn does not pop. Bolt lights reach 18 m, the muzzle
+  light only 10 m (it should light the drone, not the sand), both with decay 2.
+- The muzzle flash is one pooled `IcosahedronGeometry` ball (0.14 m radius, cool white above 1.0
+  linear) scaled 0.7 → 1.7 and faded across the 60 ms; it is spawned only when `firePlayerLaser`
+  passes its cooldown check. `muzzleGlow` (1 → 0 over the flash) also drives one shared additive
+  material on two discs on the front nacelles in `App.jsx`, so the front arms flash without a second
+  flash mesh or a per-arm material.
+- Projectiles sweep the segment travelled each frame: terrain is sampled every 0.8 m and the first
+  crossing bisected, prop colliders are sphere tests, enemies use a 4.5 m sphere and the player
+  2.0 m. The earliest contact wins, so a ridge or a rock now blocks a bolt that an endpoint test
+  would have stepped over at 135 m/s. Bolt meshes are pooled per team on top of the shared geometry
+  and material; a hit only hides the mesh. Terrain hits drop a pooled scorch — a 3×3 world-space
+  patch 1.5–2.6 m across, lifted as a whole above the highest ground under it (snapping each vertex
+  folded the patch into hard black bars), aged in the shader from a spawn timestamp over 3 s and
+  alpha-blended from hot orange to near-black. All 24 slots are one draw call and the buffers upload
+  only on a hit, never per frame. Prop, enemy and player hits get a 0.22 s flare from the same pool
+  instead, since a scorch on an invisible collision sphere would float.
 - Hazards: `{x,z,radius}` zones damage 10 HP per 0.5 s within 6 m of the local terrain height.
   Volcanic registers 49 zones along its lava channel; every other module returns `[]`.
 - Collision damage is applied from the peak surface-normal impact speed per frame; the post-hit
@@ -460,10 +489,12 @@ ShaderPass(FinalGradeShader)`, all from `three/addons/postprocessing/` (no new d
 - **Bloom:** strength 0.62, radius 0.4, threshold 1.0. It is deliberately high so only emitters
   pushed above 1.0 in linear space glow. Terrain, rock and snow sit under it: with bloom toggled
   off, 99.99 % of a pinned canyon terrain region changed by ≤ 2/255 (mean 0.03).
-- **HDR emitters:** player bolts ×4, enemy bolts ×6 (red carries ~⅓ the luminance of cyan), the
-  landing beacon ×10 on top of its 0.28 additive opacity, thruster flames ×1.6 with a 0.3–1.4
-  throttle/boost ramp, and volcanic lava `emissiveIntensity` 3.2. These are the only things that
-  should ever cross the threshold.
+- **HDR emitters:** bolt cores ×1.8 (player) / ×2.4 (enemy) before bloom; red carries ~⅓ the
+  luminance of cyan, so it gets the higher multiplier. The rest of the bolt (plasma shell and
+  sparks) sits under the threshold and reads as colour rather than glow. Also the landing beacon
+  ×10 on top of its 0.28 additive opacity, thruster flames ×1.6 with a 0.3–1.4 throttle/boost
+  ramp, and volcanic lava `emissiveIntensity` 3.2. These are the only things that should ever cross
+  the threshold.
 - **OutputPass:** the sole tone mapper. three skips material tone mapping when rendering into a
   render target (`WebGLPrograms` checks `currentRenderTarget === null`), so OutputPass applies the
   renderer's ACESFilmic tone mapping plus sRGB conversion once, and picks up the lightning exposure
@@ -681,6 +712,47 @@ uncapped, i.e. ~170 fps, inside a 60 fps budget with room for the map rebuilds.
   no acne or peter-panning at the grazing angle, the chasm stays readable rather than black, and all
   10 arenas load with zero console errors.
 
+- Bolt lights and muzzle flash (2026-12-03, Phase 6 B): three pooled `PointLight`s are assigned to
+  the muzzle flash and the nearest bolts in flight, and every shot spawns a 0.14 m cool-white flash
+  ball at the nose plus a glow on both front arms. First pass failed visibly: a warm white (2.4, 2.1,
+  1.7) triple blown through ACES read as a plain white disc, and the muzzle light at 9 intensity with
+  an 18 m range painted a green pool across the orange canyon sand (cyan light over orange terrain).
+  The shipped values are cool white (1.9, 2.2, 2.5), intensity 6, range 10, and the growth capped at
+  0.7 → 1.7. Verified by holding the flash on Canyon and Verdant (ball at the nose, both front mounts
+  lit, bolts' cyan/red pools visible on the sand at 0.9 m altitude) and by a CDP screencast of a live
+  shot: the flash is present at +20 ms and gone by +70 ms. 7 arenas load with zero console errors.
+
+- Two-stage bolts (2026-12-03, Phase 6 B): each bolt is now a merged core / plasma shell / spark
+  geometry drawn by one premultiplied shader material per team, still one draw call per projectile.
+  First passes failed visibly: additive blending against the golden-hour sky washed the white core
+  across the whole tube (bolt read as a white blob with no colour), and an 0.08 m core with a 2.6×
+  shell left no coloured band at chase distance. The shipped split is 0.045 m core against a 4× shell,
+  with the core at 1.8/2.4× and a premultiplied shell at `(0.35 + rim × 0.5) × tip`. Verified frozen at 5–20 m
+  against bright sky: white core stripe, cyan/red shell band, trailing spark streaks; live player fire
+  on Canyon and Verdant; 18 sparks all animate; 7 arenas load with zero console errors.
+
+- Swept projectiles and impact decals (2026-12-03, Phase 2 item 3 + Phase 6 B): bolts resolve
+  against the segment crossed this frame (terrain at 0.8 m steps then bisected, prop spheres, enemy
+  4.5 m, player 2.0 m), earliest contact first, and bolt meshes are pooled per team. Terrain impacts
+  leave a pooled 3×3 scorch patch (24 slots, 1.5–2.6 m, 3 s, hot orange → char); prop, shield and
+  hull hits leave a 0.22 s flare. Verified: a vertical sweep stopped at ground + 0.1 m with an up
+  normal; a horizontal sweep into rising terrain hit at the crossing an endpoint test would miss; a
+  prop sweep hit at radius + 0.05 m; an enemy sweep hit on the approach side; 30 rapid shots reused
+  one pooled bolt mesh with one bolt left in the scene. Decals checked on Canyon at 0.2 / 1.7 / 4 s
+  (ember, charred patch, gone), zero console errors; nine height samples per impact are inside the
+  frame budget. First delivery snapped every patch vertex to the ground, which folded the patch into
+  vertical walls that read as hard black bars; the shipped version lifts the whole flat patch clear
+  of the highest sampled ground instead.
+
+- Hero drone (2026-12-03, Phase 6 A): procedural carbon weave plus a define-gated fresnel edge-wear
+  term on the chassis, throttle-faded rotor blur discs with baked tip rings, per-motor heat glow that
+  only blooms once actually hot, nav/strobe LEDs with no lights, nacelle pivots for arm flex and a
+  velocity-tracking nose gimbal. Verified on Canyon and Verdant at rest, hover and boost: no purple
+  motor rings, no blur at idle, amber motor glow at high throttle, red/green tips and the dim strobe
+  reading correctly; the 4-, 6- and 8-rotor builds each produce the right number of blur discs and
+  heat discs plus one gimbal and two LEDs; flex reached its ±0.09 clamp in a hard turn and the gimbal
+  pitched −0.28 while descending; all 10 arenas load with zero console errors.
+
 ### 5.2 Remaining defects
 
 | # | Area | Defect | Location |
@@ -839,45 +911,58 @@ bigger than "juice" and several items depend on Phase 2's projectile resolution 
 **Exit criteria:** stable 60 fps at 1080p on integrated graphics; map switching leaks nothing;
 `App.jsx` under ~300 lines; HUD updates ≤ 10 Hz.
 
-### Phase 6 — Presentation backlog (unscheduled, not started)
+### Phase 6 — Presentation backlog (A, B and E's golden hour shipped; rest unscheduled)
 
-Came out of a presentation review on 2026-12-02. Nothing here is scheduled; Phase 2 (combat at
-scale) and Phase 3 (game loop) still come first because they change gameplay, not just looks. Every
-item still obeys rule 1 (procedural only), rule 3 (yaw-only chase look-at), the `#define`-gated
-shader rule, per-map `mapsConfig.js` data, and disposal with the map or drone. Sizes: **S** one
-sitting, **M** several, **L** multi-session.
+Came out of a presentation review on 2026-12-02. A (hero drone), B's bolts, pooled bolt lights,
+muzzle flash and impact decals, and E's golden-hour preset landed on 2026-12-03; the rest is still unscheduled. Every item obeys rule 1 (procedural only), rule 3 (yaw-only
+chase look-at), the `#define`-gated shader rule, per-map `mapsConfig.js` data, and disposal with the
+map or drone. Sizes: **S** one sitting, **M** several, **L** multi-session.
 
-**A. The drone as the hero asset (M).** It is on screen 100 % of the time, so this has the best
-return per hour of the whole backlog.
+**A. The drone as the hero asset (M) — shipped 2026-12-03.** It is on screen 100 % of the time, so
+this had the best return per hour of the whole backlog.
 
-- Carbon-fibre chassis: a woven normal/roughness pair from `proceduralTextures.js` instead of the
-  flat `MeshStandardMaterial` body. Cheap edge-wear term (view-angle falloff on sharp geometry)
-  rather than a second texture set.
-- Rotor blur disks: alpha-gradient disc plus radial streaks under each rotor, faded in above ~40 %
-  throttle. Build them beside the existing `rotors` array; motor count already comes from
-  `rotorCount`. Tip-vortex rings are a second additive ring at the disc edge.
-- Motor heat: accumulate per-motor heat from throttle/boost in App (not in `DronePhysics`), cool
-  exponentially, drive the motor emissive. It must exceed 1.0 in linear space to bloom — see the
-  bloom threshold rule in §4.11.
-- Nav and strobe LEDs: emissive tips only — port (+X local) red, starboard (−X local) green, white
-  strobe on the tail, matching the mirrored-side convention in §5.1. No per-LED lights, and only the
-  tail strobe may flash a dim light if it stays in the light budget.
-- Articulated aero: arm flex under high-G turns and a nose gimbal that tracks the velocity vector or
-  the current target. The gimbal rotates a child mesh; the chase look-at stays yaw-only.
+- Chassis: `generateCarbonWeave` returns a 256² 2×2 twill normal/roughness pair at repeat 3; the
+  albedo stays the drone's paint colour, so every tint reuses it. `metalness 0.35 / roughness 0.45` —
+  more metalness swallowed both the paint and the weave under a low sun. The edge wear is a fresnel on
+  the view-space normal mixed 0.5 toward `#aab2ba` with roughness pulled to 0.22, behind the
+  `DRONE_EDGE_WEAR` define on that material only. At the 9 m chase distance the 3.75 cm twill is
+  sub-pixel, so it reads as sheen breakup rather than a visible weave; it is there up close.
+- Rotor blur: one `generateRotorBlurTexture` (radial alpha, 26 arc streaks and a tip ring) shared by a
+  single `MeshBasicMaterial`, one `CircleGeometry(bladeLength * 0.56)` per rotor just above the blade.
+  Opacity is `smoothstep(throttle, 0.35, 0.65) * 0.34`. The tip ring is baked into the texture instead
+  of being a second additive ring, so each rotor stays one draw call.
+- Motor heat: per-motor array in App, rise 1.7/s, cool 0.35/s, target `throttle × 1.5` on boost. The
+  visible glow is `pow(max(0, heat − 0.35) / 0.65, 2)` — hover warmth sits around 0.46, and letting
+  that show made additive red over the teal mounts read as a purple ring. Colour
+  `(3.0, 1.7, 0.4) × glow`, so only genuinely hot motors clear the 1.0 bloom threshold (§4.11).
+- LEDs: emissive spheres only — port (+X local) red, starboard (−X local) green, white tail strobe on
+  a 2.2 s double flash (off value 0.06, not black). No per-LED lights.
+- Articulated: every motor hangs off a nacelle pivot, so arm flex cannot slide the rotor off its
+  mount. Flex is `clamp(yawRate × speed × 0.006, ±0.09)` with the sign flipped per side. The nose pod
+  gimbal tracks local velocity (yaw clamp ±0.6, pitch ±0.35); only the pod rotates, so the chase
+  look-at stays yaw-only.
 
 **B. Combat VFX (M/L).** Depends on Phase 2 item 3 (swept projectile resolution with impact
-point/normal).
+point/normal) for the impact-side items only.
 
-- Two-stage bolts: white-hot core plus translucent plasma envelope with sparks peeling backwards.
-  Bolts are one mesh each today (shared geometry, shared additive material), so build this inside one
-  material rather than doubling the draw calls.
-- Bolt dynamic lighting: a pool of 2–3 short-range `PointLight`s assigned to the nearest bolts in
-  flight, never one light per bolt — every extra light re-keys every material.
-- Muzzle flash: ~60 ms point light at the nose plus an emissive flash on the front arms, fired from
-  the same event that spawns the bolt.
-- Impact scorch decals: pooled quads oriented to the hit normal, glowing → charred over ~3 s, offset
-  slightly along the normal, disposed with the terrain. Terrain hits only; instanced props would need
-  per-instance UV/decal work for little gain.
+- Two-stage bolts (shipped 2026-12-03): a white-hot core, a wider translucent plasma shell and 18
+  billboarded sparks peeling backwards, all in one merged geometry behind one premultiplied
+  `ShaderMaterial` per team — still one draw call per bolt. Premultiplied alpha was required:
+  additive blending against the golden-hour sky turned every bolt into a white blob. The core is
+  thin (0.045 m radius vs the 0.18 m shell) so the colour survives at chase distance; sparks animate
+  off a single `uTime`; both tips taper so the bolt is a capsule, not a bar. Verified frozen at
+  5–30 m and in live fire on Canyon and Verdant; seven arenas load with zero console errors.
+- Bolt dynamic lighting (shipped 2026-12-03): three short-range `PointLight`s created with the
+  manager and left in the scene at intensity 0, assigned each frame to the muzzle flash and the
+  nearest bolts in flight — never one light per bolt. Intensity fades over a bolt's last 0.25 s.
+- Muzzle flash (shipped 2026-12-03): a pooled cool-white ball at the nose, scaled 0.7 → 1.7 and
+  faded over 60 ms, plus a 10 m point light and a glow on both front-arm nacelles. Fired only from
+  the shot that passes the cooldown check.
+- Impact scorch decals (shipped 2026-12-03): 24 pooled 3×3 world-space patches, 1.5–2.6 m across,
+  laid in the terrain's tangent plane and lifted above the highest ground under them, cooling from
+  hot orange to char over 3 s in the shader (no per-frame upload). Terrain hits only — prop, shield
+  and player hits use a 0.22 s flare from the same pool, because decals on invisible collision
+  spheres would float. Instanced props would need per-instance UV work for little gain.
 - Shield hex ripple: an energy-sphere shader flash at the hit point. It needs the hit point/normal on
 the damage event, so the `{kind, amount, angle}` HUD contract grows optional `point`/`normal` fields
 (keep the existing fields and the 200 ms/900 ms timings intact).
