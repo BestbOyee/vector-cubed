@@ -27,6 +27,7 @@ function generateTerrain(scene) {
   const material = createTerrainMaterial('rock', {
     seed: 4242,
     repeat: 28,
+    triplanar: true,
     roughnessBase: 1.0,
     splatType: 'sand',
     splatRepeat: 18,
@@ -93,7 +94,7 @@ function scatterRimRocks(carver, getHeightAt, countPerSide = 160) {
 
 function createButtes(scene, carver, getHeightAt) {
   const butteVariants = generateRockVariants({ count: 3, seed: 555, detail: 2, jaggedness: 0.5 });
-  const butteMaterial = createTerrainMaterial('rock', { seed: 321, repeat: 3, roughnessBase: 0.95 });
+  const butteMaterial = createTerrainMaterial('rock', { seed: 321, repeat: 3, roughnessBase: 0.95, vertexColors: false });
 
   const butteSpots = [
     { z: -260 }, { z: -90 }, { z: 110 }, { z: 270 },
@@ -146,7 +147,7 @@ function generateProps(scene, THREE_, getHeightAt, noise2D) {
   const carver = createCanyonCarver(CANYON_CARVE_PARAMS); // deterministic, re-derives identical shape
 
   const rockVariants = generateRockVariants({ count: 6, seed: 77, detail: 1, jaggedness: 0.4 });
-  const rockMaterial = createTerrainMaterial('rock', { seed: 909, repeat: 2, roughnessBase: 1.0 });
+  const rockMaterial = createTerrainMaterial('rock', { seed: 909, repeat: 2, roughnessBase: 1.0, vertexColors: false });
 
   const densityNoise = { noise2D, scale: 0.015, threshold: -0.1 };
 

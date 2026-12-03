@@ -34,6 +34,7 @@ function generateTerrain(scene) {
   const material = createTerrainMaterial('rock', {
     seed: 7171,
     repeat: 30,
+    triplanar: true,
     roughnessBase: 0.7,
     metalness: 0.05,
     splatType: 'dirt',
@@ -100,7 +101,7 @@ function scatterRimRocks(getHeightAt, countPerSide = 130) {
 
 function createButtes(scene, getHeightAt) {
   const butteVariants = generateRockVariants({ count: 3, seed: 9143, detail: 2, jaggedness: 0.55 });
-  const butteMaterial = createTerrainMaterial('rock', { seed: 612, repeat: 3, roughnessBase: 0.8 });
+  const butteMaterial = createTerrainMaterial('rock', { seed: 612, repeat: 3, roughnessBase: 0.8, vertexColors: false });
 
   const group = new THREE.Group();
   const colliders = [];
@@ -145,7 +146,7 @@ function createButtes(scene, getHeightAt) {
 
 function createMonolith(scene, getHeightAt) {
   const variants = generateRockVariants({ count: 1, seed: 2451, detail: 2, jaggedness: 0.65 });
-  const material = createTerrainMaterial('rock', { seed: 418, repeat: 3, roughnessBase: 0.75 });
+  const material = createTerrainMaterial('rock', { seed: 418, repeat: 3, roughnessBase: 0.75, vertexColors: false });
   const baseY = getHeightAt(MONOLITH.x, MONOLITH.z);
   const height = 62;
 
@@ -178,7 +179,7 @@ function generateProps(scene, THREE_, getHeightAt, noise2D) {
   const colliders = [];
 
   const rockVariants = generateRockVariants({ count: 7, seed: 481, detail: 1, jaggedness: 0.55 });
-  const rockMaterial = createTerrainMaterial('rock', { seed: 909, repeat: 2, roughnessBase: 0.8 });
+  const rockMaterial = createTerrainMaterial('rock', { seed: 909, repeat: 2, roughnessBase: 0.8, vertexColors: false });
 
   const generalTransforms = scatterOnTerrain({
     count: 240,

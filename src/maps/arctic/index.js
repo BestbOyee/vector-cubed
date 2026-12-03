@@ -13,6 +13,7 @@ function generateTerrain(scene) {
   const material = createTerrainMaterial('ice', {
     seed: 9981,
     repeat: 24,
+    triplanar: true,
     roughnessBase: 0.55,
     metalness: 0.05,
     splatType: 'snow',

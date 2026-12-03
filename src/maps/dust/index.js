@@ -12,6 +12,7 @@ function generateTerrain(scene) {
   const material = createTerrainMaterial('rock', {
     seed: 5521,
     repeat: 22,
+    triplanar: true,
     roughnessBase: 1.0,
     splatType: 'sand',
     splatRepeat: 14,

@@ -82,14 +82,23 @@ Non-negotiable details:
   cliff surface and `splatType` = the flat surface. Per-map fields: `splatType`/`splatRepeat`,
   `macroTint`/`macroAmount`, `strata: { tint, frequency, amount }`, `cloudShadow`. Cyber and orbital
   keep `cloudShadow: 0`; anything with painted/synthetic ground should not get strata.
-- Any mesh using that material must also get vertex colours (`slopeColors` in `buildTerrain`), because
-  the material sets `vertexColors: true` — a missing colour attribute renders black.
+- Heightfields must get vertex colours (`slopeColors` in `buildTerrain`), because the material
+  defaults to `vertexColors: true` — a missing colour attribute renders black. The inverse is the prop
+  rule: rock/crag/butte geometry has no colour attribute, so every prop call site passes
+  `vertexColors: false`. Do not bake white colour attributes into rock geometry; that mismatch is what
+  rendered canyon/storm props as black silhouettes until 2026-12-02.
 - Cloud shadows need a clock: `updateTerrainShaders(elapsed)` runs once per frame in `App.jsx`. Do not
   add a second time uniform or an `onBeforeRender` hook; the module registry handles disposal.
 - Optional shader layers are compile-time `#define`s (`TERRAIN_SPLAT`, `TERRAIN_MACRO`,
-  `TERRAIN_STRATA`, `TERRAIN_CLOUD`) set from the options. Keep new per-fragment work behind a
-  define: prop rocks reuse this material with every option off, and paying for three noise fields
-  multiplied by zero is how the cyber floor wasted ~0.3 ms at 4K.
+  `TERRAIN_STRATA`, `TERRAIN_CLOUD`, `TERRAIN_TRIPLANAR`) set from the options. Keep new per-fragment
+  work behind a define: prop rocks reuse this material with every option off, and paying for three
+  noise fields multiplied by zero is how the cyber floor wasted ~0.3 ms at 4K.
+- Heightfields opt into triplanar detail projection with `triplanar: true`; it projects albedo,
+  roughness and the normal map on the X/Y/Z world planes and blends by the world normal. Keep it off
+  for props (buttes, boulders, the monolith) — they want their UV mapping, and three extra texture
+  fetches would buy nothing on a rock. The world tile size is `repeat / triplanarSpan`, with
+  `triplanarSpan` defaulting to the 800 m heightfield: a smaller arena must pass its own span or the
+  triplanar tiles will not line up with the planar mapping the splat set still uses.
 - Collision responses use the sphere normal, cancel inward velocity, then apply friction. Follow the
   existing pattern in `DronePhysics.update`.
 - Ground clutter (`utils/clutter.js`) is decorative: one `InstancedMesh`, no colliders, no gameplay
@@ -126,8 +135,13 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   `hemiSkyColor`, `hemiGroundColor`, `ambientLight`, `exposure`, `environmentIntensity`,
   `cloud*` and `particle*` live in `mapsConfig.js`. Add a field there before special-casing in
   `App.jsx`.
-- Sun and shadow frustum follow the drone (`±110 m`, 2048²). Do not move them back to a fixed world
-  position: the default 10 m ortho box only shadows the spawn point on an 800 m arena.
+- Shadows are cascaded (`three/addons/csm/CSM.js`): three 2048² cascades to 500 m, driven by the
+  camera. Do not reintroduce a hand-placed `DirectionalLight` shadow camera or drag the sun with the
+  drone. `applyCsmToScene` must run after everything lit exists — a lit material created afterwards
+  sees all three cascade lights and renders up to 3× too bright. Its `setupMaterial` takes over
+  `onBeforeCompile`, so compose it with a material's own hook (the terrain patch depends on that).
+  `csm.update()` runs each frame after the camera settles and `csm.updateFrustums()` runs when FOV
+  moves >1.5°; teardown calls `csm.remove()` + `csm.dispose()` before the scene sweep.
 - Weather, clouds, stars and lightning go through `utils/atmosphere.js`. Effects must follow the
   player (wrapping local box for particles, X/Z follow for clouds, camera follow for stars) and use
   screen-space particle sizes. Do not add square `PointsMaterial`s pinned at the origin — that was
@@ -167,6 +181,11 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   vignette). Keep new full-screen effects there instead of adding passes; keep heavy loops behind
   the `uBoost > 0.01` uniform branch so a stationary frame stays cheap, and refresh `uResolution`
   on resize.
+- Presentation VFX from the Phase 6 backlog share a light and pool budget: 2–3 pooled point lights for
+  bolts and muzzle flashes, at most one searchlight pair, never a light per projectile or per LED;
+  decals and hull fragments are pooled, capped and disposed with the map. VFX may add optional fields
+  to the damage event but must keep `{ kind, amount, angle }` and the existing 200 ms / 900 ms HUD
+  timings intact.
 - Bloom is thresholded at **1.0 in linear HDR**,
   so anything meant to glow must be pushed above 1.0 in linear space (bolt, thruster, beacon and
   lava colours already are). Do not lower the threshold to make something glow: sunlit terrain and
@@ -303,9 +322,11 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 - [x] Camera motion smear (2026-12-02): 8-tap pan + airspeed radial in `MotionBlurShader`
 - [ ] True velocity-buffer motion blur (needs a depth/velocity pipeline and a depth target that
       does not fight the composer's buffers or MSAA)
-- [ ] Cascaded shadow maps (`three/addons/csm/CSM.js`) — replaces the single ±110 m shadow frustum
+- [x] Cascaded shadow maps (`three/addons/csm/CSM.js`) — replaces the single ±110 m shadow frustum
+      (2026-12-02): 3×2048² to 500 m, verified with a temporary ≈10° sun angle for long shadows
 - [x] Camera-centred micro-clutter clipmap (2026-12-02): `utils/clutter.js`, 8 maps opted in
-- [ ] Triplanar terrain projection for zero cliff stretching
+- [x] Triplanar terrain projection for zero cliff stretching (2026-12-02): `TERRAIN_TRIPLANAR`
+      albedo/roughness/normal projection on all nine heightfields; props stay planar
 - [ ] Camera bank roll (3–6°) — blocked by the yaw-only look-at rule until someone flies it and
       confirms it doesn't invert the feel
 - [ ] Re-enable audio (explicit request only): rebuild the `EngineSound` wiring, acceleration-driven
@@ -316,6 +337,26 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 - [ ] Instance culling/LOD and a collider spatial hash before dense maps land
 - [ ] Code-split `three` and lazy-load HUD; DPR and shadow caps; pause on tab hidden
 - [ ] Split `App.jsx` into `useWorld` / `useFlightLoop`; HUD updates ≤ 10 Hz
+
+### Phase 6 — Presentation backlog (unscheduled, not started)
+
+Details, sizing and dependencies are in `docs/architecture.md` §6. Order inside the phase if it is
+ever opened: A → B → D → C → E. Do not open it before Phase 3 (game loop); B also wants Phase 2's
+swept projectile resolution for impact points/normals. E's golden-hour item shipped early as a
+map-data preset for Canyon (2026-12-02); the rest of the phase is still unstarted.
+
+- **A. Hero drone** — [ ] carbon-fibre chassis + edge wear; [ ] rotor blur discs; [ ] motor heat glow;
+      [ ] nav/strobe LEDs; [ ] arm flex + nose gimbal
+- **B. Combat VFX** — [ ] two-stage bolts in one material; [ ] pooled bolt lights; [ ] muzzle flash;
+      [ ] impact scorch decals; [ ] shield hex ripple (needs hit point/normal on the damage event);
+      [ ] multi-part enemy death
+- **C. Surface reactions** — [ ] rotor downwash; [ ] water wake hook on module atmospheres;
+      [ ] flora wind deflection; [ ] volcanic heat haze
+- **D. Visor HUD** — [ ] barrel distortion + edge fringing; [ ] damage glitch; [ ] FLIR/night vision
+      on `V`; [ ] in-world lead pipper
+- **E. Lighting moods** — [x] golden hour for Canyon Desert (2026-12-02): ≈11° sun, contrast pass,
+      long CSM shadows; [ ] night + drone searchlights;
+      [ ] pre-storm overcast sky
 
 ### Deferred / do not start
 - Multiplayer, backend, accounts, leaderboards beyond `localStorage`

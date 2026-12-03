@@ -17,7 +17,7 @@ everything that moves.
 
 Stack: **React 18.3 · Three.js 0.186 · Vite 5.4 · Tailwind CSS 4** (via `@tailwindcss/vite`) ·
 lucide-react icons. Plain JavaScript, JSX, no TypeScript, no test runner, no linter config.
-Production bundle is a single ~1,086 kB chunk (294 kB gzip) plus a 41–42 kB
+Production bundle is a single ~1,106 kB chunk (299 kB gzip) plus a 41–42 kB
 stylesheet (7.7–7.8 kB gzip; the exact size moves with what Tailwind scans).
 
 ---
@@ -31,7 +31,7 @@ stylesheet (7.7–7.8 kB gzip; the exact size moves with what Tailwind scans).
 │   └── AGENTS.md                # rules, contracts, ordered backlog
 ├── public/
 ├── src/
-│   ├── App.jsx                  # 918 lines: scene bootstrap, world build, post chain, render loop, UI state
+│   ├── App.jsx                  # 975 lines: scene bootstrap, world build, CSM fit, post chain, render loop, UI state
 │   ├── main.jsx
 │   ├── index.css
 │   ├── audio/
@@ -61,7 +61,7 @@ stylesheet (7.7–7.8 kB gzip; the exact size moves with what Tailwind scans).
 │   └── utils/
 │       ├── noise.js             # seeded 2D simplex + fbm + sampleHeight
 │       ├── terrainBuilder.js    # buildTerrain (PlaneGeometry heightfield) + scatterOnTerrain
-│       ├── terrainMaterial.js   # 293 lines: PBR material + slope splat/macro/strata/cloud-shadow shader
+│       ├── terrainMaterial.js   # 397 lines: PBR material + slope splat/macro/strata/cloud-shadow/triplanar shader
 │       ├── proceduralTextures.js# canvas albedo/normal/roughness generators
 │       ├── rockVariants.js      # noise-displaced icosahedron geometry variants
 │       ├── canyonCarver.js      # deterministic meandering chasm height modifier
@@ -86,9 +86,9 @@ stylesheet (7.7–7.8 kB gzip; the exact size moves with what Tailwind scans).
 | AI | ⚠️ Minimal | Distance-gated chase + orbit patrol; **no state machine, no LOS, no terrain avoidance** |
 | Map modules | ✅ 10 of 10 | all arenas are registered modules: eight 800² heightfields plus a flooded heightfield and a 390 m station deck |
 | Prop collision | ✅ | Every solid prop in all 10 modules has a world-space collider; no legacy generation branch remains |
-| Terrain materials | ✅ | Every heightfield uses the slope-splat shader (two procedural textures, macro noise, optional strata, drifting cloud shadows); orbital uses a generated deck atlas |
+| Terrain materials | ✅ | Every heightfield uses the slope-splat shader (two procedural textures, macro noise, optional strata, drifting cloud shadows) and projects detail triplanar so cliffs do not smear; orbital uses a generated deck atlas |
 | Atmosphere | ✅ Improved | Soft player-following particle fields, clouds, valley mist and lightning; per-map tints/counts; jungle/storm/flooded/orbital own their atmosphere |
-| Lighting | ✅ | Per-map sun angle/colour/intensity, hemisphere bounce, exposure, a 220 m shadow frustum that follows the drone, and a visible procedural sun disc |
+| Lighting | ✅ | Per-map sun angle/colour/intensity, hemisphere bounce, exposure, three cascaded shadow maps out to 500 m and a visible procedural sun disc |
 | Ground detail | ✅ | One instanced pool of tufts/pebbles/drifts/shards wrapped around the drone (72 m, 2 400 instances), snapped to `getHeightAt`, edge-faded, no colliders |
 | Post-processing | ✅ | EffectComposer: HDR render → half-res GTAO → camera motion smear → thresholded bloom → ACES/sRGB OutputPass → boost speed smear + fringing + split-tone + grain + vignette, on a 4× MSAA half-float target |
 | Audio | ❌ Removed | No AudioContext, no audio UI, no engine calls; `src/audio/EngineSound.js` kept for a later re-add |
@@ -238,6 +238,14 @@ fragment shader (`onBeforeCompile`) with four layers, all driven by world positi
   walls and softened on flats. Enabled for canyon (0.5), dust (0.32), arctic (0.6) and storm (0.45).
 - **Cloud shadows:** a scrolling value-noise field (`uCloudScale` 0.0045, drift ~7 m/s) darkens the
   albedo up to `cloudShadow` (0 for cyber/orbital and props that reuse the material at small scales).
+- **Triplanar detail projection:** the nine heightfields pass `triplanar: true`, and the detail set is
+  sampled on all three world planes with `pow(|n|, 4)` weights so vertical cliff faces show rock
+  grain instead of the planar XZ map stretched down the wall. Albedo, roughness and the normal map are
+  all projected (the normal uses a whiteout blend, then fades back to the planar tangent-space normal
+  by `1 - smoothstep(0.55, 0.85, n.y)`). Flat ground resolves to the Y plane, which is the same
+  lookup as before: `uTriScale = repeat / triplanarSpan (800)` reproduces the planar tile size. The
+  splat set stays planar because it only ever shows on flats, and props (buttes, boulders, the
+  monolith) leave the option off so they keep their UV mapping.
 
 The shader's clock is a module-level uniform registry: `updateTerrainShaders(elapsed)` in App's frame
 loop advances every live material, and each material removes itself and disposes both texture sets
@@ -307,10 +315,40 @@ children.
 Lighting is configured per map in `mapsConfig.js` and applied in one place in `App.jsx`:
 
 - `sunIntensity`, `sunPosition`, `dirLightColor` — directional sun. `sunPosition` is only a
-direction; the light is placed `240 m` along it from the drone every frame.
-- Shadow camera: orthographic `±110 m`, 2048², near 1 / far 520, `normalBias 0.8`. The light and its
-target are recentred on `physics.position` each frame, so shadows cover the whole arena instead of
-the three.js default 10 m box at the origin.
+  direction; `CSM.lightDirection` is its negation, because the addon expects the light's travel
+  direction. Canyon Desert is the golden-hour preset: `sunPosition` at ≈11° elevation, sun 2.4 in a
+  redder `#ffa96b`, `ambientLight 0.5`, `environmentIntensity 0.35`, `exposure 1.12` and
+  `sunSize 1.9`. The low sun plus CSM is what produces the long rock shadows; do not raise the
+  ambient fill back to 0.75 without re-checking them, it washes the shadows out.
+- **Cascaded shadow maps** (`three/addons/csm/CSM.js`) replace the single ±110 m frustum: three
+  `practical` cascades out to `maxFar 500 m`, 2048² each, near 1 / far 700, `shadowBias -0.0002`,
+  `normalBias 0.8`. Breaks land at ≈84 m / 181 m / 500 m, so the ortho boxes are ≈±92 m, ±198 m and
+  ±545 m. CSM owns three directional lights (one per cascade) and moves their shadow frusta with the
+  camera every frame, so the sun is no longer dragged along with the drone and low sun angles cast
+  long shadows instead of being clipped at the edge of a box. The addon builds white lights, so
+  `dirLightColor` is applied to each cascade light after construction.
+- CSM needs an explicit opt-in per material: `csm.setupMaterial` adds `USE_CSM`/`CSM_CASCADES`
+  defines and takes over `onBeforeCompile`. `applyCsmToScene` walks the finished scene once (after
+  the map, props, enemies, probes and player drone exist) and composes CSM's hook with a material's
+  own hook, which is what lets the terrain keep its splat/triplanar patch. **Any lit material created
+  after that pass lights three times over** because it sees all three cascade lights and never the
+  `USE_CSM` branch; new systems must be added before the pass or registered with it.
+- Per frame: `csm.update()` after the camera settles, and `csm.updateFrustums()` when FOV-on-speed
+  moves the projection by more than 1.5°, since the cascade slices come from the projection matrix.
+  Teardown calls `csm.remove()` and `csm.dispose()` before the scene sweep.
+- Prop rocks pass `vertexColors: false`: their icosahedron geometry has no colour attribute, and
+  `createTerrainMaterial` defaulting to `vertexColors: true` multiplied their albedo by a default
+  black attribute. Heightfields keep the default because `buildTerrain` writes `slopeColors`.
+- Cascade texels are ≈9 cm / 19 cm / 53 cm (box width ÷ 2048), against ≈11 cm for the old single
+  ±110 m map: near-field shadows are crisper, mid-distance ones are slightly softer, and the far
+  cascade is coarse by design.
+- **Shadow QA (2026-12-02, 10 arenas, pinned drone, full composer chain, DPR 1):** 1440×900 frame
+  cost 7.4–10.6 ms (mean ≈8.9); 3840×2160 frame cost 47.1–56.2 ms. No acne on verdant grass,
+  jungle moss or arctic snow, and no visible cascade seams. On/off shadow deltas could not be
+  measured reliably on this machine: freezing shadow-map updates (same shaders, same lighting) and
+  disabling `castShadow` both measured *slower* than shadow rendering, in alternating warm runs and
+  at both resolutions, which is GPU-clock scaling rather than a real cost inversion — so no shadow
+  delta is claimed. The shadow workload itself is 3 × 2048² depth maps rebuilt per frame.
 - `hemiSkyColor` / `hemiGroundColor` / `ambientLight` — hemisphere bounce, replacing a hardcoded
   white-over-grey on every map.
 - `exposure` — ACES tone-mapping exposure per biome (arctic 0.95 … cyber/orbital 1.3).
@@ -373,9 +411,9 @@ weather; jungle, storm, flooded and orbital build their own atmosphere:
 `physics.update` (skipped while dead) → `probeManager.update` → `combatManager.update` → sync drone
 mesh + rotor spin → map atmosphere (weather, water, stars, lightning `flash` → exposure) → global
 clouds → particles → valley mist → ground clutter → `updateTerrainShaders` → altitude/pulse fog →
-camera → sun/shadow follow →
-sky-dome follow → camera shake decay/offset → boost grade uniforms → telemetry/combat `setState` at
-60 Hz → `composer.render(delta)` (RenderPass → GTAO → motion smear → bloom → OutputPass → final grade).
+camera → CSM cascade update → sky-dome follow → camera shake decay/offset → boost grade uniforms →
+telemetry/combat `setState` at 60 Hz → `composer.render(delta)` (RenderPass → GTAO → motion smear →
+bloom → OutputPass → final grade).
 
 React state is pushed every frame (two `setState` calls), which forces a HUD re-render at frame
 rate. Fine today; watch it when adding HUD complexity.
@@ -532,9 +570,10 @@ uncapped, i.e. ~170 fps, inside a 60 fps budget with room for the map rebuilds.
 - HUD damage flash now clears after 200 ms: the timer is no longer cancelled when the one-frame
   damage flag drops, which previously left the red overlay stuck on after any hit.
 - Lighting/VFX pass (all 10 maps): per-map sun angle/intensity/colour, hemisphere sky/ground bounce,
-  ACES exposure and a procedural PMREM sky environment. The sun's 2048² shadow frustum is ±110 m and
-  recentred on the drone every frame; before this, three.js's default 10 m shadow camera meant only
-  the spawn point cast visible shadows on an 800 m map.
+  ACES exposure and a procedural PMREM sky environment. The sun's shadow frustum became a 2048²
+  ±110 m box recentred on the drone every frame (since replaced by cascaded shadow maps, 2026-12-02);
+  before this, three.js's default 10 m shadow camera meant only the spawn point cast visible shadows
+  on an 800 m map.
 - Weather particles now use soft canvas sprites with screen-space sizes and follow the player in a
   wrapping local box. Previously they were square `PointsMaterial`s pinned to the origin, and nearby
   flakes/rain specks ballooned into full-screen blobs.
@@ -602,6 +641,46 @@ uncapped, i.e. ~170 fps, inside a 60 fps budget with room for the map rebuilds.
   `@layer components`: unlayered rules outrank Tailwind utilities, which had knocked the right-side
   panels out of their absolute positions in the first build of this pass.
 
+- Triplanar terrain (2026-12-02): the nine heightfields now project their detail albedo, roughness
+  and normal map along all three world axes, blended by the world normal (`TERRAIN_TRIPLANAR`).
+  Canyon's 75 m walls were the test case: a fog-off A/B at one pinned pose with the define toggled on
+  the live material turned vertical texture smearing into isotropic rock grain, while flats resolved
+  to the old XZ lookup. The splat set and every prop material stay planar. Measured on the terrain
+  pass with `EXT_disjoint_timer_query_webgl2` at 1920×1080: 3.08 ms with the layer off vs 3.00 ms on
+  (means of three alternating samples, run-to-run noise ±0.4–0.8 ms), so the cost is not measurable
+  at play resolution.
+
+- Cascaded shadow maps (2026-12-02): `CSM` replaces the single ±110 m sun frustum with three 2048²
+  cascades to 500 m (breaks ≈84/181/500 m). Every lit material is opted in by `applyCsmToScene`, which
+  composes CSM's `onBeforeCompile` with the terrain patch instead of clobbering it, and the per-map sun
+  colour is applied to the three cascade lights. Verified: at the same pinned canyon pose the sunlit
+  brightness is unchanged (median luminance 72.9 vs 73.8 before CSM) while shadowed minimums drop
+  (P05 1.3 vs 4.6), 39.8 % of pixels differ with shadow casting toggled at runtime, and no shadow
+  acne appeared on the arctic snow. A temporary low-sun canyon setting (`sunPosition` elevation ≈10°)
+  produced long boulder shadows across the mesa, then was reverted. Shadow casting costs 1.0–1.5 ms in
+  that pinned view (2.4–3.3 ms total vs 1.0–1.7 ms with shadows disabled), which overlaps the pre-CSM
+  2.5–3.5 ms range, so no regression was measurable at 1080p. All 10 arenas load with zero console
+  errors and one canvas.
+
+- Black prop rocks (2026-12-02): `createTerrainMaterial` always set `vertexColors: true`, but the
+  icosahedron prop geometry has no `color` attribute, so the shader multiplied the albedo by a default
+  black and every canyon/storm rock, butte and the monolith rendered as a silhouette (their cast
+  shadows were invisible against themselves). `createTerrainMaterial` now takes a `vertexColors`
+  option, and canyon's two prop materials plus storm's three pass `false`; heightfields keep the
+  slope colours. Verified in the pinned canyon pose: the scattered rocks now show lit rock texture and
+  cast shadows on the mesa, the far 150 m view reads as a boulder field, storm's crags are grey rock
+  instead of black cut-outs, and the terrain's slope/depth colours are unchanged. All 10 arenas load
+  with zero console errors.
+
+- Golden-hour Canyon preset (2026-12-02): the canyon sun now sits ≈11° above the horizon at the same
+  azimuth, dimmer and redder (`#ffa96b`, 2.4), with the fill pulled back (`ambientLight 0.75 → 0.5`,
+  `environmentIntensity 0.5 → 0.35`, `exposure 1.15 → 1.12`), a larger sun disc and warmer
+  sky/fog/cloud/mist tints. First pass kept the old 0.75 fill and the long shadows were barely
+  readable against the bright sand; the contrast pass made them obvious. Verified from the mesa at
+  25 m and 60 m and from the spawn: rocks now cast long, soft, attached shadows across the sand with
+  no acne or peter-panning at the grazing angle, the chasm stays readable rather than black, and all
+  10 arenas load with zero console errors.
+
 ### 5.2 Remaining defects
 
 | # | Area | Defect | Location |
@@ -609,7 +688,7 @@ uncapped, i.e. ~170 fps, inside a 60 fps budget with room for the map rebuilds.
 | 1 | AI | No FSM, no LOS, no terrain/prop avoidance; patrol altitude can clip hills | `CombatManager.js` |
 | 2 | Flight assists | `flightMode` state exists in App but is not read by physics or rendered in the HUD | `App.jsx` |
 | 3 | Colliders | O(n) sphere loop; no broadphase (up to 1,408 spheres on jungle) | `DronePhysics.js:185` |
-| 4 | Bundle | Single ~1,028 kB chunk, three.js included eagerly | build output |
+| 4 | Bundle | Single ~1,106 kB chunk, three.js included eagerly | build output |
 
 Ordered by "how badly they break the current experience", not file order.
 
@@ -741,6 +820,10 @@ Existing Milestone 1 leftovers, now with a real world to fly through:
 **Exit criteria:** assists are visible and toggleable; camera never clips through props; ambience
 audibly differs per map.
 
+Phase 6 holds the larger presentation work from the 2026-12-02 review (hero drone model, combat
+VFX, surface reactions, visor HUD, lighting moods). It is deliberately not folded in here: it is
+bigger than "juice" and several items depend on Phase 2's projectile resolution and on CSM.
+
 ### Phase 5 — Performance, lifecycle, maintainability (M)
 
 - Use `updateInstancedCulling` (or real LOD) for distant prop clusters; add a spatial hash for
@@ -755,6 +838,89 @@ audibly differs per map.
 
 **Exit criteria:** stable 60 fps at 1080p on integrated graphics; map switching leaks nothing;
 `App.jsx` under ~300 lines; HUD updates ≤ 10 Hz.
+
+### Phase 6 — Presentation backlog (unscheduled, not started)
+
+Came out of a presentation review on 2026-12-02. Nothing here is scheduled; Phase 2 (combat at
+scale) and Phase 3 (game loop) still come first because they change gameplay, not just looks. Every
+item still obeys rule 1 (procedural only), rule 3 (yaw-only chase look-at), the `#define`-gated
+shader rule, per-map `mapsConfig.js` data, and disposal with the map or drone. Sizes: **S** one
+sitting, **M** several, **L** multi-session.
+
+**A. The drone as the hero asset (M).** It is on screen 100 % of the time, so this has the best
+return per hour of the whole backlog.
+
+- Carbon-fibre chassis: a woven normal/roughness pair from `proceduralTextures.js` instead of the
+  flat `MeshStandardMaterial` body. Cheap edge-wear term (view-angle falloff on sharp geometry)
+  rather than a second texture set.
+- Rotor blur disks: alpha-gradient disc plus radial streaks under each rotor, faded in above ~40 %
+  throttle. Build them beside the existing `rotors` array; motor count already comes from
+  `rotorCount`. Tip-vortex rings are a second additive ring at the disc edge.
+- Motor heat: accumulate per-motor heat from throttle/boost in App (not in `DronePhysics`), cool
+  exponentially, drive the motor emissive. It must exceed 1.0 in linear space to bloom — see the
+  bloom threshold rule in §4.11.
+- Nav and strobe LEDs: emissive tips only — port (+X local) red, starboard (−X local) green, white
+  strobe on the tail, matching the mirrored-side convention in §5.1. No per-LED lights, and only the
+  tail strobe may flash a dim light if it stays in the light budget.
+- Articulated aero: arm flex under high-G turns and a nose gimbal that tracks the velocity vector or
+  the current target. The gimbal rotates a child mesh; the chase look-at stays yaw-only.
+
+**B. Combat VFX (M/L).** Depends on Phase 2 item 3 (swept projectile resolution with impact
+point/normal).
+
+- Two-stage bolts: white-hot core plus translucent plasma envelope with sparks peeling backwards.
+  Bolts are one mesh each today (shared geometry, shared additive material), so build this inside one
+  material rather than doubling the draw calls.
+- Bolt dynamic lighting: a pool of 2–3 short-range `PointLight`s assigned to the nearest bolts in
+  flight, never one light per bolt — every extra light re-keys every material.
+- Muzzle flash: ~60 ms point light at the nose plus an emissive flash on the front arms, fired from
+  the same event that spawns the bolt.
+- Impact scorch decals: pooled quads oriented to the hit normal, glowing → charred over ~3 s, offset
+  slightly along the normal, disposed with the terrain. Terrain hits only; instanced props would need
+  per-instance UV/decal work for little gain.
+- Shield hex ripple: an energy-sphere shader flash at the hit point. It needs the hit point/normal on
+the damage event, so the `{kind, amount, angle}` HUD contract grows optional `point`/`normal` fields
+(keep the existing fields and the 200 ms/900 ms timings intact).
+- Multi-part enemy death: 4–6 pooled hull fragments with spin, gravity and a terrain stop, plus
+  short smoke ribbons — replacing the instant hide/respawn.
+
+**C. Surface reactions (M).**
+
+- Rotor downwash: ground-anchored dust/snow ring using `getHeightAt`, altitude-gated (< 5 m) and
+  throttle-scaled, with the map's biome palette. Lives in App next to clutter, not in every map.
+- Water wakes: canyon river and flooded water are module-owned, so this needs a small optional
+  `wakeAt(x, z, strength)` hook on the module atmosphere rather than App reaching into water internals.
+- Flora wind deflection: instance displacement on flora materials via `onBeforeCompile`, uniforms for
+  the drone position/velocity, opt-in per map, disposed with the material.
+- Volcanic heat haze: screen-space UV warp above the lava channel. It belongs in the final grade pass
+  (§4.11), but the lava channel has to be projected into screen space first; prototype masked before
+  committing to it.
+
+**D. Diegetic visor HUD (M).**
+
+- Visor projection: gentle barrel distortion plus edge fringing in the grade pass. The DOM HUD is
+  unaffected, so the two will not line up perfectly at the edges — accept or mask it.
+- Damage glitch: CSS/React scanlines and RGB split driven by the existing damage events, 200 ms like
+  the current flash. No new shader.
+- Vision modes on `V`: FLIR and green edge-detection post passes. FLIR needs to isolate hot objects
+  (enemy emissives, thrusters, lava) from lit terrain, i.e. a mask render or a material-swap pass
+  rather than a colour grade. It is a camera/visor mode, not a map property.
+- In-world lead pipper: pairs with the Phase 2 HUD lead indicator; uses bolt speed and target velocity
+  and must agree with the 24° / 115 m aim assist.
+
+**E. Time of day & lighting moods (M).**
+
+- Golden hour: per-map `sunPosition` at 10–15° elevation. The shadow side is unblocked — CSM landed
+  2026-12-02 and a ≈10° test sun cast long boulder shadows — so this is now sun angle + exposure and
+  colour tuning per map.
+- Night combat: moon/stars sky, biome fill, twin drone `SpotLight`s with shadows. Watch the light
+  budget; the shadow follow is now CSM's camera-driven cascades, so a second shadow-casting light
+  needs its own budget decision.
+- Pre-storm overcast: a cloud-cover parameter on the sky dome plus `sunVisibility` and the existing
+  cloud layer, as new `mapsConfig.js` fields.
+
+Order inside this phase, if it is ever opened: A → B → D → C → E. D and A are cheap and always
+visible; C needs new hooks; E needs CSM and a light-budget answer.
 
 ### Explicit non-goals
 
@@ -773,7 +939,15 @@ audibly differs per map.
   cross 2,000. Add the spatial hash before that, not after the frame rate drops.
 - **StrictMode:** dev mounts effects twice; without the Phase 0 cleanup guard you get two renderers,
   two audio contexts and doubled AI.
-- **Single-chunk bundle:** already ~1,082 kB (292 kB gzip). Code-split before adding more map content.
+- **Single-chunk bundle:** already ~1,089 kB (294 kB gzip). Code-split before adding more map content.
+- **CSM material opt-in:** a lit material created after `applyCsmToScene` renders with three cascade
+  lights and no cascade split — it looks up to 3× too bright, not just shadowless. Add new lit
+  materials before that pass, or register them with `csm.setupMaterial` (with the hook composed, not
+  replaced).
+- **Dynamic light budget:** each extra light adds cost to every lit material. Pool 2–3 point lights
+  for bolts/muzzle flashes and one searchlight pair; never one light per projectile or per LED.
+- **Decals and debris:** both need pools with a hard cap, terrain-aware placement and disposal with
+  the map. Terrain decals must be offset along the hit normal or they z-fight at 800 m.
 - **Docs drift is the default outcome.** The previous draft described green player lasers, 100 HP,
   zero-G orbit and flat test planes as shipped. Update §3–§5 whenever behavior changes; treat a
   stale number as a bug.

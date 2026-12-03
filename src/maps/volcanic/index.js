@@ -32,6 +32,7 @@ function generateTerrain(scene) {
   const material = createTerrainMaterial('obsidian', {
     seed: 5150,
     repeat: 24,
+    triplanar: true,
     roughnessBase: 0.55,
     metalness: 0.2,
     splatType: 'dirt',

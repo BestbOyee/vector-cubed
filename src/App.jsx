@@ -22,6 +22,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { CSM } from 'three/addons/csm/CSM.js';
 
 // Start on a fully migrated arena so the first load has terrain and prop
 // collision; verdant is the park-style default.
@@ -102,6 +103,14 @@ const MotionBlurShader = {
 const FOG_HEIGHT_BASE = 6;
 const FOG_HEIGHT_FALLOFF = 0.02;
 const FOG_MIN_SCALE = 0.08;
+// Cascaded shadow maps replace the single ±110 m sun frustum. Three cascades
+// out to 500 m keep contact shadows crisp under the drone while still casting
+// long, low-sun shadows across the canyon instead of cutting them off at the
+// edge of a box. See `applyCsmToScene` for the material opt-in.
+const CSM_CASCADES = 3;
+const CSM_MAX_FAR = 500;
+const CSM_SHADOW_MAP_SIZE = 2048;
+
 const BEACON_GLOW = 10;
 const THRUSTER_COLOR = new THREE.Color('#7dd3fc').multiplyScalar(1.6);
 
@@ -179,6 +188,33 @@ const FinalGradeShader = {
 // hemisphere, environment) stay in linear light and are not passed here.
 function atmosphereColor(value) {
   return new THREE.Color(value).convertSRGBToLinear();
+}
+
+// CSM swaps three's directional-light shader chunk for a cascaded version, but
+// every lit material has to opt in with `setupMaterial`, which takes over
+// `onBeforeCompile`. The terrain material already uses that hook for the
+// splat/triplanar patch, so compose the two instead of letting CSM clobber it.
+// Any MeshStandardMaterial created after this call would light three times over
+// (once per cascade light), so the whole graph is patched once the world, the
+// drone and the combat meshes exist.
+function applyCsmToScene(csm, scene) {
+  const patched = new Set();
+  scene.traverse((object) => {
+    const materials = Array.isArray(object.material) ? object.material : [object.material];
+    materials.forEach((material) => {
+      if (!material || patched.has(material)) return;
+      const lit = material.isMeshStandardMaterial || material.isMeshLambertMaterial || material.isMeshPhongMaterial;
+      if (!lit) return;
+      patched.add(material);
+      const ownCompile = material.onBeforeCompile;
+      csm.setupMaterial(material);
+      const csmCompile = material.onBeforeCompile;
+      material.onBeforeCompile = function (shader, renderer) {
+        csmCompile.call(this, shader, renderer);
+        ownCompile.call(this, shader, renderer);
+      };
+    });
+  });
 }
 
 function disposeMaterial(material) {
@@ -328,24 +364,29 @@ export default function App() {
     hemisphereLight.position.set(0, 50, 0);
     scene.add(hemisphereLight);
 
-    const SUN_DISTANCE = 240;
-    const dirLight = new THREE.DirectionalLight(selectedMap.dirLightColor, selectedMap.sunIntensity ?? 1.8);
-    dirLight.position.copy(sunDirection).multiplyScalar(SUN_DISTANCE);
-    dirLight.castShadow = true;
-    dirLight.shadow.mapSize.set(2048, 2048);
-    // A fixed world-space shadow camera would only cover a few metres of an
-    // 800 m arena, so the ortho frustum is sized for the drone and recentred
-    // on it every frame (see the animate loop).
-    dirLight.shadow.camera.left = -110;
-    dirLight.shadow.camera.right = 110;
-    dirLight.shadow.camera.top = 110;
-    dirLight.shadow.camera.bottom = -110;
-    dirLight.shadow.camera.near = 1;
-    dirLight.shadow.camera.far = 520;
-    dirLight.shadow.bias = -0.0002;
-    dirLight.shadow.normalBias = 0.8;
-    scene.add(dirLight);
-    scene.add(dirLight.target);
+    // Cascaded sun shadows. CSM owns the directional lights (one per cascade)
+    // and recomputes their shadow frusta from the camera every frame, so the
+    // sun no longer has to be dragged along with the drone. `lightDirection`
+    // points from the sun toward the scene, hence the negation.
+    const csm = new CSM({
+      camera,
+      parent: scene,
+      cascades: CSM_CASCADES,
+      maxFar: CSM_MAX_FAR,
+      mode: 'practical',
+      shadowMapSize: CSM_SHADOW_MAP_SIZE,
+      shadowBias: -0.0002,
+      lightDirection: sunDirection.clone().negate(),
+      lightIntensity: selectedMap.sunIntensity ?? 1.8,
+      lightNear: 1,
+      lightFar: 700,
+    });
+    // The addon builds white lights; the per-map sun colour is applied here so
+    // canyon stays amber, arctic stays blue and storm stays slate.
+    csm.lights.forEach((light) => {
+      light.color.set(selectedMap.dirLightColor);
+      light.shadow.normalBias = 0.8;
+    });
 
     // 3. Ground
     const activeMapModule = mapModules[selectedMap.id];
@@ -510,6 +551,11 @@ export default function App() {
 
     scene.add(droneGroup);
 
+    // Everything lit exists now (map, props, enemy drones, probes, player
+    // drone), so opt the whole graph into CSM in one pass before the first
+    // frame compiles any material.
+    applyCsmToScene(csm, scene);
+
     // 8. Input Listeners
     const keys = {};
     // Rotational camera shake, fed by firing and damage. It is applied after
@@ -563,6 +609,10 @@ export default function App() {
         const CAMERA_SPRING_DAMPING = 12;
         const CAMERA_PROP_CLEARANCE = 0.6;
         let currentFov = BASE_FOV;
+        // CSM cascade slices are derived from the projection matrix, so they
+        // have to be rebuilt when FOV-on-speed changes it. The 1.5° step keeps
+        // that off the every-frame path during a long acceleration.
+        let csmFov = BASE_FOV;
 
     const animate = () => {
       animationFrameId = requestAnimationFrame(animate);
@@ -744,13 +794,16 @@ export default function App() {
                         if (Math.abs(camera.fov - currentFov) > 0.05) {
                           camera.fov = currentFov;
                           camera.updateProjectionMatrix();
+                          if (Math.abs(camera.fov - csmFov) > 1.5) {
+                            csmFov = camera.fov;
+                            csm.updateFrustums();
+                          }
                         }
 
-                        // Sun and shadow frustum travel with the drone so the whole
-                        // play area gets crisp shadows instead of a 10 m patch at spawn.
-                        dirLight.position.copy(physics.position).addScaledVector(sunDirection, SUN_DISTANCE);
-                        dirLight.target.position.copy(physics.position);
-                        dirLight.target.updateMatrixWorld();
+                        // Cascades follow the camera, so the shadow maps cover
+                        // the visible slice of the arena at every distance.
+                        camera.updateMatrixWorld();
+                        csm.update();
 
                         // The dome is camera-centred so its gradient, horizon band
                         // and sun disc stay fixed to the view at any altitude.
@@ -878,6 +931,10 @@ export default function App() {
       // Module-owned VFX (water, stars, weather) release their own textures and
       // meshes before the general scene sweep runs.
       activeMapBuilt.atmosphere.dispose?.();
+      // CSM owns its cascade lights and the material shader hooks; tear it down
+      // while the materials still exist so the defines are cleared cleanly.
+      csm.remove();
+      csm.dispose();
       disposeSceneContents(scene);
       combatManager.dispose();
       activeMapModule.dispose(scene, activeMapBuilt);

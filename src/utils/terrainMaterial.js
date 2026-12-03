@@ -14,6 +14,11 @@ import { generateSurfaceTextures } from './proceduralTextures.js';
  *    noise so the layers wobble instead of ringing the whole map.
  *  - Drifting cloud shadows: a scrolling noise field multiplied into albedo,
  *    so large soft shadows sweep across the terrain.
+ *  - Triplanar detail projection (heightfields only): the detail set is
+ *    projected along all three world axes and blended by the world normal,
+ *    so vertical cliff faces stop showing the stretched planar XZ smear.
+ *    Flat ground still resolves to the same XZ projection, and the splat set
+ *    stays planar because it only ever shows on flats.
  *
  * The shader time uniform is advanced by `updateTerrainShaders(elapsed)`;
  * every material created here registers itself and unregisters on dispose().
@@ -66,6 +71,9 @@ export function createTerrainMaterial(detailType = 'rock', {
   macroAmount = 0.0,
   strata = null,
   cloudShadow = 0.0,
+  triplanar = false,
+  triplanarSpan = 800,
+  vertexColors = true,
 } = {}) {
   const detail = generateSurfaceTextures(detailType, { seed, repeat });
   const splat = splatType
@@ -78,7 +86,11 @@ export function createTerrainMaterial(detailType = 'rock', {
     roughnessMap: detail.roughnessMap,
     roughness: roughnessBase,
     metalness,
-    vertexColors: true,
+    // Heightfields pass their slope colours in `vertexColors`; prop geometry
+    // built from icosahedra has no colour attribute, so it must turn this off
+    // or the shader multiplies the albedo by a default (0, 0, 0) attribute and
+    // the rock renders as a black silhouette.
+    vertexColors,
   });
 
   // Optional layers are compiled out when a material does not use them: prop
@@ -95,6 +107,7 @@ export function createTerrainMaterial(detailType = 'rock', {
   if (hasMacro) material.defines.TERRAIN_MACRO = '';
   if (hasStrata) material.defines.TERRAIN_STRATA = '';
   if (hasCloudShadow) material.defines.TERRAIN_CLOUD = '';
+  if (triplanar) material.defines.TERRAIN_TRIPLANAR = '';
 
   const uniforms = {
     uTime: { value: 0 },
@@ -112,6 +125,9 @@ export function createTerrainMaterial(detailType = 'rock', {
     uCloudShadow: { value: cloudShadow },
     uCloudScale: { value: 0.0045 },
     uCloudDrift: { value: new THREE.Vector2(0.035, 0.012) },
+    // World metres per texture tile: matches the planar `repeat` over the
+    // heightfield's own extent, so triplanar tiles are the same size.
+    uTriScale: { value: repeat / triplanarSpan },
   };
 
   material.onBeforeCompile = (shader) => {
@@ -166,6 +182,17 @@ uniform float uCloudShadow;
 uniform float uCloudScale;
 uniform vec2 uCloudDrift;
 
+#ifdef TERRAIN_TRIPLANAR
+uniform float uTriScale;
+
+// Per-axis projection weights from the world normal. Flat ground resolves to
+// (0, 1, 0), so its Y-plane sample is the old planar XZ lookup.
+vec3 terrainTriWeights( vec3 n ) {
+  vec3 w = pow( abs( n ), vec3( 4.0 ) );
+  return w / max( dot( w, vec3( 1.0 ) ), 1e-4 );
+}
+#endif
+
 ${TERRAIN_NOISE_GLSL}`
       )
       // Slope alpha lives in main() so both the albedo and roughness passes
@@ -184,7 +211,17 @@ ${TERRAIN_NOISE_GLSL}`
       .replace(
         '#include <map_fragment>',
         `#ifdef USE_MAP
-  vec3 terrainAlbedo = texture2D( map, vMapUv ).rgb;
+  vec3 terrainAlbedo;
+#ifdef TERRAIN_TRIPLANAR
+  vec3 terrainTriW = terrainTriWeights( vTerrainWorldNormal );
+  vec3 terrainTriP = vTerrainWorldPosition * uTriScale;
+  terrainAlbedo =
+    texture2D( map, terrainTriP.zy ).rgb * terrainTriW.x +
+    texture2D( map, terrainTriP.xz ).rgb * terrainTriW.y +
+    texture2D( map, terrainTriP.xy ).rgb * terrainTriW.z;
+#else
+  terrainAlbedo = texture2D( map, vMapUv ).rgb;
+#endif
 #ifdef TERRAIN_SPLAT
   terrainAlbedo = mix(
     terrainAlbedo,
@@ -232,6 +269,14 @@ ${TERRAIN_NOISE_GLSL}`
         `float roughnessFactor = roughness;
 #ifdef USE_ROUGHNESSMAP
   vec4 texelRoughness = texture2D( roughnessMap, vRoughnessMapUv );
+  #ifdef TERRAIN_TRIPLANAR
+    vec3 terrainTriWr = terrainTriWeights( vTerrainWorldNormal );
+    vec3 terrainTriPr = vTerrainWorldPosition * uTriScale;
+    texelRoughness.g =
+      texture2D( roughnessMap, terrainTriPr.zy ).g * terrainTriWr.x +
+      texture2D( roughnessMap, terrainTriPr.xz ).g * terrainTriWr.y +
+      texture2D( roughnessMap, terrainTriPr.xy ).g * terrainTriWr.z;
+  #endif
   #if defined( TERRAIN_SPLAT ) && defined( USE_MAP )
     texelRoughness.g = mix(
       texelRoughness.g,
@@ -252,6 +297,35 @@ ${TERRAIN_NOISE_GLSL}`
   #endif
   terrainMapN.xy *= normalScale;
   normal = normalize( tbn * terrainMapN );
+#ifdef TERRAIN_TRIPLANAR
+  // Cliff faces: project the normal map per world axis and blend with the same
+  // weights, then fade back to the planar normal on flats (where the splat set
+  // owns the surface). Whiteout keeps each plane's tangent Z bound to its own
+  // axis normal so the blended result stays unit and seam-free.
+  vec3 terrainTriWn = terrainTriWeights( vTerrainWorldNormal );
+  vec3 terrainTriPn = vTerrainWorldPosition * uTriScale;
+  vec3 terrainTriBase = normalize( vTerrainWorldNormal );
+  vec3 terrainTriNX = texture2D( normalMap, terrainTriPn.zy ).xyz * 2.0 - 1.0;
+  vec3 terrainTriNY = texture2D( normalMap, terrainTriPn.xz ).xyz * 2.0 - 1.0;
+  vec3 terrainTriNZ = texture2D( normalMap, terrainTriPn.xy ).xyz * 2.0 - 1.0;
+  terrainTriNX.xy *= normalScale;
+  terrainTriNY.xy *= normalScale;
+  terrainTriNZ.xy *= normalScale;
+  terrainTriNX = vec3( terrainTriNX.xy + terrainTriBase.zy, abs( terrainTriNX.z ) * terrainTriBase.x );
+  terrainTriNY = vec3( terrainTriNY.xy + terrainTriBase.xz, abs( terrainTriNY.z ) * terrainTriBase.y );
+  terrainTriNZ = vec3( terrainTriNZ.xy + terrainTriBase.xy, abs( terrainTriNZ.z ) * terrainTriBase.z );
+  vec3 terrainTriWorldN = normalize(
+    terrainTriNX.zyx * terrainTriWn.x +
+    terrainTriNY.xzy * terrainTriWn.y +
+    terrainTriNZ.xyz * terrainTriWn.z
+  );
+  float terrainTriCliff = 1.0 - smoothstep( 0.55, 0.85, terrainTriBase.y );
+  normal = normalize( mix(
+    normal,
+    ( viewMatrix * vec4( terrainTriWorldN, 0.0 ) ).xyz,
+    terrainTriCliff
+  ) );
+#endif
 #elif defined( USE_NORMALMAP_OBJECTSPACE )
   normal = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
   normal = normalize( normalMatrix * normal );
