@@ -578,13 +578,18 @@ are), and the heat haze rides on the existing final grade pass.
   the existing corner fringe, so the world curves slightly like a lens. Samples are clamped, which
   stretches the edge instead of showing black. The DOM HUD renders outside the composer and stays
   flat; the brief accepts that the two will not line up at the corners.
-- **Vision modes (`V`):** a `VisionShader` pass after the grade renders the sensor view. FLIR maps
-  luminance through a thermal ramp (dark blue to red, amber, white-hot) with sensor noise and
-  scanlines; NVG is a green Sobel edge pass with a brightness glow. Mode 0 is a passthrough.
-  To isolate heat by **object** instead of guessing it from lit terrain, entering a mode swaps every
-  emissive (`emissiveIntensity ≥ 0.25`) or `userData.thermal` mesh to one shared unlit-white
-  `MeshBasicMaterial`, restoring the originals on exit. Enemy drones are tagged whole (not just
-  their red eye) and every pooled bolt mesh is tagged, so they stay white-hot at any sun angle.
+- **Vision modes (`V`):** a `VisionShader` pass after the grade renders the sensor view. FLIR keys
+  on **whiteness** (`max(rgb) × (1 − saturation)`), not luminance: hot meshes are unlit white, while
+  bright but saturated sand, rock and golden-hour sky stay in the dark end of the ramp. A trace of
+  the lit image (7 %) is added back in blue-grey so ridges stay legible. NVG is a green Sobel edge
+  pass with a brightness glow; mode 0 is a passthrough.
+  To isolate heat by **object**, entering a mode swaps every mesh whose material has a *non-black*
+  emissive at `emissiveIntensity ≥ 0.25`, or whose `userData.thermal` is set, to one shared
+  unlit-white `MeshBasicMaterial`, restoring the originals on exit. The non-black check matters:
+  every standard material defaults to `emissiveIntensity 1` with a black emissive, so testing the
+  intensity alone turned the whole terrain white and washed the sensor out. Enemy drones are tagged
+  whole (not just their red eye) and every pooled bolt is tagged, so they stay white-hot at any sun
+  angle.
 - **Damage glitch:** a DOM overlay on the existing 200 ms damage flash — repeating scanlines plus
   red and cyan channel bars with a two-step jitter. No new shader; the flash state already existed.
 - **Lead pipper:** `CombatManager.getLeadSolution(playerPos, playerRot, delta)` picks a target with
@@ -817,13 +822,16 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   of the highest sampled ground instead.
 
 - Diegetic visor (2026-12-03, Phase 6 D): barrel projection in the grade pass, FLIR and green NVG
-  sensor modes on `V` (FLIR material-swaps emissive/thermal meshes to unlit white, 69 meshes in the
-  test scene), a DOM damage glitch on the existing 200 ms flash, and an in-world lead pipper that
-  solves the same 24°/115 m assist cone with measured enemy velocity. Verified: `V` cycles 0 → 1 → 2
-  → 0 with zero console errors, the white swap is fully restored on exit (0 white meshes when off),
-  the pipper appears for a pinned enemy 30 m ahead, and the glitch overlay appears within one frame
-  of a real enemy hit. Also dropped the player shield dome from 4.2 to 3.2 m so a close chase camera
-  is no longer white-washed by its own hit ripple.
+  sensor modes on `V` (FLIR material-swaps emissive/thermal meshes to unlit white), a DOM damage
+  glitch on the existing 200 ms flash, and an in-world lead pipper that solves the same 24°/115 m
+  assist cone with measured enemy velocity. First FLIR pass mapped luminance, so lit sand sat in the
+  amber band; retuned to a whiteness metric with a tighter ramp, and the material test now requires
+  a non-black emissive (testing `emissiveIntensity` alone whitened the terrain, since it defaults to
+  1). Verified: `V` cycles 0 → 1 → 2 → 0 with zero console errors, the white swap is fully restored
+  on exit (0 white meshes when off), canyon sand reads (4, 8, 21) while the enemy and beacon sit at
+  white-hot, the pipper appears for a pinned enemy 30 m ahead, and the glitch overlay appears within
+  one frame of a real enemy hit. Also dropped the player shield dome from 4.2 to 3.2 m so a close
+  chase camera is no longer white-washed by its own hit ripple.
 
 - Surface reactions (2026-12-03, Phase 6 C): rotor downwash (84-slot point pool, < 5 m and
   throttle-gated), pooled foam wakes behind an optional atmosphere `wakeAt` hook on canyon and

@@ -258,11 +258,22 @@ const VisionShader = {
       vec3 color = texture2D( tDiffuse, vUv ).rgb;
 
       if ( uMode > 0.5 && uMode < 1.5 ) {
-        // Thermal ramp: near-black body up through red and amber to white-hot.
-        float heat = pow( clamp( luma( color ), 0.0, 1.0 ), 2.4 );
-        vec3 ramp = mix( vec3( 0.02, 0.03, 0.10 ), vec3( 0.55, 0.06, 0.18 ), smoothstep( 0.03, 0.26, heat ) );
-        ramp = mix( ramp, vec3( 0.98, 0.62, 0.10 ), smoothstep( 0.26, 0.58, heat ) );
-        ramp = mix( ramp, vec3( 1.0, 0.98, 0.92 ), smoothstep( 0.58, 0.9, heat ) );
+        // A heat source is rendered unlit white by the material swap, so the
+        // metric is whiteness, not brightness: saturated sand and a golden-hour
+        // sky are bright but cold, and they stay in the dark end of the ramp.
+        float mx = max( max( color.r, color.g ), color.b );
+        float mn = min( min( color.r, color.g ), color.b );
+        float sat = mx > 1e-4 ? ( mx - mn ) / mx : 0.0;
+        float whiteness = mx * ( 1.0 - sat );
+        float heat = pow( clamp( whiteness, 0.0, 1.0 ), 2.2 );
+
+        vec3 ramp = mix( vec3( 0.01, 0.02, 0.07 ), vec3( 0.35, 0.03, 0.16 ), smoothstep( 0.03, 0.22, heat ) );
+        ramp = mix( ramp, vec3( 0.98, 0.55, 0.08 ), smoothstep( 0.22, 0.55, heat ) );
+        ramp = mix( ramp, vec3( 1.0, 0.98, 0.94 ), smoothstep( 0.55, 0.85, heat ) );
+        // Cold detail: a trace of the lit image in blue-grey keeps ridges and
+        // props legible without dragging the terrain back into the warm band.
+        float detail = clamp( luma( color ), 0.0, 1.0 ) * 0.07;
+        ramp += vec3( 0.35, 0.55, 0.9 ) * detail;
         float noise = fract( sin( dot( vUv * uResolution + uTime * 37.0, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 ) - 0.5;
         ramp += noise * 0.035;
         ramp *= 0.94 + 0.06 * sin( vUv.y * uResolution.y * 1.7 );
@@ -847,7 +858,12 @@ export default function App() {
       scene.traverse((object) => {
         if (!object.isMesh || !object.material) return;
         const materials = Array.isArray(object.material) ? object.material : [object.material];
-        const hot = object.userData.thermal || materials.some((m) => m && m.emissiveIntensity >= 0.25);
+        // `emissiveIntensity` defaults to 1 on every standard material even with
+        // a black emissive, so checking it alone whitened the terrain.
+        const isHotMaterial = (m) => Boolean(
+          m && m.emissive && m.emissive.getHex() !== 0x000000 && (m.emissiveIntensity ?? 1) >= 0.25
+        );
+        const hot = object.userData.thermal || materials.some(isHotMaterial);
         if (!hot) return;
         hotSwaps.push({ object, material: object.material });
         object.material = visionHotMaterial;
