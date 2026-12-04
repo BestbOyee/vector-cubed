@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { DRONES } from './config/dronesConfig';
 import { MAPS } from './config/mapsConfig';
@@ -11,14 +11,18 @@ import { CampaignRun } from './game/CampaignRun';
 import { AbilityManager } from './game/AbilityManager';
 import {
   buyDrone,
+  buySkin,
+  buyUpgrade,
   clearProfile,
   equipDrone,
+  equipSkin,
   loadProfile,
   recordKills,
   recordRun,
   saveProfile,
   syncAchievements,
 } from './game/profile';
+import { applyUpgrades, equippedSkin, skinColor } from './game/upgrades';
 import mapModules from './maps/registry.js';
 import { buildSkyDome } from './utils/skyDome';
 import {
@@ -390,6 +394,13 @@ export default function App() {
   // The equipped airframe is the single source of truth: the HUD's loadout tab
   // and the shop both write `profile.equipped`, and the world rebuilds off it.
   const selectedDrone = DRONES.find((drone) => drone.id === profile.equipped) ?? DRONES[0];
+  // Garage modules scale the catalog frame into the airframe actually flown;
+  // buying one changes `profile.upgrades`, which rebuilds the paused world.
+  const airframe = useMemo(
+    () => applyUpgrades(selectedDrone, profile.upgrades?.[selectedDrone.id]),
+    [selectedDrone, profile.upgrades]
+  );
+  const skin = equippedSkin(profile);
   const [selectedMap, setSelectedMap] = useState(
     () => MAPS.find((map) => map.id === DEFAULT_ARENA_ID) ?? MAPS[0]
   );
@@ -455,6 +466,10 @@ export default function App() {
   };
 
   const handleBuy = (drone) => grant(buyDrone(profileRef.current, drone));
+  const handleBuyUpgrade = (moduleId) =>
+    grant(buyUpgrade(profileRef.current, selectedDrone, moduleId));
+  const handleBuySkin = (nextSkin) => grant(buySkin(profileRef.current, nextSkin));
+  const handleEquipSkin = (skinId) => setProfile(equipSkin(profileRef.current, skinId));
 
   // A campaign run belongs to one map and one airframe: swapping either one
   // rebuilds the world, so the run is abandoned instead of silently desyncing
@@ -716,7 +731,7 @@ export default function App() {
     if (downwash) scene.add(downwash.points);
 
     // 6. Physics, Probe & Combat Manager Systems
-    const physics = new DronePhysics(selectedDrone);
+    const physics = new DronePhysics(airframe);
     physics.gravityScale = selectedMap.gravityScale ?? 1.0;
     physics.getGroundHeight = groundGetHeightAt;
     physics.arenaRadius = activeMapModule.arenaRadius ?? 390;
@@ -732,13 +747,13 @@ export default function App() {
       // Bolts collide with the same prop spheres the drone and camera use.
       propColliders: activeMapBuilt.colliders,
       // Airframe trade-offs: hull size and gun profile come from the shop.
-      hull: selectedDrone.hull,
-      weapon: selectedDrone.weapon,
+      hull: airframe.hull,
+      weapon: airframe.weapon,
     });
 
     // Airframe special ability (F): the manager mutates the existing physics and
     // combat hooks, so no subsystem needs its own ability branches.
-    const abilityManager = new AbilityManager(physics, combatManager, selectedDrone.ability);
+    const abilityManager = new AbilityManager(physics, combatManager, airframe.ability);
 
     // 7. Dynamic Drone Mesh Construction
     const droneGroup = new THREE.Group();
@@ -749,7 +764,7 @@ export default function App() {
     // is a compile-time define on this material only, so nothing else pays.
     const carbon = generateCarbonWeave({ repeat: 3 });
     const bodyMat = new THREE.MeshStandardMaterial({
-      color: selectedDrone.color,
+      color: skinColor(skin, selectedDrone),
       // Resin over weave, not bare metal: too much metalness swallows both the
       // paint colour and the weave under a low sun.
       metalness: 0.35,
@@ -1687,7 +1702,7 @@ export default function App() {
       renderer.forceContextLoss();
       renderer.domElement.remove();
     };
-  }, [selectedDrone, selectedMap]);
+  }, [airframe, skin, selectedMap]);
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-gray-950 font-sans select-none">
@@ -1695,8 +1710,10 @@ export default function App() {
       <HUD
         telemetry={telemetry}
         combatState={combatState}
-        selectedDrone={selectedDrone}
-        drones={DRONES.filter((drone) => profile.owned.includes(drone.id))}
+        selectedDrone={airframe}
+        drones={DRONES.filter((drone) => profile.owned.includes(drone.id)).map((drone) =>
+          applyUpgrades(drone, profile.upgrades?.[drone.id])
+        )}
         onSelectDrone={(drone) => handleEquip(drone.id)}
         selectedMap={selectedMap}
         onSelectMap={handleSelectMap}
@@ -1718,6 +1735,9 @@ export default function App() {
           onDeploy={handleDeploy}
           onBuy={handleBuy}
           onEquip={handleEquip}
+          onUpgrade={handleBuyUpgrade}
+          onBuySkin={handleBuySkin}
+          onEquipSkin={handleEquipSkin}
           onClose={() => setScreen('game')}
           onReset={handleReset}
           result={runResult}

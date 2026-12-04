@@ -7,21 +7,32 @@ import {
   Gauge,
   Layers,
   Lock,
+  Paintbrush,
+  Palette,
   Play,
   Rocket,
   Settings,
   Shield,
   ShoppingCart,
   Trophy,
+  Wrench,
   X,
   Zap,
 } from 'lucide-react';
 import { ACHIEVEMENTS } from '../game/profile';
 import { LEVELS_PER_MAP } from '../game/CampaignRun';
+import {
+  applyUpgrades,
+  MAX_UPGRADE_LEVEL,
+  SKINS,
+  UPGRADE_MODULES,
+  upgradeCost,
+} from '../game/upgrades';
 
 const TABS = [
   { id: 'DEPLOY', label: 'Deploy', icon: Play },
   { id: 'SHOP', label: 'Shop', icon: ShoppingCart },
+  { id: 'GARAGE', label: 'Garage', icon: Wrench },
   { id: 'ACHIEVEMENTS', label: 'Awards', icon: Trophy },
   { id: 'SETTINGS', label: 'Settings', icon: Settings },
 ];
@@ -38,6 +49,8 @@ const CONTROLS = [
   ['C', 'Camera'],
   ['V', 'Visor mode'],
 ];
+
+const MODULE_ICONS = { plating: Shield, weapons: Crosshair, motors: Gauge };
 
 function StatBar({ label, value, icon: Icon, tone }) {
   return (
@@ -158,6 +171,9 @@ export default function HomeScreen({
   onDeploy,
   onBuy,
   onEquip,
+  onUpgrade,
+  onBuySkin,
+  onEquipSkin,
   onClose,
   onReset,
   result,
@@ -396,13 +412,22 @@ export default function HomeScreen({
               <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
                 <div className="flex items-center justify-between">
                   <span className="hud-label">Airframe</span>
-                  <button
-                    type="button"
-                    onClick={() => setTab('SHOP')}
-                    className="font-mono text-[9px] uppercase tracking-wider text-cyan-400 hover:text-cyan-300"
-                  >
-                    Change
-                  </button>
+                  <span className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setTab('GARAGE')}
+                      className="font-mono text-[9px] uppercase tracking-wider text-cyan-400 hover:text-cyan-300"
+                    >
+                      Garage
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTab('SHOP')}
+                      className="font-mono text-[9px] uppercase tracking-wider text-cyan-400 hover:text-cyan-300"
+                    >
+                      Change
+                    </button>
+                  </span>
                 </div>
                 {(() => {
                   const drone = drones.find((d) => d.id === equipped) ?? drones[0];
@@ -440,6 +465,184 @@ export default function HomeScreen({
             ))}
           </div>
         )}
+
+        {tab === 'GARAGE' && (() => {
+          const garageDrone = drones.find((drone) => drone.id === equipped) ?? drones[0];
+          const levels = profile.upgrades?.[garageDrone.id] || {};
+          const tuned = applyUpgrades(garageDrone, levels);
+          const statValue = (frame, stat) =>
+            stat === 'hull' ? frame.hull : stat === 'damage' ? frame.weapon.damage : frame.maxThrust;
+
+          return (
+            <div className="mt-5 grid gap-4 lg:grid-cols-[1.15fr_1fr]">
+              <section className="rounded-xl border border-slate-800 bg-slate-950/50 p-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <span className="font-mono text-[8px] font-bold uppercase tracking-[0.16em] text-slate-500">
+                      {garageDrone.tier} · {garageDrone.role}
+                    </span>
+                    <h2 className="text-sm font-bold text-slate-100">{garageDrone.name}</h2>
+                  </div>
+                  <span className="flex items-center gap-1 rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2 py-1 font-mono text-[9px] uppercase tracking-wider text-cyan-300">
+                    <Wrench className="h-3 w-3" /> Modules
+                  </span>
+                </div>
+
+                <div className="mt-3 grid grid-cols-3 gap-2 rounded-lg border border-slate-800 bg-slate-900/40 p-2">
+                  {[
+                    ['HULL', tuned.hull],
+                    ['DMG', tuned.weapon.damage],
+                    ['THRUST', tuned.maxThrust.toFixed(1)],
+                  ].map(([label, value]) => (
+                    <div key={label} className="text-center">
+                      <div className="font-mono text-[8px] uppercase tracking-wider text-slate-500">
+                        {label}
+                      </div>
+                      <div className="hud-num text-sm font-black text-slate-100">{value}</div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="mt-3 space-y-2">
+                  {UPGRADE_MODULES.map((module) => {
+                    const Icon = MODULE_ICONS[module.id] ?? Wrench;
+                    const level = levels[module.id] ?? 0;
+                    const maxed = level >= MAX_UPGRADE_LEVEL;
+                    const cost = upgradeCost(level);
+                    const affordable = profile.coins >= cost;
+                    const next = maxed
+                      ? null
+                      : applyUpgrades(garageDrone, { ...levels, [module.id]: level + 1 });
+                    return (
+                      <div
+                        key={module.id}
+                        className="rounded-lg border border-slate-800 bg-slate-950/60 p-2.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1.5 text-[11px] font-bold text-slate-100">
+                            <Icon className="h-3.5 w-3.5 text-cyan-400" />
+                            {module.name}
+                          </span>
+                          <span className="flex gap-1">
+                            {Array.from({ length: MAX_UPGRADE_LEVEL }, (_, i) => (
+                              <span
+                                key={i}
+                                className={`h-1.5 w-4 rounded-full ${
+                                  i < level ? 'bg-cyan-400' : 'bg-slate-800'
+                                }`}
+                              />
+                            ))}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex items-end justify-between gap-2">
+                          <div className="text-[9px] leading-snug text-slate-400">
+                            {module.description}
+                            <span className="ml-1 font-mono text-slate-300">
+                              {statValue(tuned, module.stat)}
+                              {next ? ` → ${statValue(next, module.stat)}` : ''}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onUpgrade(module.id)}
+                            disabled={maxed || !affordable}
+                            className={`flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1 font-mono text-[9px] font-bold uppercase tracking-wider transition-colors ${
+                              maxed
+                                ? 'bg-cyan-500/20 text-cyan-300'
+                                : affordable
+                                  ? 'bg-amber-400 text-gray-950 hover:bg-amber-300'
+                                  : 'cursor-not-allowed bg-slate-800 text-slate-500'
+                            }`}
+                          >
+                            {maxed ? (
+                              'MAX'
+                            ) : (
+                              <>
+                                <Coins className="h-3 w-3" /> {cost}
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+                <p className="mt-2 text-[9px] leading-relaxed text-slate-500">
+                  Upgrades belong to this airframe and persist. Values update on the next rebuild,
+                  so install before deploying.
+                </p>
+              </section>
+
+              <section className="rounded-xl border border-slate-800 bg-slate-950/50 p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="flex items-center gap-1.5 hud-label">
+                    <Palette className="h-3 w-3" /> Paint shop
+                  </h2>
+                  <span className="font-mono text-[8px] uppercase tracking-wider text-slate-500">
+                    All airframes
+                  </span>
+                </div>
+                <div className="mt-2 grid gap-1.5 sm:grid-cols-2">
+                  {SKINS.map((paint) => {
+                    const owned = profile.skins.includes(paint.id);
+                    const active = profile.skin === paint.id;
+                    const affordable = profile.coins >= paint.price;
+                    return (
+                      <div
+                        key={paint.id}
+                        className={`rounded-lg border p-2 transition-colors ${
+                          active
+                            ? 'border-cyan-500/60 bg-cyan-500/5'
+                            : 'border-slate-800 bg-slate-950/60'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="h-5 w-5 shrink-0 rounded-full border border-white/20"
+                            style={{ background: paint.color ?? garageDrone.color }}
+                          />
+                          <span className="min-w-0 flex-1 truncate text-[10px] font-bold text-slate-200">
+                            {paint.name}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            owned ? onEquipSkin(paint.id) : onBuySkin(paint)
+                          }
+                          disabled={active || (!owned && !affordable)}
+                          className={`mt-2 flex w-full items-center justify-center gap-1 rounded-md py-1 font-mono text-[8px] font-bold uppercase tracking-wider transition-colors ${
+                            active
+                              ? 'bg-cyan-500/20 text-cyan-300'
+                              : owned
+                                ? 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                                : affordable
+                                  ? 'bg-amber-400 text-gray-950 hover:bg-amber-300'
+                                  : 'cursor-not-allowed bg-slate-800 text-slate-500'
+                          }`}
+                        >
+                          {active ? (
+                            'Applied'
+                          ) : owned ? (
+                            'Apply'
+                          ) : (
+                            <>
+                              <Paintbrush className="h-2.5 w-2.5" /> {paint.price}
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+                <p className="mt-2 text-[9px] leading-relaxed text-slate-500">
+                  Paint is cosmetic and shared across your fleet. Factory livery keeps each
+                  airframe's own colour.
+                </p>
+              </section>
+            </div>
+          );
+        })()}
 
         {tab === 'ACHIEVEMENTS' && (
           <div className="mt-5 space-y-2">

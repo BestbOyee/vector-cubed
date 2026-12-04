@@ -6,6 +6,8 @@
  *
  * All helpers are pure: they return a new profile and the caller persists it.
  */
+import { MAX_UPGRADE_LEVEL, SKINS, upgradeCost } from './upgrades';
+
 const STORAGE_KEY = 'drone-combat-profile-v1';
 
 export const ACHIEVEMENTS = [
@@ -44,6 +46,23 @@ export const ACHIEVEMENTS = [
     check: (profile) => profile.owned.length >= 3,
     reward: 300,
   },
+  {
+    id: 'tuned',
+    name: 'Tuned',
+    description: 'Install any garage module to level 3',
+    check: (profile) =>
+      Object.values(profile.upgrades || {}).some((levels) =>
+        Object.values(levels || {}).some((level) => level >= 3)
+      ),
+    reward: 200,
+  },
+  {
+    id: 'painted',
+    name: 'Custom Paint',
+    description: 'Buy a paint job for your airframe',
+    check: (profile) => (profile.skins || []).length > 1,
+    reward: 150,
+  },
 ];
 
 export function defaultProfile() {
@@ -55,6 +74,10 @@ export function defaultProfile() {
     campaign: {},
     stats: { kills: 0, runs: 0, cleared: 0 },
     achievements: {},
+    // droneId -> { plating, weapons, motors } levels
+    upgrades: {},
+    skins: ['factory'],
+    skin: 'factory',
   };
 }
 
@@ -70,10 +93,18 @@ export function loadProfile() {
       stats: { ...base.stats, ...(saved.stats || {}) },
       campaign: { ...(saved.campaign || {}) },
       achievements: { ...(saved.achievements || {}) },
+      upgrades: { ...(saved.upgrades || {}) },
+      skins: Array.isArray(saved.skins) ? [...saved.skins] : [...base.skins],
     };
     if (!Array.isArray(merged.owned) || merged.owned.length === 0) merged.owned = base.owned;
     if (!merged.owned.includes('quad-standard')) merged.owned.unshift('quad-standard');
     if (!merged.owned.includes(merged.equipped)) merged.equipped = merged.owned[0];
+    // Saves from before paint jobs, or with a skin that no longer exists, fall
+    // back to the factory livery instead of rendering with no colour.
+    const knownSkins = new Set(SKINS.map((skin) => skin.id));
+    merged.skins = merged.skins.filter((id, index, list) => knownSkins.has(id) && list.indexOf(id) === index);
+    if (!merged.skins.includes('factory')) merged.skins.unshift('factory');
+    if (!merged.skins.includes(merged.skin)) merged.skin = 'factory';
     return merged;
   } catch {
     return base;
@@ -115,6 +146,43 @@ export function buyDrone(profile, drone) {
 export function equipDrone(profile, droneId) {
   if (!profile.owned.includes(droneId)) return profile;
   return { ...profile, equipped: droneId };
+}
+
+/**
+ * Buy one level of a garage module for an owned airframe. Returns the same
+ * profile when the frame is not owned, the module is maxed or coins are short.
+ */
+export function buyUpgrade(profile, drone, moduleId) {
+  if (!profile.owned.includes(drone.id)) return profile;
+  const levels = profile.upgrades?.[drone.id] || {};
+  const level = Math.min(MAX_UPGRADE_LEVEL, Math.max(0, Math.floor(Number(levels[moduleId]) || 0)));
+  if (level >= MAX_UPGRADE_LEVEL) return profile;
+  const cost = upgradeCost(level);
+  if (profile.coins < cost) return profile;
+  return {
+    ...profile,
+    coins: profile.coins - cost,
+    upgrades: {
+      ...profile.upgrades,
+      [drone.id]: { ...levels, [moduleId]: level + 1 },
+    },
+  };
+}
+
+/** Paints are owned once and auto-equipped on purchase. */
+export function buySkin(profile, skin) {
+  if (profile.skins.includes(skin.id) || profile.coins < skin.price) return profile;
+  return {
+    ...profile,
+    coins: profile.coins - skin.price,
+    skins: [...profile.skins, skin.id],
+    skin: skin.id,
+  };
+}
+
+export function equipSkin(profile, skinId) {
+  if (!profile.skins.includes(skinId)) return profile;
+  return { ...profile, skin: skinId };
 }
 
 export function recordKills(profile, count, coinsEach) {

@@ -224,7 +224,14 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
 - The home screen is an overlay over a paused world: the loop keeps rendering so the sky drifts, but
   physics, combat and the run clock are skipped. Never tear the scene down to show the menu.
 - Economy numbers live in code, not the profile: kills pay 10 in sandbox and 20 + 10×level in a
-  campaign, clears pay 150 + 100×(level−1), achievements pay once from `ACHIEVEMENTS`.
+  campaign (endless pays 20), clears pay 150 + 100×(level−1), achievements pay once from
+  `ACHIEVEMENTS`, and garage upgrades use the flat `UPGRADE_COSTS` ladder.
+- Garage modules are relative multipliers in `src/game/upgrades.js`; the catalog stays the base
+  airframe and `applyUpgrades` is the only place levels become hull/damage/thrust. Never bake
+  upgraded numbers back into `dronesConfig.js` or branch on module ids outside the UI. Buying an
+  upgrade or paint is a profile mutation through the pure helpers; the App rebuild depends on the
+  effective airframe and skin, so the change takes effect on the next paused-world rebuild. Paint
+  is cosmetic only: never let a skin touch stats or colliders.
 - Airframe abilities are config plus a hook: `AbilityManager` may only touch `physics.abilityThrustMult`,
   a one-shot velocity impulse, `combat.playerDamageScale`, `combat.playerCloaked`/`playerShotCount`,
   a hull restore and `combat.stunEnemies`. Do not branch physics or combat on ability ids, and always
@@ -370,6 +377,8 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       home screen); three hulls per run
 - [x] Endless survival (2026-12-04): `CampaignRun` with `endless: true`, growing waves, no
       extraction, three-hull limit, 20 coins per kill
+- [x] Garage upgrades and cosmetics (2026-12-04): per-airframe Plating/Weapon Core/Motors (5 levels,
+      flat cost ladder), five shared paint jobs, two awards; effective airframe rebuilt on purchase
 - [ ] Best-run persistence (times/score) — progress and lifetime stats persist, per-run times do not
 
 ### Phase 4 — Flight feel & juice

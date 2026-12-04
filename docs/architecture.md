@@ -31,16 +31,18 @@ stylesheet (7.7–7.8 kB gzip; the exact size moves with what Tailwind scans).
 │   └── AGENTS.md                # rules, contracts, ordered backlog
 ├── public/
 ├── src/
-│   ├── App.jsx                  # 1718 lines: scene bootstrap, world build, player drone, CSM fit, post chain, loop, game shell state
+│   ├── App.jsx                  # 1755 lines: scene bootstrap, world build, player drone, CSM fit, post chain, loop, game shell state
 │   ├── main.jsx
 │   ├── index.css
 │   ├── audio/
 │   │   └── EngineSound.js       # Web Audio: rotor hum, wind, laser, hit, explosion, thunder, impact
 │   ├── components/
 │   │   ├── HUD.jsx              # 904 lines: crosshair, compass tape, hull, telemetry, radar, map overlay, campaign strip
-│   │   └── HomeScreen.jsx       # 477 lines: deploy (sandbox/campaign + arena + level), shop, awards, settings
+│   │   └── HomeScreen.jsx       # 725 lines: deploy (sandbox/campaign/endless + arena + level), shop, garage, awards, settings
 │   ├── game/
-│   │   ├── profile.js           # localStorage save: coins, owned/equipped, campaign, stats, achievements
+│   │   ├── profile.js           # localStorage save: coins, owned/equipped, campaign, stats, achievements, upgrades, skins
+│   │   ├── upgrades.js          # garage module data/costs, applyUpgrades, paint jobs
+│   │   ├── AbilityManager.js    # per-airframe special ability on F
 │   │   └── CampaignRun.js       # wave quota, difficulty curve, extraction phase, win/fail
 │   ├── config/
 │   │   ├── dronesConfig.js      # 6 chassis: flight model + price/hull/weapon/bars for the shop
@@ -629,10 +631,12 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
 
 - **Profile** (`src/game/profile.js`) is the only persistence in the app: one JSON blob under
   `drone-combat-profile-v1` holding coins, owned/equipped airframes, campaign progress per map,
-  lifetime stats and achievement timestamps. Every helper is pure (returns a new profile) so React
-  state stays the source of truth and an effect writes the save; a corrupt or missing blob falls
-  back to the starter profile instead of throwing. Achievements are re-evaluated by
-  `syncAchievements`, which pays each reward once and reports what unlocked for the toast.
+  lifetime stats, achievement timestamps, per-airframe upgrade levels and owned/equipped paint.
+  Every helper is pure (returns a new profile) so React state stays the source of truth and an
+  effect writes the save; a corrupt or missing blob falls back to the starter profile instead of
+  throwing, and older saves gain empty upgrades plus the factory livery. Achievements are
+  re-evaluated by `syncAchievements`, which pays each reward once and reports what unlocked for the
+  toast.
 - **Airframe catalog** (`dronesConfig.js`) now has two layers: the existing flight model fields and
   a game layer (`price`, `hull`, `weapon { damage, cooldown, speed }`, `bars` for the shop).
   `CombatManager` takes `hull`/`weapon` in its constructor, so a heavy frame survives more and fires
@@ -652,10 +656,19 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   combat and the run clock, so returning to the menu is instant and leaks nothing. Deploy calls into
   `gameRef` (assigned inside the world effect) to start a run on the already-built world; map or
   airframe changes during a live campaign exit to the menu instead of desyncing the HUD.
-- **Economy**: kills pay 10 coins in sandbox and 20 + 10×level in campaign, paid on the frame the
-  kill counter advances; level clears pay 150 + 100×(level−1); achievements pay once. `HUD` shows
-  the mode, coin balance and live level/wave/remaining strip, and a menu button; the loadout tab lists
-  only owned airframes.
+- **Economy**: kills pay 10 coins in sandbox and 20 + 10×level in campaign (endless pays 20), paid
+  on the frame the kill counter advances; level clears pay 150 + 100×(level−1); achievements pay
+  once. `HUD` shows the mode, coin balance and live level/wave/remaining strip, and a menu button;
+  the loadout tab lists only owned airframes.
+- **Garage** (`src/game/upgrades.js`, home tab `GARAGE`): three modules per owned airframe — Plating
+  (+10 % hull/level), Weapon Core (+12 % damage/level) and Motors (+6 % max thrust/level) — five
+  levels each on a flat cost ladder 120/220/360/540/780. Levels are stored per drone id; every
+  module is relative, so no catalog numbers are duplicated. `applyUpgrades(drone, levels)` produces
+  the effective airframe that `App` hands to `DronePhysics` and `CombatManager`, which is why the
+  world-rebuild dependencies now include it. Paint jobs are cosmetic, owned once for the whole
+  fleet, price 300–550, and only replace the chassis albedo (`color: null` keeps each frame's
+  factory colour). Upgrading or repainting while the menu is open rebuilds the paused world; the
+  next deploy flies the new numbers.
 - **Abilities** (`src/game/AbilityManager.js`, key `F`): one effect per airframe, described entirely
   by the `ability` block in `dronesConfig.js` — id, cooldown, duration and its parameters. The manager
   only drives hooks that already existed or were added for it: `physics.abilityThrustMult` (boost),
@@ -664,6 +677,14 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   `combat.stunEnemies(duration, radius)` (EMP, which freezes AI and blocks its fire). Nothing else
   branches on ability id; a new ability is one config block plus one `case`. The HUD draws a chip
   with the ability name, `F` hint, active/ready/cooldown state and a charge bar.
+
+Verified 2026-12-04 (garage): Plating bought to level 2 took the starter from 1,000 to 1,200 hull
+(UI preview 1000 → 1100 → 1200) and coins 3,000 → 2,880 → 2,660; the rebuilt sandbox HUD read
+`1200 / 1200`. Arctic White cost 300, auto-applied, and the flight screenshot showed the white
+chassis instead of cyan; the `Custom Paint` award paid 150. Reloading restored level 2, the skin
+and 2,510 coins with no console errors. Motors level 1 raised the starter's max thrust 25 → 26.5
+and the HUD loadout card 22 → 23 m/s. Module math checked directly: plating 2 / weapons 3 /
+motors 1 on the starter gives 1,200 hull, 27 damage and 26.5 thrust.
 
 Verified 2026-12-04 (abilities): `F` on the starter set `abilityThrustMult 1.5` for 4 s and the HUD
 chip reported ACTIVE with the cooldown ticking; shield set `playerDamageScale 0.2`; EMP froze three
