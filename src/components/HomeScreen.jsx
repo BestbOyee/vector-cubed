@@ -1,0 +1,477 @@
+import React, { useState } from 'react';
+import {
+  Award,
+  Check,
+  Coins,
+  Crosshair,
+  Gauge,
+  Layers,
+  Lock,
+  Play,
+  Rocket,
+  Settings,
+  Shield,
+  ShoppingCart,
+  Trophy,
+  X,
+} from 'lucide-react';
+import { ACHIEVEMENTS } from '../game/profile';
+import { LEVELS_PER_MAP } from '../game/CampaignRun';
+
+const TABS = [
+  { id: 'DEPLOY', label: 'Deploy', icon: Play },
+  { id: 'SHOP', label: 'Shop', icon: ShoppingCart },
+  { id: 'ACHIEVEMENTS', label: 'Awards', icon: Trophy },
+  { id: 'SETTINGS', label: 'Settings', icon: Settings },
+];
+
+const CONTROLS = [
+  ['SPACE', 'Fire'],
+  ['W / S', 'Throttle'],
+  ['A / D', 'Yaw'],
+  ['P / I', 'Pitch'],
+  ['SHIFT', 'Boost'],
+  ['X', 'Brake'],
+  ['E', 'Cycle camera'],
+  ['V', 'Visor mode'],
+];
+
+function StatBar({ label, value, icon: Icon, tone }) {
+  return (
+    <div className="flex items-center gap-2">
+      <Icon className={`h-3 w-3 shrink-0 ${tone}`} />
+      <span className="w-12 shrink-0 font-mono text-[9px] uppercase tracking-wider text-slate-500">
+        {label}
+      </span>
+      <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800">
+        <span
+          className={`block h-full rounded-full ${tone.replace('text-', 'bg-')}`}
+          style={{ width: `${value}%` }}
+        />
+      </span>
+      <span className="hud-num w-6 text-right font-mono text-[9px] font-bold text-slate-400">
+        {value}
+      </span>
+    </div>
+  );
+}
+
+function DroneCard({ drone, profile, onBuy, onEquip }) {
+  const owned = profile.owned.includes(drone.id);
+  const equipped = profile.equipped === drone.id;
+  const affordable = profile.coins >= drone.price;
+
+  return (
+    <div
+      className={`flex flex-col gap-3 rounded-xl border p-3 transition-colors ${
+        equipped
+          ? 'border-cyan-500/60 bg-cyan-500/5'
+          : 'border-slate-800 bg-slate-950/50 hover:border-slate-700'
+      }`}
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex items-center gap-1.5">
+            <span className="font-mono text-[8px] font-bold uppercase tracking-[0.16em] text-slate-500">
+              {drone.tier}
+            </span>
+            <span className="rounded bg-slate-800/80 px-1 py-px font-mono text-[8px] uppercase tracking-wider text-cyan-300">
+              {drone.role}
+            </span>
+          </div>
+          <h3 className="truncate text-[13px] font-bold text-slate-100">{drone.name}</h3>
+        </div>
+        <span className="flex items-center gap-1 font-mono text-[11px] font-bold text-amber-300">
+          <Coins className="h-3 w-3" />
+          {drone.price === 0 ? 'FREE' : drone.price}
+        </span>
+      </div>
+
+      <p className="text-[10px] leading-relaxed text-slate-400">{drone.description}</p>
+
+      <div className="space-y-1.5">
+        <StatBar label="Speed" value={drone.bars.speed} icon={Gauge} tone="text-cyan-400" />
+        <StatBar label="Armor" value={drone.bars.armor} icon={Shield} tone="text-blue-400" />
+        <StatBar label="Agility" value={drone.bars.agility} icon={Crosshair} tone="text-pink-400" />
+      </div>
+
+      <div className="flex items-center justify-between gap-2 border-t border-slate-800 pt-2">
+        <span className="font-mono text-[9px] uppercase tracking-wider text-slate-500">
+          {drone.weapon.name} · {drone.weapon.damage} dmg
+        </span>
+        {owned ? (
+          <button
+            type="button"
+            onClick={() => onEquip(drone.id)}
+            disabled={equipped}
+            className={`rounded-md px-2.5 py-1 font-mono text-[9px] font-bold uppercase tracking-wider transition-colors ${
+              equipped
+                ? 'bg-cyan-500/20 text-cyan-300'
+                : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+            }`}
+          >
+            {equipped ? 'Equipped' : 'Equip'}
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onBuy(drone)}
+            disabled={!affordable}
+            className={`flex items-center gap-1 rounded-md px-2.5 py-1 font-mono text-[9px] font-bold uppercase tracking-wider transition-colors ${
+              affordable
+                ? 'bg-amber-400 text-gray-950 hover:bg-amber-300'
+                : 'cursor-not-allowed bg-slate-800 text-slate-500'
+            }`}
+          >
+            {affordable ? <ShoppingCart className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
+            Buy
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default function HomeScreen({
+  profile,
+  drones,
+  maps,
+  selectedMap,
+  onSelectMap,
+  onDeploy,
+  onBuy,
+  onEquip,
+  onClose,
+  onReset,
+  result,
+  onDismissResult,
+  defaultMode = 'sandbox',
+}) {
+  const [tab, setTab] = useState('DEPLOY');
+  const [mode, setMode] = useState(defaultMode);
+
+  const unlockedLevel = Math.min(
+    LEVELS_PER_MAP,
+    (profile.campaign[selectedMap.id] ?? 0) + 1
+  );
+  const equipped = profile.owned.includes(profile.equipped) ? profile.equipped : profile.owned[0];
+
+  return (
+    <div className="absolute inset-0 z-50 overflow-y-auto bg-slate-950/95 backdrop-blur-md">
+      <div className="mx-auto flex min-h-full w-full max-w-5xl flex-col px-6 py-6">
+        <header className="flex items-center justify-between gap-4 border-b border-slate-800 pb-4">
+          <div>
+            <div className="font-mono text-[10px] font-bold uppercase tracking-[0.32em] text-cyan-400">
+              Drone Combat
+            </div>
+            <h1 className="mt-0.5 text-2xl font-black tracking-tight text-slate-100">
+              Flight Command
+            </h1>
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="flex items-center gap-1.5 rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-1.5 font-mono text-sm font-bold text-amber-300">
+              <Coins className="h-4 w-4" />
+              {profile.coins.toLocaleString()}
+            </span>
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-300 transition-colors hover:bg-slate-800"
+            >
+              <X className="h-3.5 w-3.5" />
+              Return
+            </button>
+          </div>
+        </header>
+
+        {result && (
+          <div
+            className={`mt-4 flex items-center justify-between gap-3 rounded-xl border px-4 py-3 ${
+              result.status === 'COMPLETE'
+                ? 'border-emerald-500/40 bg-emerald-500/10'
+                : 'border-red-500/40 bg-red-500/10'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {result.status === 'COMPLETE' ? (
+                <Award className="h-4 w-4 text-emerald-300" />
+              ) : (
+                <X className="h-4 w-4 text-red-300" />
+              )}
+              <div>
+                <div className="font-mono text-[11px] font-bold uppercase tracking-wider text-slate-100">
+                  {result.status === 'COMPLETE' ? 'Level clear' : 'Run failed'}
+                </div>
+                <div className="font-mono text-[10px] text-slate-400">
+                  {result.status === 'COMPLETE'
+                    ? `${selectedMap.name} · level ${result.level} · +${result.reward} coins`
+                    : `${selectedMap.name} · level ${result.level} · hull lost`}
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onDismissResult}
+              className="rounded-md px-2 py-1 font-mono text-[9px] uppercase tracking-wider text-slate-400 hover:text-white"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        <nav className="mt-4 flex gap-1 rounded-lg border border-slate-800 bg-slate-950/60 p-1">
+          {TABS.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`flex flex-1 items-center justify-center gap-1.5 rounded-md py-2 font-mono text-[10px] font-bold uppercase tracking-wider transition-colors ${
+                tab === id ? 'bg-cyan-500 text-gray-950' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              {label}
+            </button>
+          ))}
+        </nav>
+
+        {tab === 'DEPLOY' && (
+          <div className="mt-5 grid flex-1 gap-5 lg:grid-cols-[1.15fr_1fr]">
+            <section className="space-y-3">
+              <h2 className="hud-label">Mode</h2>
+
+              <button
+                type="button"
+                onClick={() => setMode('sandbox')}
+                className={`w-full rounded-xl border p-4 text-left transition-colors ${
+                  mode === 'sandbox'
+                    ? 'border-cyan-500/60 bg-cyan-500/5'
+                    : 'border-slate-800 bg-slate-950/50 hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-2 text-sm font-bold text-slate-100">
+                    <Rocket className="h-4 w-4 text-cyan-400" /> Sandbox
+                  </span>
+                  {mode === 'sandbox' && <Check className="h-4 w-4 text-cyan-400" />}
+                </div>
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                  Free flight on any arena with endless hostiles. No win condition, no coin loss —
+                  the place to learn a new airframe.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMode('campaign')}
+                className={`w-full rounded-xl border p-4 text-left transition-colors ${
+                  mode === 'campaign'
+                    ? 'border-cyan-500/60 bg-cyan-500/5'
+                    : 'border-slate-800 bg-slate-950/50 hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-2 text-sm font-bold text-slate-100">
+                    <Layers className="h-4 w-4 text-cyan-400" /> Campaign
+                  </span>
+                  {mode === 'campaign' && <Check className="h-4 w-4 text-cyan-400" />}
+                </div>
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                  Five levels per arena. Clear the wave quota, then land on the beacon to extract.
+                  Each level raises hostile hull, speed and fire rate.
+                </p>
+              </button>
+
+              {mode === 'campaign' && (
+                <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
+                  <div className="flex items-center justify-between">
+                    <span className="hud-label">Level · {selectedMap.name}</span>
+                    <span className="font-mono text-[9px] uppercase tracking-wider text-slate-500">
+                      Best {profile.campaign[selectedMap.id] ?? 0}/{LEVELS_PER_MAP}
+                    </span>
+                  </div>
+                  <div className="mt-2 grid grid-cols-5 gap-1.5">
+                    {Array.from({ length: LEVELS_PER_MAP }, (_, i) => i + 1).map((level) => {
+                      const locked = level > unlockedLevel;
+                      return (
+                        <button
+                          key={level}
+                          type="button"
+                          disabled={locked}
+                          onClick={() => onDeploy('campaign', level)}
+                          className={`flex flex-col items-center gap-0.5 rounded-lg border py-2 transition-colors ${
+                            locked
+                              ? 'cursor-not-allowed border-slate-800 bg-slate-900/40 text-slate-600'
+                              : 'border-cyan-500/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20'
+                          }`}
+                        >
+                          {locked ? <Lock className="h-3 w-3" /> : <span className="hud-num text-sm font-black">{level}</span>}
+                          <span className="font-mono text-[8px] uppercase tracking-wider">
+                            {locked ? 'Locked' : 'Launch'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => onDeploy(mode, unlockedLevel)}
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-cyan-500 py-3 font-mono text-xs font-black uppercase tracking-[0.2em] text-gray-950 transition-colors hover:bg-cyan-400"
+              >
+                <Play className="h-4 w-4" />
+                {mode === 'campaign' ? 'Start campaign' : 'Launch sandbox'}
+              </button>
+            </section>
+
+            <section className="space-y-3">
+              <h2 className="hud-label">Arena</h2>
+              <div className="hud-scroll grid max-h-56 grid-cols-2 gap-1.5 overflow-y-auto pr-1">
+                {maps.map((map) => {
+                  const active = map.id === selectedMap.id;
+                  return (
+                    <button
+                      key={map.id}
+                      type="button"
+                      onClick={() => onSelectMap(map)}
+                      className={`rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                        active
+                          ? 'border-cyan-500/60 bg-cyan-500/10'
+                          : 'border-slate-800 bg-slate-950/40 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="truncate text-[11px] font-bold text-slate-100">{map.name}</div>
+                      <div className="font-mono text-[8px] uppercase tracking-wider text-slate-500">
+                        Lv {profile.campaign[map.id] ?? 0}/{LEVELS_PER_MAP}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
+                <div className="flex items-center justify-between">
+                  <span className="hud-label">Airframe</span>
+                  <button
+                    type="button"
+                    onClick={() => setTab('SHOP')}
+                    className="font-mono text-[9px] uppercase tracking-wider text-cyan-400 hover:text-cyan-300"
+                  >
+                    Change
+                  </button>
+                </div>
+                {(() => {
+                  const drone = drones.find((d) => d.id === equipped) ?? drones[0];
+                  return (
+                    <>
+                      <div className="mt-1.5 text-[12px] font-bold text-slate-100">
+                        {drone.name}
+                      </div>
+                      <div className="mt-2 space-y-1.5">
+                        <StatBar label="Speed" value={drone.bars.speed} icon={Gauge} tone="text-cyan-400" />
+                        <StatBar label="Armor" value={drone.bars.armor} icon={Shield} tone="text-blue-400" />
+                        <StatBar label="Agility" value={drone.bars.agility} icon={Crosshair} tone="text-pink-400" />
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
+            </section>
+          </div>
+        )}
+
+        {tab === 'SHOP' && (
+          <div className="mt-5 grid gap-3 md:grid-cols-2">
+            {drones.map((drone) => (
+              <DroneCard
+                key={drone.id}
+                drone={drone}
+                profile={profile}
+                onBuy={onBuy}
+                onEquip={onEquip}
+              />
+            ))}
+          </div>
+        )}
+
+        {tab === 'ACHIEVEMENTS' && (
+          <div className="mt-5 space-y-2">
+            {ACHIEVEMENTS.map((achievement) => {
+              const unlocked = Boolean(profile.achievements[achievement.id]);
+              return (
+                <div
+                  key={achievement.id}
+                  className={`flex items-center justify-between gap-3 rounded-xl border px-4 py-3 ${
+                    unlocked
+                      ? 'border-emerald-500/30 bg-emerald-500/5'
+                      : 'border-slate-800 bg-slate-950/40'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <span
+                      className={`flex h-8 w-8 items-center justify-center rounded-lg ${
+                        unlocked ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-800 text-slate-500'
+                      }`}
+                    >
+                      {unlocked ? <Check className="h-4 w-4" /> : <Lock className="h-4 w-4" />}
+                    </span>
+                    <div>
+                      <div className="text-[12px] font-bold text-slate-100">{achievement.name}</div>
+                      <div className="text-[10px] text-slate-400">{achievement.description}</div>
+                    </div>
+                  </div>
+                  <span className="flex items-center gap-1 font-mono text-[11px] font-bold text-amber-300">
+                    <Coins className="h-3 w-3" />
+                    {achievement.reward}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {tab === 'SETTINGS' && (
+          <div className="mt-5 grid gap-4 lg:grid-cols-2">
+            <section className="rounded-xl border border-slate-800 bg-slate-950/50 p-4">
+              <h2 className="hud-label">Controls</h2>
+              <div className="mt-2 space-y-1.5">
+                {CONTROLS.map(([key, action]) => (
+                  <div key={key} className="flex items-center justify-between">
+                    <span className="font-mono text-[10px] text-slate-400">{action}</span>
+                    <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-200">
+                      {key}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <p className="mt-3 text-[10px] leading-relaxed text-slate-500">
+                Rebinding is not wired yet — this list is the current fixed layout.
+              </p>
+            </section>
+
+            <section className="rounded-xl border border-red-500/20 bg-red-500/5 p-4">
+              <h2 className="font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-red-300">
+                Save data
+              </h2>
+              <p className="mt-2 text-[10px] leading-relaxed text-slate-400">
+                Coins, purchased airframes and campaign progress are stored in this browser only.
+                Resetting cannot be undone.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  if (window.confirm('Reset coins, purchases and campaign progress?')) onReset();
+                }}
+                className="mt-3 rounded-lg border border-red-500/40 px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-red-300 transition-colors hover:bg-red-500/10"
+              >
+                Reset progress
+              </button>
+            </section>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

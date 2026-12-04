@@ -633,8 +633,22 @@ export class CombatManager {
       : new THREE.Vector3(0, 0, 0);
     this.hazardDamageTimer = 0;
 
-    this.playerHealth = 1000;
-    this.playerMaxHealth = 1000;
+    // Hull and gun come from the equipped airframe; 1000 / 20 dmg / 0.16 s is
+    // the starter baseline every other drone trades against.
+    this.playerMaxHealth = options.hull ?? 1000;
+    this.playerHealth = this.playerMaxHealth;
+    this.playerWeapon = {
+      damage: 20,
+      cooldown: 0.16,
+      speed: 135,
+      ...(options.weapon || {}),
+    };
+    // Enemy scaling for campaign waves: health, damage and fire rate all
+    // multiply by this. 1 is the sandbox behaviour.
+    this.difficulty = 1;
+    // Sandbox hostiles respawn forever; a campaign wave is finite and the run
+    // manager decides when the next group arrives.
+    this.autoRespawn = true;
     this.collisionMinSpeed = 8;
     this.collisionDamagePerMps = 6;
     // Damage recorded during a frame; drained by update() into one HUD event.
@@ -809,30 +823,88 @@ export class CombatManager {
     return positions;
   }
 
+  _createEnemy(index, pos) {
+    const droneGroup = this._createEnemyDroneMesh();
+    droneGroup.position.copy(pos);
+    this.scene.add(droneGroup);
+
+    return {
+      id: index,
+      mesh: droneGroup,
+      position: pos.clone(),
+      velocity: new THREE.Vector3(),
+      rotation: new THREE.Euler(0, 0, 0),
+      patrolCenter: pos.clone(),
+      patrolAngle: Math.random() * Math.PI * 2,
+      patrolRadius: 35 + Math.random() * 20,
+      health: 60,
+      maxHealth: 60,
+      // 1 = baseline; campaign waves can push individual hostiles faster.
+      speedScale: 1,
+      isDead: false,
+      respawnTimer: 0,
+      fireCooldown: 1.5 + Math.random() * 1.5,
+      rotors: droneGroup.userData.rotors || []
+    };
+  }
+
   initEnemies() {
     const starts = this._ringSpawnPositions(this.initialPlayerPosition, 3);
-
     starts.forEach((pos, index) => {
-      const droneGroup = this._createEnemyDroneMesh();
-      droneGroup.position.copy(pos);
-      this.scene.add(droneGroup);
+      this.enemies.push(this._createEnemy(index + 1, pos));
+    });
+  }
 
-      this.enemies.push({
-        id: index + 1,
-        mesh: droneGroup,
-        position: pos.clone(),
-        velocity: new THREE.Vector3(),
-        rotation: new THREE.Euler(0, 0, 0),
-        patrolCenter: pos.clone(),
-        patrolAngle: Math.random() * Math.PI * 2,
-        patrolRadius: 35 + Math.random() * 20,
-        health: 60,
-        maxHealth: 60,
-        isDead: false,
-        respawnTimer: 0,
-        fireCooldown: 1.5 + Math.random() * 1.5,
-        rotors: droneGroup.userData.rotors || []
-      });
+  setDifficulty(multiplier) {
+    this.difficulty = Math.max(0.5, multiplier);
+  }
+
+  liveEnemyCount() {
+    return this.enemies.reduce((count, enemy) => count + (enemy.isDead ? 0 : 1), 0);
+  }
+
+  clearEnemies() {
+    for (const enemy of this.enemies) {
+      enemy.isDead = true;
+      enemy.respawnTimer = Infinity;
+      enemy.mesh.visible = false;
+    }
+  }
+
+  /**
+   * Campaign wave: revive the first `count` hostiles at ring positions around
+   * the player and park the rest. Meshes are only built when a wave is bigger
+   * than the pool, so a level never churns the scene graph.
+   */
+  spawnWave(count, { health = 60, speed = 1 } = {}) {
+    const origin = this._playerPosition ?? this.initialPlayerPosition;
+    const spawns = this._ringSpawnPositions(origin, count);
+
+    while (this.enemies.length < count) {
+      const pos = spawns[this.enemies.length] ?? spawns[0] ?? origin;
+      this.enemies.push(this._createEnemy(this.enemies.length + 1, pos));
+    }
+
+    this.enemies.forEach((enemy, index) => {
+      if (index >= count) {
+        enemy.isDead = true;
+        enemy.respawnTimer = Infinity;
+        enemy.mesh.visible = false;
+        return;
+      }
+      const pos = spawns[index] ?? spawns[0] ?? origin;
+      enemy.isDead = false;
+      enemy.health = health;
+      enemy.maxHealth = health;
+      enemy.position.copy(pos);
+      enemy.velocity.set(0, 0, 0);
+      enemy.patrolCenter.copy(pos);
+      enemy.patrolAngle = Math.random() * Math.PI * 2;
+      enemy.patrolRadius = 35 + Math.random() * 20;
+      enemy.speedScale = speed;
+      enemy.fireCooldown = 1.2 + Math.random() * 1.5;
+      enemy.mesh.position.copy(pos);
+      enemy.mesh.visible = true;
     });
   }
 
@@ -940,7 +1012,7 @@ export class CombatManager {
       fireDir = new THREE.Vector3().subVectors(bestEnemy.position, spawnPos).normalize();
     }
 
-    const boltVel = fireDir.multiplyScalar(this.playerLaserSpeed).add(playerVel.clone().multiplyScalar(0.3));
+    const boltVel = fireDir.multiplyScalar(this.playerWeapon.speed).add(playerVel.clone().multiplyScalar(0.3));
 
     const mesh = this._acquireBoltMesh(false);
     mesh.position.copy(spawnPos);
@@ -951,12 +1023,12 @@ export class CombatManager {
       position: spawnPos,
       velocity: boltVel,
       isEnemy: false,
-      damage: 20,
+      damage: this.playerWeapon.damage,
       life: 2.2
     });
 
     this._spawnMuzzleFlash(spawnPos, boltVel);
-    this.laserCooldown = 0.16;
+    this.laserCooldown = this.playerWeapon.cooldown;
     return true;
   }
 
@@ -1450,7 +1522,7 @@ export class CombatManager {
       position: spawnPos,
       velocity: boltVel,
       isEnemy: true,
-      damage: 20,
+      damage: Math.round(20 * this.difficulty),
       life: 2.5,
       source: enemyPos.clone()
     });
@@ -1547,6 +1619,8 @@ export class CombatManager {
   }
 
   update(delta, playerPhysics) {
+    // Waves spawn relative to where the player is now, not the spawn ring.
+    this._playerPosition = playerPhysics.position;
     if (this.laserCooldown > 0) this.laserCooldown -= delta;
 
     this.boltTime += delta;
@@ -1593,7 +1667,7 @@ export class CombatManager {
 
           if (enemy.health <= 0) {
             enemy.isDead = true;
-            enemy.respawnTimer = 6.0;
+            enemy.respawnTimer = this.autoRespawn ? 6.0 : Infinity;
             enemy.mesh.visible = false;
             this.kills += 1;
             this.score += 250;
@@ -1705,7 +1779,7 @@ export class CombatManager {
         enemy.mesh.rotation.y = enemy.rotation.y;
 
         const desiredDistance = playerIsHigh ? 26 : 30;
-        const chaseSpeed = playerIsHigh ? 13 : 11;
+        const chaseSpeed = (playerIsHigh ? 13 : 11) * (enemy.speedScale ?? 1);
 
         if (distToPlayer > desiredDistance + 8) {
           enemy.position.addScaledVector(dirToPlayer, chaseSpeed * delta);
@@ -1726,7 +1800,8 @@ export class CombatManager {
 
         if (enemy.fireCooldown <= 0 && aimAlignment > 0.93 && distToPlayer < 85) {
           this._fireEnemyLaser(enemy.position, playerPhysics.position);
-          enemy.fireCooldown = 2.2 + Math.random() * 1.4;
+          // Difficulty also tightens the trigger: 2.2 s baseline, floored at 1.1 s.
+          enemy.fireCooldown = Math.max(1.1, (2.2 + Math.random() * 1.4) / this.difficulty);
         }
       } else {
         enemy.patrolAngle += delta * 0.45;

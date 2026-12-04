@@ -31,15 +31,19 @@ stylesheet (7.7–7.8 kB gzip; the exact size moves with what Tailwind scans).
 │   └── AGENTS.md                # rules, contracts, ordered backlog
 ├── public/
 ├── src/
-│   ├── App.jsx                  # 1159 lines: scene bootstrap, world build, player drone, CSM fit, post chain, loop, UI state
+│   ├── App.jsx                  # 1718 lines: scene bootstrap, world build, player drone, CSM fit, post chain, loop, game shell state
 │   ├── main.jsx
 │   ├── index.css
 │   ├── audio/
 │   │   └── EngineSound.js       # Web Audio: rotor hum, wind, laser, hit, explosion, thunder, impact
 │   ├── components/
-│   │   └── HUD.jsx              # 835 lines: crosshair, compass tape, hull, telemetry, radar, map overlay
+│   │   ├── HUD.jsx              # 904 lines: crosshair, compass tape, hull, telemetry, radar, map overlay, campaign strip
+│   │   └── HomeScreen.jsx       # 477 lines: deploy (sandbox/campaign + arena + level), shop, awards, settings
+│   ├── game/
+│   │   ├── profile.js           # localStorage save: coins, owned/equipped, campaign, stats, achievements
+│   │   └── CampaignRun.js       # wave quota, difficulty curve, extraction phase, win/fail
 │   ├── config/
-│   │   ├── dronesConfig.js      # 4 chassis: mass, maxThrust, dragCoeff, agility, rotorCount, color
+│   │   ├── dronesConfig.js      # 6 chassis: flight model + price/hull/weapon/bars for the shop
 │   │   └── mapsConfig.js        # 10 arena definitions: lighting, fog, particleType, gravityScale…
 │   ├── maps/
 │   │   ├── types.js             # createMapModule() factory + contract comments
@@ -620,6 +624,41 @@ puffs, alpha peaking ~0.35); canyon and flooded wakes both spawn through the App
 fresh within 1.2 s of contact); all three jungle canopies report the wind patch installed with no
 shader errors; volcanic heat-haze on/off screenshots show the lava edges warping versus crisp, with
 6 of 12 sources in frame; ten arenas load with zero console errors.
+
+### 4.14 Game shell, economy and campaign — `src/game/`, `HomeScreen.jsx`
+
+- **Profile** (`src/game/profile.js`) is the only persistence in the app: one JSON blob under
+  `drone-combat-profile-v1` holding coins, owned/equipped airframes, campaign progress per map,
+  lifetime stats and achievement timestamps. Every helper is pure (returns a new profile) so React
+  state stays the source of truth and an effect writes the save; a corrupt or missing blob falls
+  back to the starter profile instead of throwing. Achievements are re-evaluated by
+  `syncAchievements`, which pays each reward once and reports what unlocked for the toast.
+- **Airframe catalog** (`dronesConfig.js`) now has two layers: the existing flight model fields and
+  a game layer (`price`, `hull`, `weapon { damage, cooldown, speed }`, `bars` for the shop).
+  `CombatManager` takes `hull`/`weapon` in its constructor, so a heavy frame survives more and fires
+  slower while the nano racer trades hull for a 0.085 s cooldown. Prices: starter free/500, mid
+  1,200/2,400, heavy 3,200/4,500.
+- **Campaign** (`src/game/CampaignRun.js`): five levels per arena, two waves (three from level 4) of
+  3–5 hostiles. Health scales ×1.22 per level, chase speed ×1.1 (capped 1.45), enemy damage and fire
+  rate scale with `difficulty` (1.16 per level). Clear the quota → the (0,0) beacon arms and turns
+  green → touch down inside 8 m under 9 m AGL → COMPLETE. Three hulls lost → FAILED. Wave logic stays
+  here; `CombatManager` only gained `spawnWave`, `clearEnemies`, `liveEnemyCount`, `difficulty` and an
+  `autoRespawn` switch — it never decides when a wave starts.
+- **Screens**: `App` holds `screen` (`home` | `game`) and `mode` (`sandbox` | `campaign`). Home is a
+  full overlay over a live-but-paused scene: the loop still renders (sky drifts) but skips physics,
+  combat and the run clock, so returning to the menu is instant and leaks nothing. Deploy calls into
+  `gameRef` (assigned inside the world effect) to start a run on the already-built world; map or
+  airframe changes during a live campaign exit to the menu instead of desyncing the HUD.
+- **Economy**: kills pay 10 coins in sandbox and 20 + 10×level in campaign, paid on the frame the
+  kill counter advances; level clears pay 150 + 100×(level−1); achievements pay once. `HUD` shows
+  the mode, coin balance and live level/wave/remaining strip, and a menu button; the loadout tab lists
+  only owned airframes.
+
+Verified 2026-12-04: shop purchase of Titan Hexacopter moved coins 5000 → 3800 and equipped it;
+first real kill paid 10 + 50 (First Blood) = 60; campaign level 1 ran ACTIVE → wave 2 → EXTRACT →
+COMPLETE on landing, paying 150 + the Extracted award and writing `campaign.verdant = 1`; forced fail
+returned to the menu with run stats recorded; home paused the drone (identical position over 1.2 s);
+ten arenas load through the new shell with zero console errors.
 
 ---
 

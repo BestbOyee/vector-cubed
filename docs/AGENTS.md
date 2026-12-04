@@ -212,6 +212,19 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   never add a per-frame attribute upload when a spawn-time one will do.
 - Bolt lighting is a fixed pool of three `PointLight`s created with `CombatManager` and left in the
   scene at intensity 0; each frame they are assigned to the muzzle flash and the nearest bolts.
+- `src/game/profile.js` is the only code that touches localStorage (`drone-combat-profile-v1`). Its
+  helpers are pure and return a new profile; React state is the source of truth and one effect saves
+  it. Never mutate the profile object in place, and never read the save directly from a component.
+- Campaign wave logic lives in `CampaignRun`, never in `CombatManager.update`. The manager only owns
+  `spawnWave`, `clearEnemies`, `liveEnemyCount`, `difficulty` and `autoRespawn`; adding spawn cadence
+  or win conditions there is how the old endless loop grew back.
+- A live campaign belongs to one map and one airframe. Changing either one exits to the home screen
+  (the world rebuild destroys the `CombatManager` the run is driving), and the equip action is
+  ignored mid-run. Do not silently keep flying a dead run.
+- The home screen is an overlay over a paused world: the loop keeps rendering so the sky drifts, but
+  physics, combat and the run clock are skipped. Never tear the scene down to show the menu.
+- Economy numbers live in code, not the profile: kills pay 10 in sandbox and 20 + 10×level in a
+  campaign, clears pay 150 + 100×(level−1), achievements pay once from `ACHIEVEMENTS`.
 - The night map's twin `SpotLight`s are children of the drone group and cast shadows, so they add two
   512 px depth maps on top of CSM's three cascades — that is the entire extra light budget. Do not add
   a third shadow-casting light, and do not give searchlights their own per-frame aim code: the local
@@ -344,10 +357,12 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 - [ ] HUD lead indicator; long-range threat arrows
 
 ### Phase 3 — Game loop
-- [ ] `WaveManager` with quota and escalation
-- [ ] Extraction at the (0,0) beacon after clearing the quota
-- [ ] Run states `BRIEFING → ACTIVE → WAVE_CLEAR → EXTRACT → COMPLETE/FAILED` in HUD
-- [ ] Best-run persistence
+- [x] `WaveManager` with quota and escalation (`src/game/CampaignRun.js`, 2026-12-04): five levels
+      per arena, 2–3 waves of 3–5 hostiles, health/speed/damage scaling per level
+- [x] Extraction at the (0,0) beacon after clearing the quota (beacon turns green and arms)
+- [x] Run states `ACTIVE → WAVE_CLEAR → EXTRACT → COMPLETE/FAILED` in HUD (BRIEFING lives on the
+      home screen); three hulls per run
+- [ ] Best-run persistence (times/score) — progress and lifetime stats persist, per-run times do not
 
 ### Phase 4 — Flight feel & juice
 - [ ] Auto-level and altitude hold wired to the existing `flightMode` state (`G`, `H`)

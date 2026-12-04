@@ -6,6 +6,18 @@ import { DronePhysics } from './physics/DronePhysics';
 import { ProbeManager } from './physics/ProbeManager';
 import { CombatManager } from './physics/CombatManager';
 import HUD from './components/HUD';
+import HomeScreen from './components/HomeScreen';
+import { CampaignRun } from './game/CampaignRun';
+import {
+  buyDrone,
+  clearProfile,
+  equipDrone,
+  loadProfile,
+  recordKills,
+  recordRun,
+  saveProfile,
+  syncAchievements,
+} from './game/profile';
 import mapModules from './maps/registry.js';
 import { buildSkyDome } from './utils/skyDome';
 import {
@@ -114,6 +126,9 @@ const CSM_MAX_FAR = 500;
 const CSM_SHADOW_MAP_SIZE = 2048;
 
 const BEACON_GLOW = 10;
+const BEACON_COLOR = new THREE.Color('#38bdf8');
+// Extraction: the pad column turns green once the wave quota is cleared.
+const BEACON_ARMED_COLOR = new THREE.Color('#34d399');
 const THRUSTER_COLOR = new THREE.Color('#7dd3fc').multiplyScalar(1.6);
 // Hero-drone emitters, pushed above 1.0 in linear space so bloom picks them up.
 const NAV_PORT_COLOR = new THREE.Color('#ff2b2b').multiplyScalar(2.0);
@@ -354,7 +369,26 @@ function disposeSceneContents(scene) {
 
 export default function App() {
   const containerRef = useRef(null);
-  const [selectedDrone, setSelectedDrone] = useState(DRONES[0]);
+  const [profile, setProfile] = useState(loadProfile);
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
+  // 'home' pauses the sim behind the menu overlay; 'game' is live flight.
+  const [screen, setScreen] = useState('home');
+  const screenRef = useRef(screen);
+  screenRef.current = screen;
+  const [mode, setMode] = useState('sandbox');
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const [campaignLevel, setCampaignLevel] = useState(1);
+  const campaignLevelRef = useRef(campaignLevel);
+  campaignLevelRef.current = campaignLevel;
+  const [campaignState, setCampaignState] = useState(null);
+  const [runResult, setRunResult] = useState(null);
+  const [toast, setToast] = useState(null);
+
+  // The equipped airframe is the single source of truth: the HUD's loadout tab
+  // and the shop both write `profile.equipped`, and the world rebuilds off it.
+  const selectedDrone = DRONES.find((drone) => drone.id === profile.equipped) ?? DRONES[0];
   const [selectedMap, setSelectedMap] = useState(
     () => MAPS.find((map) => map.id === DEFAULT_ARENA_ID) ?? MAPS[0]
   );
@@ -377,6 +411,70 @@ export default function App() {
   });
 
   const [visionMode, setVisionMode] = useState(0);
+  const gameRef = useRef({});
+
+  // Save the profile whenever it changes: coins, purchases and campaign clears
+  // survive a reload with no backend.
+  useEffect(() => {
+    saveProfile(profile);
+  }, [profile]);
+
+  useEffect(() => {
+    if (!toast) return undefined;
+    const timer = setTimeout(() => setToast(null), 3400);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  const grant = (next) => {
+    const synced = syncAchievements(next);
+    profileRef.current = synced.profile;
+    setProfile(synced.profile);
+    if (synced.unlocked.length > 0) {
+      setToast(`Award: ${synced.unlocked[0].name} +${synced.unlocked[0].reward}`);
+    }
+  };
+
+  const handleDeploy = (nextMode, level = 1) => {
+    setMode(nextMode);
+    setCampaignLevel(level);
+    setRunResult(null);
+    setScreen('game');
+    // The world is already built and paused behind the menu, so the run API is
+    // live; wait one frame so the screen change commits first.
+    requestAnimationFrame(() => {
+      if (nextMode === 'campaign') gameRef.current.startCampaign?.(level);
+      else gameRef.current.startSandbox?.();
+    });
+  };
+
+  const handleExit = () => {
+    setScreen('home');
+    setCampaignState(null);
+  };
+
+  const handleBuy = (drone) => grant(buyDrone(profileRef.current, drone));
+
+  // A campaign run belongs to one map and one airframe: swapping either one
+  // rebuilds the world, so the run is abandoned instead of silently desyncing
+  // the HUD from a dead CombatManager.
+  const inLiveCampaign = () => modeRef.current === 'campaign' && screenRef.current === 'game';
+  const handleEquip = (droneId) => {
+    if (inLiveCampaign()) return;
+    setProfile(equipDrone(profileRef.current, droneId));
+  };
+  const handleSelectMap = (map) => {
+    if (inLiveCampaign()) {
+      setScreen('home');
+      setCampaignState(null);
+    }
+    setSelectedMap(map);
+  };
+  const handleReset = () => {
+    const fresh = clearProfile();
+    profileRef.current = fresh;
+    setProfile(fresh);
+    setRunResult(null);
+  };
   const [cameraMode, setCameraMode] = useState('CHASE');
   const cameraModeRef = useRef('CHASE');
   cameraModeRef.current = cameraMode;
@@ -630,6 +728,9 @@ export default function App() {
       arenaRadius: physics.arenaRadius,
       // Bolts collide with the same prop spheres the drone and camera use.
       propColliders: activeMapBuilt.colliders,
+      // Airframe trade-offs: hull size and gun profile come from the shop.
+      hull: selectedDrone.hull,
+      weapon: selectedDrone.weapon,
     });
 
     // 7. Dynamic Drone Mesh Construction
@@ -934,6 +1035,65 @@ export default function App() {
         let animationFrameId;
         const clock = new THREE.Clock();
 
+        // Campaign state lives for the lifetime of this world: the run is
+        // created when a level is launched from the home screen. Kills and
+        // deaths are edge-detected here so a level never re-awards coins.
+        let campaignRun = null;
+        let campaignHud = null;
+        let lastKills = 0;
+        let playerDeaths = 0;
+        let wasDead = false;
+
+        const endRun = (status, plan) => {
+          const next = recordRun(profileRef.current, {
+            mapId: selectedMap.id,
+            level: plan.level,
+            cleared: status === 'COMPLETE',
+            reward: status === 'COMPLETE' ? plan.reward : 0,
+          });
+          grant(next);
+          setRunResult({
+            status,
+            level: plan.level,
+            reward: status === 'COMPLETE' ? plan.reward : 0,
+          });
+          setCampaignState(null);
+          setScreen('home');
+          campaignRun = null;
+        };
+
+        gameRef.current = {
+          startCampaign(level) {
+            campaignRun = new CampaignRun(combatManager, {
+              level,
+              onEvent: (event) => {
+                if (event.type === 'complete') endRun('COMPLETE', event.plan);
+                else if (event.type === 'failed') endRun('FAILED', event.plan);
+              },
+            });
+            playerDeaths = 0;
+            wasDead = false;
+            lastKills = combatManager.kills;
+            campaignHud = null;
+            campaignRun.start();
+            const snapshot = campaignRun.snapshot();
+            campaignHud = snapshot;
+            setCampaignState(snapshot);
+          },
+          startSandbox() {
+            campaignRun = null;
+            campaignHud = null;
+            playerDeaths = 0;
+            wasDead = false;
+            lastKills = combatManager.kills;
+            setCampaignState(null);
+            combatManager.autoRespawn = true;
+            combatManager.setDifficulty(1);
+            combatManager.clearEnemies();
+            combatManager.spawnWave(3);
+          },
+        };
+
         // Previous-frame camera matrices for motion blur; disabled on the first
         // frame because there is nothing to reproject against yet.
         const previousViewProjection = new THREE.Matrix4();
@@ -977,6 +1137,14 @@ export default function App() {
       animationFrameId = requestAnimationFrame(animate);
       const delta = Math.min(clock.getDelta(), 0.1);
 
+      // The menu is a live backdrop: the scene keeps rendering but physics,
+      // combat and the run clock are frozen underneath it.
+      if (screenRef.current !== 'game') {
+        skyDome.update(clock.getElapsedTime());
+        composer.render(delta);
+        return;
+      }
+
       let collisionImpact = 0;
       let collisionImpactNormal = null;
       if (!combatManager.isPlayerDead) {
@@ -992,6 +1160,48 @@ export default function App() {
       );
       probeManager.update(delta);
       const combatEvents = combatManager.update(delta, physics);
+
+      // Kills pay out on the frame they happen; campaign pays more per hull the
+      // deeper the level, sandbox keeps a token rate.
+      if (combatManager.kills > lastKills) {
+        const gained = combatManager.kills - lastKills;
+        lastKills = combatManager.kills;
+        grant(
+          recordKills(
+            profileRef.current,
+            gained,
+            modeRef.current === 'campaign' ? 20 + campaignLevelRef.current * 10 : 10
+          )
+        );
+      }
+
+      // Three hulls per campaign run, then the run is over.
+      if (combatManager.isPlayerDead && !wasDead) {
+        wasDead = true;
+        if (campaignRun) {
+          playerDeaths += 1;
+          if (playerDeaths >= 3) campaignRun.fail();
+        }
+      } else if (!combatManager.isPlayerDead) {
+        wasDead = false;
+      }
+
+      if (campaignRun) {
+        campaignRun.update(delta, physics.position, groundGetHeightAt);
+        if (campaignRun) {
+          const snapshot = campaignRun.snapshot();
+          if (
+            !campaignHud ||
+            campaignHud.phase !== snapshot.phase ||
+            campaignHud.wave !== snapshot.wave ||
+            campaignHud.remaining !== snapshot.remaining
+          ) {
+            campaignHud = snapshot;
+            setCampaignState(snapshot);
+          }
+        }
+      }
+
       if (collisionHit) addShake(0.7);
       if (combatEvents.playerHitRegistered) addShake(0.45);
 
@@ -1259,6 +1469,11 @@ export default function App() {
                           beaconFade * BEACON_OPACITY,
                           delta * 5
                         );
+                        // Extraction phase: the beacon runs green to match the
+                        // HUD prompt, then drops back to the cyan spawn column.
+                        beaconMat.color
+                          .copy(campaignRun?.armed ? BEACON_ARMED_COLOR : BEACON_COLOR)
+                          .multiplyScalar(BEACON_GLOW);
       // Boost grade: the lens pass ramps with actual velocity so the smear and
       // vignette read as speed rather than a binary toggle.
       const boostSpeed = THREE.MathUtils.clamp(physics.velocity.length() / 32, 0, 1);
@@ -1450,6 +1665,7 @@ export default function App() {
       // Free the WebGL context. StrictMode double-mounts effects in dev and
       // every map/drone switch rebuilds the scene, so without this the browser
       // runs out of contexts after a handful of switches.
+      gameRef.current = {};
       renderer.dispose();
       renderer.forceContextLoss();
       renderer.domElement.remove();
@@ -1463,12 +1679,41 @@ export default function App() {
         telemetry={telemetry}
         combatState={combatState}
         selectedDrone={selectedDrone}
-        onSelectDrone={setSelectedDrone}
+        drones={DRONES.filter((drone) => profile.owned.includes(drone.id))}
+        onSelectDrone={(drone) => handleEquip(drone.id)}
         selectedMap={selectedMap}
-        onSelectMap={setSelectedMap}
+        onSelectMap={handleSelectMap}
         cameraMode={cameraMode}
         visionMode={visionMode}
+        campaign={campaignState}
+        mode={mode}
+        coins={profile.coins}
+        onExit={handleExit}
       />
+
+      {screen === 'home' && (
+        <HomeScreen
+          profile={profile}
+          drones={DRONES}
+          maps={MAPS}
+          selectedMap={selectedMap}
+          onSelectMap={handleSelectMap}
+          onDeploy={handleDeploy}
+          onBuy={handleBuy}
+          onEquip={handleEquip}
+          onClose={() => setScreen('game')}
+          onReset={handleReset}
+          result={runResult}
+          onDismissResult={() => setRunResult(null)}
+          defaultMode={mode}
+        />
+      )}
+
+      {toast && (
+        <div className="pointer-events-none absolute left-1/2 top-24 z-[60] -translate-x-1/2 rounded-lg border border-amber-400/40 bg-amber-400/10 px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-wider text-amber-200">
+          {toast}
+        </div>
+      )}
     </div>
   );
 }

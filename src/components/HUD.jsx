@@ -1,10 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { DRONES } from '../config/dronesConfig';
 import { MAPS } from '../config/mapsConfig';
 import {
   Activity, Compass, BatteryCharging, Zap, Camera, Navigation, MapPin,
   Shield, Crosshair, Skull, Award, Radar, Swords, Layers, Rocket,
+  Coins, Menu,
 } from 'lucide-react';
 
 const RADAR_RADIUS = 70;
@@ -72,11 +72,16 @@ export default function HUD({
   telemetry,
   combatState,
   selectedDrone,
+  drones = [selectedDrone],
   onSelectDrone,
   selectedMap,
   onSelectMap,
   cameraMode = 'CHASE',
   visionMode = 0,
+  campaign = null,
+  mode = 'sandbox',
+  coins = 0,
+  onExit,
 }) {
   const [isPhotoMode, setIsPhotoMode] = useState(false);
   const [activeTab, setActiveTab] = useState('DRONES');
@@ -429,16 +434,48 @@ export default function HUD({
                   COMMAND
                 </span>
               </div>
-              <span className="flex items-center gap-1 rounded border border-slate-700/60 bg-slate-800/50 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wider text-slate-300">
-                <MapPin className="h-2.5 w-2.5 text-cyan-400" />
-                {selectedMap.name}
-              </span>
+              <div className="flex items-center gap-1">
+                <span className="flex items-center gap-1 rounded border border-slate-700/60 bg-slate-800/50 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wider text-slate-300">
+                  <MapPin className="h-2.5 w-2.5 text-cyan-400" />
+                  {selectedMap.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={onExit}
+                  title="Command menu"
+                  className="flex items-center justify-center rounded border border-slate-700/60 bg-slate-800/50 p-1 text-slate-300 transition-colors hover:bg-slate-700 hover:text-white"
+                >
+                  <Menu className="h-3 w-3" />
+                </button>
+              </div>
             </div>
 
             <div className="mt-2.5 grid grid-cols-3 divide-x divide-slate-800/70 border-y border-slate-800/70 bg-slate-950/30">
               <StatBlock icon={Skull} label="Kills" value={combatState.kills} valueClass="text-red-300" />
               <StatBlock icon={Award} label="Score" value={combatState.score} valueClass="text-amber-300" />
               <StatBlock icon={Radar} label="Hostiles" value={hostiles} valueClass="text-cyan-300" />
+            </div>
+
+            <div className="mx-3 mt-2 space-y-1 rounded-lg border border-slate-800 bg-slate-950/50 px-2.5 py-1.5">
+              <div className="flex items-center justify-between font-mono text-[9px] uppercase tracking-wider">
+                <span className="text-slate-400">{mode === 'campaign' ? 'Campaign' : 'Sandbox'}</span>
+                <span className="flex items-center gap-1 font-bold text-amber-300">
+                  <Coins className="h-2.5 w-2.5" />
+                  {coins.toLocaleString()}
+                </span>
+              </div>
+              {campaign && (
+                <div className="flex items-center justify-between font-mono text-[9px] uppercase tracking-wider">
+                  <span className="font-bold text-cyan-300">Level {campaign.level}</span>
+                  <span className="text-slate-400">Wave {campaign.wave}/{campaign.waveCount}</span>
+                  <span className="text-slate-300">{campaign.remaining} left</span>
+                </div>
+              )}
+              {campaign?.phase === 'EXTRACT' && (
+                <div className="pt-0.5 font-mono text-[9px] font-bold uppercase tracking-wider text-emerald-300">
+                  Beacon armed — land on the pad
+                </div>
+              )}
             </div>
 
             <div className="space-y-2.5 p-3">
@@ -469,7 +506,7 @@ export default function HUD({
 
               {activeTab === 'DRONES' ? (
                 <div className="hud-scroll flex max-h-[244px] flex-col gap-1.5 overflow-y-auto pr-1">
-                  {DRONES.map((drone) => {
+                  {drones.map((drone) => {
                     const isSelected = selectedDrone.id === drone.id;
                     const topSpeed = Math.round(
                       Math.sqrt((drone.maxThrust * CRUISE_THRUST_FACTOR) / drone.dragCoeff)
