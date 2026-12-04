@@ -403,6 +403,16 @@ radius × `sunSize`, `5×` brightness). `sunVisibility` scales the whole sun (cy
 camera always looks ~22° down, the disc itself is mostly seen in FPV or when looking up; what players
 see in normal flight is the horizon glow and halo.
 
+`cloudCover` (default 0) draws a pre-storm overcast ceiling in the dome: the view ray is projected
+onto a plane overhead (`dir.xz / (dir.y * 0.9 + 0.28)`) and four octaves of value noise are
+thresholded, so `cloudCover` reads as the fraction of sky buried and the masses stretch toward the
+horizon instead of sliding like a sphere-mapped texture. The deck is blended over the gradient
+*before* the stars, so it hides both the sun disc and the star field for free; a weak sun-facing term
+adds a silver lining. `uTime` drifts the deck (`skyDome.update(elapsed)` in the frame loop) — the
+only per-frame uniform the dome takes. Storm Front runs `cloudCover 0.92`, `overcastColor '#6b727e'`,
+`sunVisibility 0.04` and a lightened scud layer under it (560 sprites at `#8a93a3`); the old
+near-black sprites read as holes punched through the ceiling.
+
 `starStrength` (default 0) adds a procedural star field to the same shader: the ray direction is
 quantised into a 260-unit jittered cell grid and a hash gates ~0.18 % of cells, so the field is
 stable as the camera turns, needs no texture and uploads no per-frame uniform. Density and brightness
@@ -1122,8 +1132,12 @@ point/normal) for the impact-side items only.
   +15 z. Budget answer: both cast shadows, but at 512² and only on this map — CSM keeps the only sun
   cascades and no third caster is added. 280 cd, 0.32 rad, decay 1.3 puts two distinct pools on the
   ground at 8–35 m; at 620 cd they merged into one blown-out blob.
-- Pre-storm overcast: a cloud-cover parameter on the sky dome plus `sunVisibility` and the existing
-  cloud layer, as new `mapsConfig.js` fields.
+- Pre-storm overcast (shipped 2026-12-04 on Storm Front): `cloudCover` / `overcastColor` /
+  `overcastOpacity` on the dome, `sunVisibility` pulled to 0.04 so the disc is gone before the rain,
+  and the map's own scud layer retuned to `#8a93a3` at 0.5 opacity so it reads under the ceiling
+  rather than punching dark holes in it. Sun intensity stays at 0.9 for terrain shading (the dome's
+  `sunVisibility` does not touch CSM); ambient 1.0, environment 0.85 and exposure 1.52 keep the rock
+  readable. Verified: deck drifts between frames, stars/sun hidden behind it, 10 arenas clean.
 
 Order inside this phase, if it is ever opened: A → B → D → C → E. D and A are cheap and always
 visible; C needs new hooks; E needs CSM and a light-budget answer.

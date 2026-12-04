@@ -409,8 +409,9 @@ haze), D (visor optics, FLIR/NVG, damage glitch, lead pipper) and E's golden-hou
 - **E. Lighting moods** — [x] golden hour for Canyon Desert (2026-12-02): ≈11° sun, contrast pass,
       long CSM shadows; [x] night + drone searchlights for Bioluminescent Jungle (2026-12-04):
       procedural star field, pale moon at 0.5, fill cut to 0.22, twin 512 px spot shadow maps on the
-      airframe (the only shadow casters besides CSM);
-      [ ] pre-storm overcast sky
+      airframe (the only shadow casters besides CSM); [x] pre-storm overcast on Storm Front
+      (2026-12-04): `cloudCover` deck on the sky dome, `sunVisibility 0.04`, scud layer lightened so
+      it no longer reads as holes in the ceiling
 
 ### Deferred / do not start
 - Multiplayer, backend, accounts, leaderboards beyond `localStorage`

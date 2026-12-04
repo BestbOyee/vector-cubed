@@ -229,13 +229,16 @@ function generateProps(scene, THREE_, getHeightAt, noise2D) {
 // with an exposure flash. App reads the optional `flash` value from the module.
 function generateAtmosphere(scene) {
   const rain = createParticleField({ type: 'rain', color: '#c3d8e4', count: 2200, size: 9 });
+  // The dome now draws the overcast ceiling, so this layer is the scud beneath
+  // it: lighter and softer than the old near-black storm blobs, which read as
+  // holes punched through the deck.
   const clouds = createCloudLayer({
     count: 560,
-    color: '#4a505c',
-    opacity: 0.75,
-    baseY: 55,
-    spreadY: 55,
-    size: 18,
+    color: '#8a93a3',
+    opacity: 0.5,
+    baseY: 48,
+    spreadY: 42,
+    size: 22,
   });
   const lightning = createLightningFlash({ color: '#dbeafe' });
 

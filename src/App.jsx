@@ -398,6 +398,9 @@ export default function App() {
       sunVisibility: selectedMap.sunVisibility ?? 1,
       sunSize: selectedMap.sunSize ?? 1.5,
       starStrength: selectedMap.starStrength ?? 0,
+      cloudCover: selectedMap.cloudCover ?? 0,
+      cloudOpacity: selectedMap.overcastOpacity ?? 0.92,
+      cloudColor: selectedMap.overcastColor ?? '#5b636f',
     });
     scene.add(skyDome.mesh);
 
@@ -1072,6 +1075,7 @@ export default function App() {
       const strobeOn = strobePhase < 0.055 || (strobePhase > 0.16 && strobePhase < 0.215);
       strobeMat.color.copy(STROBE_COLOR).multiplyScalar(strobeOn ? 1 : 0.06);
 
+      skyDome.update(elapsed);
       activeMapBuilt.atmosphere.update(delta, elapsed, physics.position);
       // Modules that own lightning expose a 0..1 flash value; apply the same
       // brief exposure kick the global weather used to provide.

@@ -29,8 +29,40 @@ uniform float uExponent;
 uniform float uSunVisibility;
 uniform float uSunSize;
 uniform float uStarStrength;
+uniform float uCloudCover;
+uniform float uCloudOpacity;
+uniform vec3 uCloudColor;
+uniform float uTime;
 
 varying vec3 vSkyDirection;
+
+float hash21( vec2 p ) {
+  p = fract( p * vec2( 123.34, 456.21 ) );
+  p += dot( p, p + 45.32 );
+  return fract( p.x * p.y );
+}
+
+float valueNoise( vec2 p ) {
+  vec2 i = floor( p );
+  vec2 f = fract( p );
+  f = f * f * ( 3.0 - 2.0 * f );
+  float a = hash21( i );
+  float b = hash21( i + vec2( 1.0, 0.0 ) );
+  float c = hash21( i + vec2( 0.0, 1.0 ) );
+  float d = hash21( i + vec2( 1.0, 1.0 ) );
+  return mix( mix( a, b, f.x ), mix( c, d, f.x ), f.y );
+}
+
+float cloudFbm( vec2 p ) {
+  float value = 0.0;
+  float amplitude = 0.5;
+  for ( int i = 0; i < 4; i++ ) {
+    value += amplitude * valueNoise( p );
+    p *= 2.07;
+    amplitude *= 0.5;
+  }
+  return value;
+}
 
 float hash13( vec3 p ) {
   p = fract( p * 0.1031 );
@@ -88,11 +120,30 @@ void main() {
   float disc = smoothstep(cos(discRadius), cos(discRadius * 0.82), sunDot);
   sky += uSunColor * disc * 5.0 * uSunVisibility;
 
+  // Overcast deck: the ray direction is projected onto a plane overhead so the
+  // fbm masses stretch toward the horizon and converge at the zenith instead of
+  // sliding around like a sphere-mapped texture. Cover is a threshold on the
+  // noise, so uCloudCover reads as "fraction of sky buried" and the sun disc
+  // and halo disappear underneath it rather than needing separate masking.
+  float cover = 0.0;
+  if ( uCloudCover > 0.001 ) {
+    vec2 cloudUv = dir.xz / max( dir.y * 0.9 + 0.28, 0.06 ) * 0.55;
+    cloudUv += vec2( uTime * 0.0045, uTime * 0.0018 );
+    float n = cloudFbm( cloudUv * 1.4 );
+    float threshold = mix( 0.86, 0.24, uCloudCover );
+    cover = smoothstep( threshold, threshold + 0.2, n );
+
+    // Lit from the sun's azimuth: a weak silver lining, not a second sky.
+    float sunFace = pow( max( dot( dir, sunDir ), 0.0 ), 1.5 );
+    vec3 deck = mix( uCloudColor * 1.4, uCloudColor * 2.1 + uSunColor * 0.1, sunFace * 0.7 + 0.15 * height );
+    sky = mix( sky, deck, cover * uCloudOpacity );
+  }
+
   // Stars ride the same dome, tinted slightly blue and brighter toward zenith
-  // where there is less horizon haze to drown them.
+  // where there is less horizon haze to drown them. Cloud buries them.
   float stars = starField( dir );
   vec3 starColor = mix( vec3( 0.72, 0.82, 1.0 ), vec3( 1.0, 0.98, 0.94 ), hash13( floor( dir * 260.0 ) + 71.0 ) );
-  sky += starColor * stars * 2.0 * uStarStrength;
+  sky += starColor * stars * 2.0 * uStarStrength * ( 1.0 - cover * uCloudOpacity );
 
   gl_FragColor = vec4(sky, 1.0);
 
@@ -112,6 +163,9 @@ export function buildSkyDome({
   sunVisibility = 1,
   sunSize = 1.5,
   starStrength = 0,
+  cloudCover = 0,
+  cloudOpacity = 0.92,
+  cloudColor = '#5b636f',
 } = {}) {
   const geometry = new THREE.SphereGeometry(radius, 48, 24);
 
@@ -127,6 +181,10 @@ export function buildSkyDome({
       uSunVisibility: { value: sunVisibility },
       uSunSize: { value: sunSize },
       uStarStrength: { value: starStrength },
+      uCloudCover: { value: cloudCover },
+      uCloudOpacity: { value: cloudOpacity },
+      uCloudColor: { value: new THREE.Color(cloudColor) },
+      uTime: { value: 0 },
     },
     vertexShader: SKY_VERTEX_SHADER,
     fragmentShader: SKY_FRAGMENT_SHADER,
@@ -139,10 +197,14 @@ export function buildSkyDome({
   mesh.renderOrder = -1000;
   mesh.frustumCulled = false;
 
+  function update(elapsed) {
+    material.uniforms.uTime.value = elapsed;
+  }
+
   function dispose() {
     geometry.dispose();
     material.dispose();
   }
 
-  return { mesh, dispose };
+  return { mesh, update, dispose };
 }
