@@ -205,8 +205,16 @@ Controls: `W/S` throttle, `↑/↓` pitch, `←/→` roll, `A/D` yaw, `Shift` bo
   patch 1.5–2.6 m across, lifted as a whole above the highest ground under it (snapping each vertex
   folded the patch into hard black bars), aged in the shader from a spawn timestamp over 3 s and
   alpha-blended from hot orange to near-black. All 24 slots are one draw call and the buffers upload
-  only on a hit, never per frame. Prop, enemy and player hits get a 0.22 s flare from the same pool
+  only on a hit, never per frame.   Prop, enemy and player hits get a 0.22 s flare from the same pool
   instead, since a scorch on an invisible collision sphere would float.
+- Target hits spawn a pooled hex shield flash: eight billboarded quads in one batched mesh, additive,
+  a hex cell grid plus an expanding ring, 0.35 s. Player-hull hits are cyan and enemy hits red. The
+  player's damage event now carries optional `point`/`normal` alongside `{ kind, amount, angle }`, so
+  VFX can anchor to the real surface without changing the HUD contract or its timings.
+- Enemy deaths break the hull into six pooled shards (18 meshes sharing one geometry/material) that
+  spin, fall under gravity, stop at terrain height and shrink away after 4 s, plus four soft smoke
+  puffs from one batched billboarded mesh (1.4 s). The kill burst's points now use a soft round
+  sprite; the old square points read as orange blocks at chase distance.
 - Hazards: `{x,z,radius}` zones damage 10 HP per 0.5 s within 6 m of the local terrain height.
   Volcanic registers 49 zones along its lava channel; every other module returns `[]`.
 - Collision damage is applied from the peak surface-normal impact speed per frame; the post-hit
@@ -744,6 +752,15 @@ uncapped, i.e. ~170 fps, inside a 60 fps budget with room for the map rebuilds.
   vertical walls that read as hard black bars; the shipped version lifts the whole flat patch clear
   of the highest sampled ground instead.
 
+- Shield ripples and multi-part enemy death (2026-12-03, Phase 6 B): any target hit spawns a pooled
+  hex shield flash (eight billboarded quads, one draw call, 0.35 s, cyan on the player hull / red on
+  an enemy), and kills break into six pooled hull shards (spin, gravity, terrain stop, 4 s) plus four
+  soft smoke puffs. The kill burst's points got a soft sprite because they read as orange squares at
+  chase distance. Verified on Canyon: ripples on both an enemy hit and a player hit 2 m from the
+  hull, shards burst and all six rest by 2.6 s, pool hidden after 4 s, no console errors. Also fixed
+  a segment/sphere bug found in this QA: a sphere behind the bolt clamped a negative entry time to 0
+  and swallowed shots at the segment start; a 12 m shot at a 20 HP enemy now records the kill.
+
 - Hero drone (2026-12-03, Phase 6 A): procedural carbon weave plus a define-gated fresnel edge-wear
   term on the chassis, throttle-faded rotor blur discs with baked tip rings, per-motor heat glow that
   only blooms once actually hot, nav/strobe LEDs with no lights, nacelle pivots for arm flex and a
@@ -911,10 +928,11 @@ bigger than "juice" and several items depend on Phase 2's projectile resolution 
 **Exit criteria:** stable 60 fps at 1080p on integrated graphics; map switching leaks nothing;
 `App.jsx` under ~300 lines; HUD updates ≤ 10 Hz.
 
-### Phase 6 — Presentation backlog (A, B and E's golden hour shipped; rest unscheduled)
+### Phase 6 — Presentation backlog (A, B and E's golden hour shipped; C and D remain)
 
-Came out of a presentation review on 2026-12-02. A (hero drone), B's bolts, pooled bolt lights,
-muzzle flash and impact decals, and E's golden-hour preset landed on 2026-12-03; the rest is still unscheduled. Every item obeys rule 1 (procedural only), rule 3 (yaw-only
+Came out of a presentation review on 2026-12-02. A (hero drone), all of B (bolts, pooled bolt
+lights, muzzle flash, impact decals, shield ripple, multi-part death) and E's golden-hour preset
+landed on 2026-12-03; C and D are unscheduled. Every item obeys rule 1 (procedural only), rule 3 (yaw-only
 chase look-at), the `#define`-gated shader rule, per-map `mapsConfig.js` data, and disposal with the
 map or drone. Sizes: **S** one sitting, **M** several, **L** multi-session.
 
@@ -963,11 +981,12 @@ point/normal) for the impact-side items only.
   hot orange to char over 3 s in the shader (no per-frame upload). Terrain hits only — prop, shield
   and player hits use a 0.22 s flare from the same pool, because decals on invisible collision
   spheres would float. Instanced props would need per-instance UV work for little gain.
-- Shield hex ripple: an energy-sphere shader flash at the hit point. It needs the hit point/normal on
-the damage event, so the `{kind, amount, angle}` HUD contract grows optional `point`/`normal` fields
-(keep the existing fields and the 200 ms/900 ms timings intact).
-- Multi-part enemy death: 4–6 pooled hull fragments with spin, gravity and a terrain stop, plus
-  short smoke ribbons — replacing the instant hide/respawn.
+- Shield hex ripple (shipped 2026-12-03): a batched, billboarded hex-grid flash at the hit point,
+  expanding over 0.35 s, cyan on the player hull and red on enemies. The damage event grew optional
+  `point`/`normal` fields; `{kind, amount, angle}` and the 200 ms/900 ms HUD timings are unchanged.
+- Multi-part enemy death (shipped 2026-12-03): six pooled hull shards with spin, gravity and a
+  terrain stop, plus short soft smoke puffs — replacing the instant hide. The kill burst also moved
+  from square points to a soft sprite.
 
 **C. Surface reactions (M).**
 

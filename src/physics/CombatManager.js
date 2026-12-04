@@ -43,6 +43,21 @@ const DECAL_GRID = 3;
 const DECAL_VERTS = DECAL_GRID * DECAL_GRID;
 const DECAL_LIFT = 0.08;
 
+// Shield hit flashes: eight billboarded hex-grid quads from one batched mesh.
+// A hit writes four vertices; age and expansion are driven by uTime.
+const SHIELD_RIPPLE_COUNT = 8;
+const SHIELD_RIPPLE_LIFE = 0.35;
+const ENEMY_SHIELD_SIZE = 5.2;
+const PLAYER_SHIELD_SIZE = 4.2;
+
+// Enemy deaths break into pooled shards and a short smoke batch. Both are
+// capped and reused, so a long session cannot grow the scene.
+const FRAGMENT_COUNT = 18;
+const FRAGMENT_PER_DEATH = 6;
+const FRAGMENT_LIFE = 4.0;
+const SMOKE_PUFF_COUNT = 12;
+const SMOKE_PUFF_LIFE = 1.4;
+
 // Every stage must expose the same attribute set for mergeGeometries to work.
 function withStage(geometry, stage) {
   const count = geometry.attributes.position.count;
@@ -246,6 +261,227 @@ function createMuzzleFlash() {
   mesh.visible = false;
   mesh.frustumCulled = false;
   return mesh;
+}
+
+// Hex-grid shield flash at a hit point. The quad is billboarded in the vertex
+// shader from a world-space centre, so no per-frame matrix work and one draw
+// call for every live ripple.
+function createShieldRipples(count) {
+  const positions = new Float32Array(count * 4 * 3);
+  const uvs = new Float32Array(count * 4 * 2);
+  const birth = new Float32Array(count * 4);
+  const life = new Float32Array(count * 4);
+  const sizes = new Float32Array(count * 4);
+  const seeds = new Float32Array(count * 4);
+  const colors = new Float32Array(count * 4 * 3);
+  const indices = [];
+
+  const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+  for (let i = 0; i < count; i++) {
+    const base = i * 4;
+    corners.forEach(([cu, cv], v) => {
+      uvs[(base + v) * 2] = cu;
+      uvs[(base + v) * 2 + 1] = cv;
+    });
+    indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  const dynamic = (array, size) => new THREE.BufferAttribute(array, size).setUsage(THREE.DynamicDrawUsage);
+  geometry.setAttribute('position', dynamic(positions, 3));
+  geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geometry.setAttribute('aBirth', dynamic(birth, 1));
+  geometry.setAttribute('aLife', dynamic(life, 1));
+  geometry.setAttribute('aSize', dynamic(sizes, 1));
+  geometry.setAttribute('aSeed', dynamic(seeds, 1));
+  geometry.setAttribute('aColor', dynamic(colors, 3));
+  geometry.setIndex(indices);
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e6);
+
+  const material = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+    },
+    vertexShader: `
+      uniform float uTime;
+      attribute float aBirth;
+      attribute float aLife;
+      attribute float aSize;
+      attribute float aSeed;
+      attribute vec3 aColor;
+      varying vec2 vUv;
+      varying float vAge;
+      varying float vAlive;
+      varying float vSeed;
+      varying vec3 vColor;
+
+      void main() {
+        vUv = uv;
+        vAge = aLife > 0.0 ? clamp((uTime - aBirth) / aLife, 0.0, 1.0) : 1.0;
+        vAlive = aLife > 0.0 ? 1.0 : 0.0;
+        vSeed = aSeed;
+        vColor = aColor;
+
+        // Billboard: centre stays world-anchored, the quad grows in view space.
+        vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+        mvPosition.xy += uv * aSize;
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: `
+      varying vec2 vUv;
+      varying float vAge;
+      varying float vAlive;
+      varying float vSeed;
+      varying vec3 vColor;
+
+      float hexDist(vec2 p) {
+        p = abs(p);
+        return max(p.x, p.x * 0.5 + p.y * 0.8660254);
+      }
+
+      void main() {
+        if (vAlive < 0.5) discard;
+
+        vec2 p = vUv;
+        float r = length(p);
+
+        // Hex cells over the shield face.
+        vec2 uv = p * 4.0 + vSeed * 7.0;
+        vec2 cellSize = vec2(1.0, 1.7320508);
+        vec2 halfCell = cellSize * 0.5;
+        vec2 a = mod(uv, cellSize) - halfCell;
+        vec2 b = mod(uv - halfCell, cellSize) - halfCell;
+        vec2 gv = dot(a, a) < dot(b, b) ? a : b;
+        float edge = smoothstep(0.38, 0.5, hexDist(gv));
+
+        // Ring expands across the face while the hit core fades.
+        float ring = exp(-pow((r - vAge * 0.95) / 0.10, 2.0));
+        float core = exp(-pow(r / 0.18, 2.0)) * (1.0 - vAge);
+        float fade = 1.0 - smoothstep(0.75, 1.0, r);
+        float alpha = ((1.0 - edge) * (0.18 + ring * 0.9) + core * 0.8) * fade * (1.0 - vAge);
+        vec3 color = vColor * (0.5 + ring * 1.8 + core * 2.2);
+
+        gl_FragColor = vec4(color, alpha);
+      }
+    `,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.name = 'shield-ripples';
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 4;
+
+  return { mesh, geometry, material, positions, birth, life, sizes, seeds, colors };
+}
+
+// Smoke puffs for an enemy death: one batched mesh of billboarded quads that
+// rise and fade. Dark alpha, not additive, so they read against bright sky.
+function createSmokePuffs(count) {
+  const positions = new Float32Array(count * 4 * 3);
+  const uvs = new Float32Array(count * 4 * 2);
+  const birth = new Float32Array(count * 4);
+  const life = new Float32Array(count * 4);
+  const sizes = new Float32Array(count * 4);
+  const seeds = new Float32Array(count * 4);
+  const indices = [];
+
+  const corners = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+  for (let i = 0; i < count; i++) {
+    const base = i * 4;
+    corners.forEach(([cu, cv], v) => {
+      uvs[(base + v) * 2] = cu;
+      uvs[(base + v) * 2 + 1] = cv;
+    });
+    indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  const dynamic = (array, size) => new THREE.BufferAttribute(array, size).setUsage(THREE.DynamicDrawUsage);
+  geometry.setAttribute('position', dynamic(positions, 3));
+  geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geometry.setAttribute('aBirth', dynamic(birth, 1));
+  geometry.setAttribute('aLife', dynamic(life, 1));
+  geometry.setAttribute('aSize', dynamic(sizes, 1));
+  geometry.setAttribute('aSeed', dynamic(seeds, 1));
+  geometry.setIndex(indices);
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e6);
+
+  const material = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+    },
+    vertexShader: `
+      uniform float uTime;
+      attribute float aBirth;
+      attribute float aLife;
+      attribute float aSize;
+      attribute float aSeed;
+      varying vec2 vUv;
+      varying float vAge;
+      varying float vAlive;
+      varying float vSeed;
+
+      void main() {
+        vUv = uv;
+        vAge = aLife > 0.0 ? clamp((uTime - aBirth) / aLife, 0.0, 1.0) : 1.0;
+        vAlive = aLife > 0.0 ? 1.0 : 0.0;
+        vSeed = aSeed;
+
+        vec3 centre = position;
+        centre.y += vAge * 2.8;
+        vec4 mvPosition = modelViewMatrix * vec4(centre, 1.0);
+        mvPosition.xy += uv * aSize * mix(0.55, 1.9, vAge);
+        gl_Position = projectionMatrix * mvPosition;
+      }
+    `,
+    fragmentShader: `
+      varying vec2 vUv;
+      varying float vAge;
+      varying float vAlive;
+      varying float vSeed;
+
+      void main() {
+        if (vAlive < 0.5) discard;
+        float r = length(vUv);
+        float n = 0.72 + 0.28 * sin(vSeed * 31.0 + vUv.x * 5.0 + vUv.y * 7.0);
+        float alpha = pow(max(0.0, 1.0 - r), 1.6) * n * (1.0 - vAge) * 0.85;
+        vec3 color = mix(vec3(0.11, 0.09, 0.08), vec3(0.025, 0.024, 0.022), vAge);
+        gl_FragColor = vec4(color, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.name = 'death-smoke';
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 3;
+
+  return { mesh, geometry, material, positions, birth, life, sizes, seeds };
+}
+
+// Soft round sprite for the existing kill burst. The plain square points read
+// as orange blocks at chase distance.
+function createSoftSprite() {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  const gradient = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gradient.addColorStop(0, 'rgba(255,255,255,1)');
+  gradient.addColorStop(0.4, 'rgba(255,255,255,0.65)');
+  gradient.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 64, 64);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
 }
 
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
@@ -461,6 +697,63 @@ export class CombatManager {
     this.decalColors = decals.colors;
     this.decalCursor = 0;
     this.scene.add(this.decalMesh);
+
+    const ripples = createShieldRipples(SHIELD_RIPPLE_COUNT);
+    this.shieldMesh = ripples.mesh;
+    this.shieldGeometry = ripples.geometry;
+    this.shieldMaterial = ripples.material;
+    this.shieldPositions = ripples.positions;
+    this.shieldBirth = ripples.birth;
+    this.shieldLife = ripples.life;
+    this.shieldSizes = ripples.sizes;
+    this.shieldSeeds = ripples.seeds;
+    this.shieldColors = ripples.colors;
+    this.shieldCursor = 0;
+    this.playerShieldColor = new THREE.Color('#7dd3fc');
+    this.scene.add(this.shieldMesh);
+
+    const smoke = createSmokePuffs(SMOKE_PUFF_COUNT);
+    this.smokeMesh = smoke.mesh;
+    this.smokeGeometry = smoke.geometry;
+    this.smokeMaterial = smoke.material;
+    this.smokePositions = smoke.positions;
+    this.smokeBirth = smoke.birth;
+    this.smokeLife = smoke.life;
+    this.smokeSizes = smoke.sizes;
+    this.smokeSeeds = smoke.seeds;
+    this.smokeCursor = 0;
+    this.scene.add(this.smokeMesh);
+    this.explosionSprite = createSoftSprite();
+
+    // Hull shards are one shared geometry/material and a capped mesh pool; a
+    // death only re-arms six of them and hides them again after a few seconds.
+    this.fragmentGeometry = new THREE.TetrahedronGeometry(0.48, 0);
+    this.fragmentGeometry.scale(1, 0.6, 1.25);
+    this.fragmentMaterial = new THREE.MeshStandardMaterial({
+      color: '#3b4657',
+      metalness: 0.55,
+      roughness: 0.45,
+      emissive: '#7f1d1d',
+      emissiveIntensity: 0.3,
+    });
+    this.fragments = [];
+    this.fragmentCursor = 0;
+    for (let i = 0; i < FRAGMENT_COUNT; i++) {
+      const mesh = new THREE.Mesh(this.fragmentGeometry, this.fragmentMaterial);
+      mesh.castShadow = true;
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.fragments.push({
+        mesh,
+        active: false,
+        rest: false,
+        age: 0,
+        life: FRAGMENT_LIFE,
+        baseScale: 1,
+        velocity: new THREE.Vector3(),
+        spin: new THREE.Vector3(),
+      });
+    }
 
     this.explosions = [];
     this.enemies = [];
@@ -726,8 +1019,13 @@ export class CombatManager {
     const c = ox * ox + oy * oy + oz * oz - radius * radius;
     const disc = b * b - segSq * c;
     if (disc <= 0) return -1;
-    // Starting inside the sphere counts as an immediate hit.
-    return Math.max(0, (-b - Math.sqrt(disc)) / segSq);
+
+    const entry = (-b - Math.sqrt(disc)) / segSq;
+    if (entry >= 0) return entry;
+    // A negative entry is only a hit if the segment starts inside the sphere.
+    // Clamping every negative root to 0 would let colliders behind the bolt
+    // swallow shots at the start of the segment.
+    return c <= 0 ? 0 : -1;
   }
 
   // Sweep one frame of travel against terrain, prop spheres, enemies and the
@@ -922,6 +1220,135 @@ export class CombatManager {
     attributes.aColor.needsUpdate = true;
   }
 
+  // Enemy death: break the hull into spinning shards that fall, stop on the
+  // terrain and shrink away, plus a few smoke puffs. Called from the kill
+  // branch, so a respawn never inherits debris.
+  _spawnHullFragments(pos) {
+    for (let i = 0; i < FRAGMENT_PER_DEATH; i++) {
+      const f = this.fragments[this.fragmentCursor];
+      this.fragmentCursor = (this.fragmentCursor + 1) % FRAGMENT_COUNT;
+
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 3.5 + Math.random() * 6.5;
+      f.active = true;
+      f.rest = false;
+      f.age = 0;
+      f.life = FRAGMENT_LIFE;
+      f.baseScale = 0.55 + Math.random() * 0.8;
+      f.mesh.visible = true;
+      f.mesh.scale.setScalar(f.baseScale);
+      f.mesh.position.set(
+        pos.x + (Math.random() - 0.5) * 1.6,
+        pos.y + (Math.random() - 0.5) * 0.5,
+        pos.z + (Math.random() - 0.5) * 1.6
+      );
+      f.mesh.rotation.set(Math.random() * 6.28, Math.random() * 6.28, Math.random() * 6.28);
+      f.velocity.set(Math.cos(angle) * speed, 2.5 + Math.random() * 4.5, Math.sin(angle) * speed);
+      f.spin.set(
+        (Math.random() - 0.5) * 14,
+        (Math.random() - 0.5) * 14,
+        (Math.random() - 0.5) * 14
+      );
+    }
+
+    this._spawnDeathSmoke(pos);
+  }
+
+  _spawnDeathSmoke(pos) {
+    for (let i = 0; i < 4; i++) {
+      const slot = this.smokeCursor;
+      this.smokeCursor = (slot + 1) % SMOKE_PUFF_COUNT;
+      const base = slot * 4;
+      const seed = Math.random();
+      const size = 1.4 + Math.random() * 1.0;
+      const cx = pos.x + (Math.random() - 0.5) * 1.8;
+      const cy = pos.y + (Math.random() - 0.5) * 1.2;
+      const cz = pos.z + (Math.random() - 0.5) * 1.8;
+
+      for (let v = 0; v < 4; v++) {
+        const vi = base + v;
+        const pi = vi * 3;
+        this.smokePositions[pi] = cx;
+        this.smokePositions[pi + 1] = cy;
+        this.smokePositions[pi + 2] = cz;
+        this.smokeBirth[vi] = this.boltTime;
+        this.smokeLife[vi] = SMOKE_PUFF_LIFE;
+        this.smokeSizes[vi] = size;
+        this.smokeSeeds[vi] = seed;
+      }
+    }
+
+    const attributes = this.smokeGeometry.attributes;
+    attributes.position.needsUpdate = true;
+    attributes.aBirth.needsUpdate = true;
+    attributes.aLife.needsUpdate = true;
+    attributes.aSize.needsUpdate = true;
+    attributes.aSeed.needsUpdate = true;
+  }
+
+  _updateFragments(delta) {
+    for (const f of this.fragments) {
+      if (!f.active) continue;
+      f.age += delta;
+
+      if (!f.rest) {
+        f.velocity.y -= 9.81 * delta;
+        f.mesh.position.addScaledVector(f.velocity, delta);
+        f.mesh.rotation.x += f.spin.x * delta;
+        f.mesh.rotation.y += f.spin.y * delta;
+        f.mesh.rotation.z += f.spin.z * delta;
+
+        const ground = this.getGroundHeight(f.mesh.position.x, f.mesh.position.z) + 0.14;
+        if (f.mesh.position.y <= ground) {
+          f.mesh.position.y = ground;
+          f.rest = true;
+        }
+      }
+
+      const remaining = f.life - f.age;
+      if (remaining < 0.6) {
+        f.mesh.scale.setScalar(f.baseScale * Math.max(0.001, remaining / 0.6));
+      }
+      if (remaining <= 0) {
+        f.active = false;
+        f.mesh.visible = false;
+      }
+    }
+  }
+
+  // One batched hex shield flash at a hit point: cyan on the player hull, red
+  // on an enemy. Kept separate from the scorch pool because it is additive and
+  // billboarded rather than surface-aligned.
+  _spawnShieldRipple(point, color, size) {
+    const slot = this.shieldCursor;
+    this.shieldCursor = (slot + 1) % SHIELD_RIPPLE_COUNT;
+    const base = slot * 4;
+    const seed = Math.random();
+
+    for (let v = 0; v < 4; v++) {
+      const vi = base + v;
+      const pi = vi * 3;
+      this.shieldPositions[pi] = point.x;
+      this.shieldPositions[pi + 1] = point.y;
+      this.shieldPositions[pi + 2] = point.z;
+      this.shieldBirth[vi] = this.boltTime;
+      this.shieldLife[vi] = SHIELD_RIPPLE_LIFE;
+      this.shieldSizes[vi] = size;
+      this.shieldSeeds[vi] = seed;
+      this.shieldColors[pi] = color.r;
+      this.shieldColors[pi + 1] = color.g;
+      this.shieldColors[pi + 2] = color.b;
+    }
+
+    const attributes = this.shieldGeometry.attributes;
+    attributes.position.needsUpdate = true;
+    attributes.aBirth.needsUpdate = true;
+    attributes.aLife.needsUpdate = true;
+    attributes.aSize.needsUpdate = true;
+    attributes.aSeed.needsUpdate = true;
+    attributes.aColor.needsUpdate = true;
+  }
+
   // ------------------------------------------------------------
   // Fire Enemy Laser — now with real spread/inaccuracy
   // ------------------------------------------------------------
@@ -976,11 +1403,15 @@ export class CombatManager {
     return THREE.MathUtils.radToDeg(Math.atan2(right, forward));
   }
 
-  _recordDamage(kind, amount, worldDir, playerYaw) {
+  // `point`/`normal` are optional and additive: the HUD contract stays
+  // { kind, amount, angle }, while VFX can anchor to the actual hit surface.
+  _recordDamage(kind, amount, worldDir, playerYaw, point = null, normal = null) {
     this.pendingDamage.push({
       kind,
       amount,
-      angle: this._damageAngle(worldDir, playerYaw)
+      angle: this._damageAngle(worldDir, playerYaw),
+      point: point ? point.clone() : null,
+      normal: normal ? normal.clone() : null,
     });
   }
 
@@ -1024,7 +1455,9 @@ export class CombatManager {
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     const mat = new THREE.PointsMaterial({
       color: '#fb923c',
-      size: 1.1,
+      size: 1.4,
+      map: this.explosionSprite,
+      alphaTest: 0.02,
       transparent: true,
       opacity: 1,
       blending: THREE.AdditiveBlending
@@ -1043,6 +1476,8 @@ export class CombatManager {
     this.playerBoltMat.uniforms.uTime.value = this.boltTime;
     this.enemyBoltMat.uniforms.uTime.value = this.boltTime;
     this.decalMaterial.uniforms.uTime.value = this.boltTime;
+    this.shieldMaterial.uniforms.uTime.value = this.boltTime;
+    this.smokeMaterial.uniforms.uTime.value = this.boltTime;
 
     // Muzzle flash: 60 ms, expanding and fading, read by App to pulse the arms.
     if (this.muzzleTimer > 0) {
@@ -1077,6 +1512,7 @@ export class CombatManager {
           const enemy = hit.target;
           enemy.health -= p.damage;
           hitRegistered = true;
+          this._spawnShieldRipple(hit.point, this.enemyLightColor, ENEMY_SHIELD_SIZE);
 
           if (enemy.health <= 0) {
             enemy.isDead = true;
@@ -1085,6 +1521,7 @@ export class CombatManager {
             this.kills += 1;
             this.score += 250;
             this.spawnExplosion(enemy.position);
+            this._spawnHullFragments(enemy.position);
           }
         } else if (hit.kind === 'player') {
           this.playerHealth = Math.max(0, this.playerHealth - p.damage);
@@ -1093,7 +1530,8 @@ export class CombatManager {
           const hitDir = p.source
             ? new THREE.Vector3().subVectors(p.source, playerPhysics.position)
             : hit.normal.clone().negate();
-          this._recordDamage('laser', p.damage, hitDir, playerPhysics.rotation.y);
+          this._recordDamage('laser', p.damage, hitDir, playerPhysics.rotation.y, hit.point, hit.normal);
+          this._spawnShieldRipple(hit.point, this.playerShieldColor, PLAYER_SHIELD_SIZE);
 
           if (this.playerHealth <= 0) {
             this.isPlayerDead = true;
@@ -1252,6 +1690,8 @@ export class CombatManager {
       }
     }
 
+    this._updateFragments(delta);
+
     // 5. Player Respawn
     if (this.isPlayerDead) {
       this.respawnTimer -= delta;
@@ -1302,6 +1742,17 @@ export class CombatManager {
     this.scene.remove(this.decalMesh);
     this.decalGeometry.dispose();
     this.decalMaterial.dispose();
+    this.scene.remove(this.shieldMesh);
+    this.shieldGeometry.dispose();
+    this.shieldMaterial.dispose();
+    this.scene.remove(this.smokeMesh);
+    this.smokeGeometry.dispose();
+    this.smokeMaterial.dispose();
+    this.explosionSprite.dispose();
+    this.fragments.forEach((f) => this.scene.remove(f.mesh));
+    this.fragmentGeometry.dispose();
+    this.fragmentMaterial.dispose();
+    this.fragments = [];
     this.projectiles = [];
     this.playerBoltPool = [];
     this.enemyBoltPool = [];

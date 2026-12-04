@@ -193,7 +193,8 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
 - Projectiles are swept from last frame's position to this frame's (terrain sampled + bisected, prop
   collider spheres, enemy 4.5 m, player 2.0 m) and resolve against the earliest contact. Do not go
   back to an endpoint distance test: at 135 m/s a bolt crosses ~2 m per frame and steps over ridges
-  and rocks.
+  and rocks. In the sphere test, a negative entry time is only a hit if the segment starts inside
+  the sphere — clamping every negative root to zero lets colliders behind the bolt swallow shots.
 - Impacts are pooled into one 24-slot decal mesh: a 3×3 patch lifted flat above the highest ground
   under it (never snap vertices individually — the fold reads as black bars), aged from a spawn
   timestamp so nothing uploads per frame, and alpha-blended from hot orange to char. Terrain gets the
@@ -362,13 +363,13 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 - [ ] Code-split `three` and lazy-load HUD; DPR and shadow caps; pause on tab hidden
 - [ ] Split `App.jsx` into `useWorld` / `useFlightLoop`; HUD updates ≤ 10 Hz
 
-### Phase 6 — Presentation backlog (A, B and E's golden hour shipped; rest unscheduled)
+### Phase 6 — Presentation backlog (A, B and E's golden hour shipped; C and D remain)
 
 Details, sizing and dependencies are in `docs/architecture.md` §6. Order inside the phase: A → B → D
 → C → E. Phase 2's swept projectile resolution landed with the B impact work, so the hit
-point/normal is now available. A (hero drone), B's two-stage bolts, pooled bolt lights, muzzle flash
-and impact decals, and E's golden-hour preset shipped on 2026-12-03; the rest of B–D and E are
-unstarted.
+point/normal is available. A (hero drone), all of B (two-stage bolts, pooled bolt lights, muzzle
+flash, impact decals, shield ripple, multi-part death) and E's golden-hour preset shipped on
+2026-12-03; C and D are unstarted.
 
 - **A. Hero drone** — [x] carbon-fibre chassis + edge wear (define-gated fresnel); [x] rotor blur
       discs (one shared material, tip ring baked in); [x] per-motor heat glow (visible only above 0.35
@@ -377,10 +378,10 @@ unstarted.
 - **B. Combat VFX** — [x] two-stage bolts in one material (core + plasma shell + 18 billboarded
       sparks, one premultiplied shader per team, one draw call per bolt); [x] three pooled bolt
       lights assigned nearest-first; [x] 60 ms muzzle flash (nose ball + front-arm glow, same
-      event as the bolt); [x] pooled impact scorch decals + 0.22 s flares (2026-12-03, with the
-      swept projectile resolution);
-      [ ] shield hex ripple (needs hit point/normal on the damage event);
-      [ ] multi-part enemy death
+      event as the bolt);       [x] pooled impact scorch decals + 0.22 s flares (2026-12-03, with the
+      swept projectile resolution); [x] hex shield ripple on target hits (batched, 0.35 s, damage
+      event carries optional point/normal); [x] multi-part enemy death (6 pooled shards with spin,
+      gravity and a terrain stop + soft smoke puffs)
 - **C. Surface reactions** — [ ] rotor downwash; [ ] water wake hook on module atmospheres;
       [ ] flora wind deflection; [ ] volcanic heat haze
 - **D. Visor HUD** — [ ] barrel distortion + edge fringing; [ ] damage glitch; [ ] FLIR/night vision
