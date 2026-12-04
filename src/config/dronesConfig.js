@@ -27,6 +27,7 @@ export const DRONES = [
     rotorCount: 4,
     hull: 1000,
     weapon: { name: 'Twin LMG', damage: 20, cooldown: 0.16, speed: 135 },
+    ability: { id: 'boost', name: 'Speed Boost', description: '+50% thrust for 4 s', cooldown: 12, duration: 4, thrust: 1.5 },
     bars: { speed: 60, armor: 40, agility: 70 },
   },
   {
@@ -44,6 +45,7 @@ export const DRONES = [
     rotorCount: 4,
     hull: 700,
     weapon: { name: 'Rapid Blasters', damage: 12, cooldown: 0.085, speed: 150 },
+    ability: { id: 'dash', name: 'Evasive Roll', description: 'Burst dash in the current direction', cooldown: 7, duration: 0.35, impulse: 24 },
     bars: { speed: 90, armor: 30, agility: 95 },
   },
   {
@@ -61,6 +63,7 @@ export const DRONES = [
     rotorCount: 6,
     hull: 1400,
     weapon: { name: 'Heavy Autocannon', damage: 34, cooldown: 0.28, speed: 120 },
+    ability: { id: 'shield', name: 'Energy Shield', description: '80% damage reduction for 4 s', cooldown: 16, duration: 4, scale: 0.2 },
     bars: { speed: 50, armor: 85, agility: 45 },
   },
   {
@@ -78,6 +81,7 @@ export const DRONES = [
     rotorCount: 4,
     hull: 900,
     weapon: { name: 'Plasma Burst', damage: 26, cooldown: 0.2, speed: 145 },
+    ability: { id: 'cloak', name: 'Cloaking Field', description: 'Invisible to hostiles for 4 s, breaks on firing', cooldown: 18, duration: 4 },
     bars: { speed: 80, armor: 35, agility: 85 },
   },
   {
@@ -95,6 +99,7 @@ export const DRONES = [
     rotorCount: 8,
     hull: 1800,
     weapon: { name: 'Dual Heavy Guns', damage: 40, cooldown: 0.32, speed: 125 },
+    ability: { id: 'repair', name: 'Emergency Repair', description: 'Restore 30% hull', cooldown: 30, duration: 0, heal: 0.3 },
     bars: { speed: 35, armor: 100, agility: 30 },
   },
   {
@@ -112,6 +117,7 @@ export const DRONES = [
     rotorCount: 6,
     hull: 1200,
     weapon: { name: 'Shock Ray', damage: 14, cooldown: 0.075, speed: 160 },
+    ability: { id: 'emp', name: 'EMP Blast', description: 'Stun hostiles within 55 m for 3 s', cooldown: 20, duration: 3, radius: 55 },
     bars: { speed: 55, armor: 70, agility: 55 },
   },
 ];

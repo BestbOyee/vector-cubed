@@ -653,8 +653,20 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   kill counter advances; level clears pay 150 + 100×(level−1); achievements pay once. `HUD` shows
   the mode, coin balance and live level/wave/remaining strip, and a menu button; the loadout tab lists
   only owned airframes.
+- **Abilities** (`src/game/AbilityManager.js`, key `F`): one effect per airframe, described entirely
+  by the `ability` block in `dronesConfig.js` — id, cooldown, duration and its parameters. The manager
+  only drives hooks that already existed or were added for it: `physics.abilityThrustMult` (boost),
+  a velocity impulse (dash), `combat.playerDamageScale` (shield), `combat.playerCloaked` plus a shot
+  counter that breaks the cloak on firing, an instant hull restore (repair), and
+  `combat.stunEnemies(duration, radius)` (EMP, which freezes AI and blocks its fire). Nothing else
+  branches on ability id; a new ability is one config block plus one `case`. The HUD draws a chip
+  with the ability name, `F` hint, active/ready/cooldown state and a charge bar.
 
-Verified 2026-12-04: shop purchase of Titan Hexacopter moved coins 5000 → 3800 and equipped it;
+Verified 2026-12-04 (abilities): `F` on the starter set `abilityThrustMult 1.5` for 4 s and the HUD
+chip reported ACTIVE with the cooldown ticking; shield set `playerDamageScale 0.2`; EMP froze three
+hostiles for ~2.6 s; cloak went true → false the frame a shot was fired; dash produced a 24 m/s
+impulse from rest; repair took hull 400 → 700 (30 % of 1000). Shop purchase of Titan Hexacopter moved
+coins 5000 → 3800 and equipped it;
 first real kill paid 10 + 50 (First Blood) = 60; campaign level 1 ran ACTIVE → wave 2 → EXTRACT →
 COMPLETE on landing, paying 150 + the Extracted award and writing `campaign.verdant = 1`; forced fail
 returned to the menu with run stats recorded; home paused the drone (identical position over 1.2 s);

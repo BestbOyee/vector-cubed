@@ -8,6 +8,7 @@ import { CombatManager } from './physics/CombatManager';
 import HUD from './components/HUD';
 import HomeScreen from './components/HomeScreen';
 import { CampaignRun } from './game/CampaignRun';
+import { AbilityManager } from './game/AbilityManager';
 import {
   buyDrone,
   clearProfile,
@@ -733,6 +734,10 @@ export default function App() {
       weapon: selectedDrone.weapon,
     });
 
+    // Airframe special ability (F): the manager mutates the existing physics and
+    // combat hooks, so no subsystem needs its own ability branches.
+    const abilityManager = new AbilityManager(physics, combatManager, selectedDrone.ability);
+
     // 7. Dynamic Drone Mesh Construction
     const droneGroup = new THREE.Group();
 
@@ -1018,6 +1023,9 @@ export default function App() {
       if (e.code === 'KeyE') {
         probeManager.ejectProbe(physics.position, physics.velocity, physics.rotation, 18);
       }
+      if (e.code === 'KeyF') {
+        abilityManager.trigger();
+      }
     };
     const handleKeyUp = (e) => { keys[e.code] = false; };
     const handleMouseDown = (e) => {
@@ -1159,6 +1167,7 @@ export default function App() {
         physics.rotation.y
       );
       probeManager.update(delta);
+      abilityManager.update(delta);
       const combatEvents = combatManager.update(delta, physics);
 
       // Kills pay out on the frame they happen; campaign pays more per hull the
@@ -1560,7 +1569,8 @@ export default function App() {
         hitMarker: combatEvents.hitRegistered,
         playerDamageFlash: combatEvents.playerHitRegistered || combatEvents.hazardHit || collisionHit,
         damageEvent: combatEvents.damageEvent,
-        radarEnemies: combatManager.getRadarEnemies()
+        radarEnemies: combatManager.getRadarEnemies(),
+        ability: abilityManager.snapshot()
       });
 
       // Project the lava channel for the heat-haze mask. The camera is final by

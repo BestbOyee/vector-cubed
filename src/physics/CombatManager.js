@@ -649,6 +649,12 @@ export class CombatManager {
     // Sandbox hostiles respawn forever; a campaign wave is finite and the run
     // manager decides when the next group arrives.
     this.autoRespawn = true;
+    // Ability hooks: a shield scales all incoming damage down, a cloak hides
+    // the player from enemy targeting, and every shot bumps a counter so a
+    // cloak can break the frame the player fires.
+    this.playerDamageScale = 1;
+    this.playerCloaked = false;
+    this.playerShotCount = 0;
     this.collisionMinSpeed = 8;
     this.collisionDamagePerMps = 6;
     // Damage recorded during a frame; drained by update() into one HUD event.
@@ -841,6 +847,8 @@ export class CombatManager {
       maxHealth: 60,
       // 1 = baseline; campaign waves can push individual hostiles faster.
       speedScale: 1,
+      // Set by an EMP: frozen and unable to fire until it ticks down.
+      stunTimer: 0,
       isDead: false,
       respawnTimer: 0,
       fireCooldown: 1.5 + Math.random() * 1.5,
@@ -869,6 +877,19 @@ export class CombatManager {
       enemy.respawnTimer = Infinity;
       enemy.mesh.visible = false;
     }
+  }
+
+  /** EMP Blast: freeze every live hostile inside `radius` for `duration`. */
+  stunEnemies(duration, radius) {
+    const origin = this._playerPosition ?? this.initialPlayerPosition;
+    let affected = 0;
+    for (const enemy of this.enemies) {
+      if (enemy.isDead) continue;
+      if (enemy.position.distanceTo(origin) > radius) continue;
+      enemy.stunTimer = Math.max(enemy.stunTimer, duration);
+      affected += 1;
+    }
+    return affected;
   }
 
   /**
@@ -902,6 +923,7 @@ export class CombatManager {
       enemy.patrolAngle = Math.random() * Math.PI * 2;
       enemy.patrolRadius = 35 + Math.random() * 20;
       enemy.speedScale = speed;
+      enemy.stunTimer = 0;
       enemy.fireCooldown = 1.2 + Math.random() * 1.5;
       enemy.mesh.position.copy(pos);
       enemy.mesh.visible = true;
@@ -1029,6 +1051,7 @@ export class CombatManager {
 
     this._spawnMuzzleFlash(spawnPos, boltVel);
     this.laserCooldown = this.playerWeapon.cooldown;
+    this.playerShotCount += 1;
     return true;
   }
 
@@ -1574,7 +1597,7 @@ export class CombatManager {
     const hitDir = impactNormal ? impactNormal.clone().multiplyScalar(-1) : null;
     this._recordDamage('collision', damage, hitDir, playerYaw);
 
-    this.playerHealth = Math.max(0, this.playerHealth - damage);
+    this.playerHealth = Math.max(0, this.playerHealth - Math.max(1, Math.round(damage * this.playerDamageScale)));
     if (this.playerHealth <= 0) {
       this.isPlayerDead = true;
       this.respawnTimer = 3.0;
@@ -1675,7 +1698,7 @@ export class CombatManager {
             this._spawnHullFragments(enemy.position);
           }
         } else if (hit.kind === 'player') {
-          this.playerHealth = Math.max(0, this.playerHealth - p.damage);
+          this.playerHealth = Math.max(0, this.playerHealth - Math.max(1, Math.round(p.damage * this.playerDamageScale)));
           playerHitRegistered = true;
 
           const hitDir = p.source
@@ -1729,7 +1752,7 @@ export class CombatManager {
       if (inHazard) {
         this.hazardDamageTimer -= delta;
         if (this.hazardDamageTimer <= 0) {
-          this.playerHealth = Math.max(0, this.playerHealth - 10);
+          this.playerHealth = Math.max(0, this.playerHealth - Math.max(1, Math.round(10 * this.playerDamageScale)));
           hazardHit = true;
           // Hazards damage from below the drone: no horizontal direction.
           this._recordDamage('hazard', 10, null, playerPhysics.rotation.y);
@@ -1768,10 +1791,18 @@ export class CombatManager {
         r.rotation.y += 35 * delta * (idx % 2 === 0 ? 1 : -1);
       });
 
+      // EMP: frozen in place, guns offline, rotors keep idling so the stun
+      // reads as a disabled machine rather than a paused object.
+      if (enemy.stunTimer > 0) {
+        enemy.stunTimer -= delta;
+        enemy.mesh.position.copy(enemy.position);
+        continue;
+      }
+
       const distToPlayer = enemy.position.distanceTo(playerPhysics.position);
       const playerIsHigh = playerPhysics.position.y > 28;
 
-      if (!this.isPlayerDead && distToPlayer < 140) {
+      if (!this.isPlayerDead && !this.playerCloaked && distToPlayer < 140) {
         const dirToPlayer = new THREE.Vector3().subVectors(playerPhysics.position, enemy.position).normalize();
 
         const targetRotationY = Math.atan2(dirToPlayer.x, dirToPlayer.z);

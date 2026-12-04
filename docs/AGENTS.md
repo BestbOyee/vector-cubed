@@ -225,6 +225,12 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   physics, combat and the run clock are skipped. Never tear the scene down to show the menu.
 - Economy numbers live in code, not the profile: kills pay 10 in sandbox and 20 + 10×level in a
   campaign, clears pay 150 + 100×(level−1), achievements pay once from `ACHIEVEMENTS`.
+- Airframe abilities are config plus a hook: `AbilityManager` may only touch `physics.abilityThrustMult`,
+  a one-shot velocity impulse, `combat.playerDamageScale`, `combat.playerCloaked`/`playerShotCount`,
+  a hull restore and `combat.stunEnemies`. Do not branch physics or combat on ability ids, and always
+  restore a timed effect when it expires, when the cloak breaks, and on world teardown (a new manager
+  is built per world, so the hooks start neutral). Key is `F`; cooldown/duration live in
+  `dronesConfig.js`.
 - The night map's twin `SpotLight`s are children of the drone group and cast shadows, so they add two
   512 px depth maps on top of CSM's three cascades — that is the entire extra light budget. Do not add
   a third shadow-casting light, and do not give searchlights their own per-frame aim code: the local

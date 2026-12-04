@@ -14,6 +14,7 @@ import {
   ShoppingCart,
   Trophy,
   X,
+  Zap,
 } from 'lucide-react';
 import { ACHIEVEMENTS } from '../game/profile';
 import { LEVELS_PER_MAP } from '../game/CampaignRun';
@@ -32,7 +33,9 @@ const CONTROLS = [
   ['P / I', 'Pitch'],
   ['SHIFT', 'Boost'],
   ['X', 'Brake'],
-  ['E', 'Cycle camera'],
+  ['E', 'Probe'],
+  ['F', 'Ability'],
+  ['C', 'Camera'],
   ['V', 'Visor mode'],
 ];
 
@@ -88,6 +91,20 @@ function DroneCard({ drone, profile, onBuy, onEquip }) {
       </div>
 
       <p className="text-[10px] leading-relaxed text-slate-400">{drone.description}</p>
+
+      <div className="rounded-md border border-cyan-500/20 bg-cyan-500/5 px-2 py-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="flex items-center gap-1 font-mono text-[8px] font-bold uppercase tracking-wider text-cyan-300">
+            <Zap className="h-2.5 w-2.5" /> {drone.ability.name}
+          </span>
+          <span className="font-mono text-[8px] uppercase tracking-wider text-slate-500">
+            {drone.ability.cooldown}s cd · F
+          </span>
+        </div>
+        <div className="mt-0.5 text-[9px] leading-snug text-slate-400">
+          {drone.ability.description}
+        </div>
+      </div>
 
       <div className="space-y-1.5">
         <StatBar label="Speed" value={drone.bars.speed} icon={Gauge} tone="text-cyan-400" />
@@ -368,6 +385,9 @@ export default function HomeScreen({
                     <>
                       <div className="mt-1.5 text-[12px] font-bold text-slate-100">
                         {drone.name}
+                      </div>
+                      <div className="mt-1 flex items-center gap-1 font-mono text-[8px] uppercase tracking-wider text-cyan-300">
+                        <Zap className="h-2.5 w-2.5" /> {drone.ability.name}
                       </div>
                       <div className="mt-2 space-y-1.5">
                         <StatBar label="Speed" value={drone.bars.speed} icon={Gauge} tone="text-cyan-400" />

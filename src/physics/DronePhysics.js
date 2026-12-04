@@ -40,6 +40,9 @@ export class DronePhysics {
     this.normalSampleDist = 0.5;
     this.arenaRadius = 390; // overridden per-map in App.jsx
     this.propColliders = [];
+    // Temporary thrust multiplier from the airframe's special ability. 1 is
+    // neutral; the Speed Boost ability raises it while active.
+    this.abilityThrustMult = 1;
   }
 
   setDroneProfile(profile) {
@@ -81,7 +84,7 @@ export class DronePhysics {
     const gravity = new THREE.Vector3(0, -9.81 * this.mass * gravityMultiplier * this.gravityScale, 0);
 
     // --- Vertical lift (world-space up, throttle-driven) ---
-    const liftMagnitude = this.throttle * this.maxThrust * 1.5;
+    const liftMagnitude = this.throttle * this.maxThrust * 1.5 * this.abilityThrustMult;
     const liftForce = new THREE.Vector3(0, liftMagnitude, 0);
 
     // --- Horizontal cruise thrust (with Boost modifier) ---
@@ -90,7 +93,7 @@ export class DronePhysics {
       effectiveCruiseFactor *= this.boostMultiplier;
     }
 
-    const cruiseMagnitude = this.maxThrust * effectiveCruiseFactor;
+    const cruiseMagnitude = this.maxThrust * effectiveCruiseFactor * this.abilityThrustMult;
     const cruiseVector = new THREE.Vector3(0, cruiseMagnitude, 0).applyEuler(this.rotation);
     cruiseVector.y = 0; // vertical handled entirely by liftForce above
     const horizontalThrustForce = cruiseVector;

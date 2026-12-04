@@ -27,6 +27,7 @@ const KEYBINDS = [
   ['SHIFT', 'BOOST'],
   ['X', 'BRAKE'],
   ['E', 'PROBE'],
+  ['F', 'ABILITY'],
   ['C', 'CAMERA'],
   ['V', 'VISOR'],
 ];
@@ -476,6 +477,41 @@ export default function HUD({
                   Beacon armed — land on the pad
                 </div>
               )}
+              {combatState.ability?.name && (
+                <div className="flex items-center justify-between gap-2 border-t border-slate-800/70 pt-1">
+                  <span
+                    className={`truncate font-mono text-[9px] font-bold uppercase tracking-wider ${
+                      combatState.ability.active
+                        ? 'text-emerald-300'
+                        : combatState.ability.ready
+                          ? 'text-cyan-300'
+                          : 'text-slate-500'
+                    }`}
+                  >
+                    {combatState.ability.name}
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1 font-mono text-[8px] uppercase tracking-wider text-slate-400">
+                    <span className="rounded border border-slate-700 bg-slate-900 px-1 py-px font-bold text-slate-200">
+                      F
+                    </span>
+                    {combatState.ability.active
+                      ? 'active'
+                      : combatState.ability.ready
+                        ? 'ready'
+                        : `${Math.ceil(combatState.ability.cooldownLeft)}s`}
+                  </span>
+                </div>
+              )}
+              <div className="h-0.5 overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className={`h-full transition-[width] duration-150 ${
+                    combatState.ability?.active ? 'bg-emerald-400' : 'bg-cyan-400/80'
+                  }`}
+                  style={{
+                    width: `${Math.round((combatState.ability?.active ? 1 : (combatState.ability?.charge ?? 1)) * 100)}%`,
+                  }}
+                />
+              </div>
             </div>
 
             <div className="space-y-2.5 p-3">
