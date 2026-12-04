@@ -28,8 +28,36 @@ uniform vec3 uSunDirection;
 uniform float uExponent;
 uniform float uSunVisibility;
 uniform float uSunSize;
+uniform float uStarStrength;
 
 varying vec3 vSkyDirection;
+
+float hash13( vec3 p ) {
+  p = fract( p * 0.1031 );
+  p += dot( p, p.yzx + 33.33 );
+  return fract( ( p.x + p.y ) * p.z );
+}
+
+// Sparse procedural stars: one candidate per jittered cell of the ray
+// direction, gated by a hash so only ~0.1 % of cells light up. No texture, no
+// per-frame uniform writes, and the field is stable as the camera turns.
+float starField( vec3 dir ) {
+  float up = smoothstep( 0.02, 0.30, dir.y );
+  if ( up <= 0.0 ) return 0.0;
+
+  vec3 p = dir * 260.0;
+  vec3 cell = floor( p );
+  if ( hash13( cell ) < 0.9982 ) return 0.0;
+
+  vec3 jitter = vec3( hash13( cell + 11.3 ), hash13( cell + 27.1 ), hash13( cell + 43.7 ) );
+  vec3 centre = cell + 0.5 + ( jitter - 0.5 ) * 0.8;
+  float d = length( p - centre );
+  float core = smoothstep( 0.55, 0.05, d );
+  float glow = smoothstep( 1.4, 0.0, d ) * 0.18;
+  float mag = 0.4 + 0.6 * hash13( cell + 5.9 );
+
+  return ( core + glow ) * mag * up;
+}
 
 void main() {
   vec3 dir = normalize(vSkyDirection);
@@ -60,6 +88,12 @@ void main() {
   float disc = smoothstep(cos(discRadius), cos(discRadius * 0.82), sunDot);
   sky += uSunColor * disc * 5.0 * uSunVisibility;
 
+  // Stars ride the same dome, tinted slightly blue and brighter toward zenith
+  // where there is less horizon haze to drown them.
+  float stars = starField( dir );
+  vec3 starColor = mix( vec3( 0.72, 0.82, 1.0 ), vec3( 1.0, 0.98, 0.94 ), hash13( floor( dir * 260.0 ) + 71.0 ) );
+  sky += starColor * stars * 2.0 * uStarStrength;
+
   gl_FragColor = vec4(sky, 1.0);
 
   #include <tonemapping_fragment>
@@ -77,6 +111,7 @@ export function buildSkyDome({
   sunColor = '#fff6e5',
   sunVisibility = 1,
   sunSize = 1.5,
+  starStrength = 0,
 } = {}) {
   const geometry = new THREE.SphereGeometry(radius, 48, 24);
 
@@ -91,6 +126,7 @@ export function buildSkyDome({
       uExponent: { value: exponent },
       uSunVisibility: { value: sunVisibility },
       uSunSize: { value: sunSize },
+      uStarStrength: { value: starStrength },
     },
     vertexShader: SKY_VERTEX_SHADER,
     fragmentShader: SKY_FRAGMENT_SHADER,

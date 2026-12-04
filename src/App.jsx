@@ -397,6 +397,7 @@ export default function App() {
       sunColor: selectedMap.dirLightColor,
       sunVisibility: selectedMap.sunVisibility ?? 1,
       sunSize: selectedMap.sunSize ?? 1.5,
+      starStrength: selectedMap.starStrength ?? 0,
     });
     scene.add(skyDome.mesh);
 
@@ -825,6 +826,34 @@ export default function App() {
       droneGroup.add(flame);
       return flame;
     });
+
+    // Twin searchlights for night arenas. They are children of the airframe, so
+    // the beams follow the drone with no per-frame code; each target is in the
+    // same local space, aimed forward and slightly down at the terrain ahead.
+    // Two 512 px spot shadow maps is the whole extra light budget — the sun
+    // still comes from CSM and no other light casts.
+    const searchlights = [];
+    if (selectedMap.searchlights) {
+      for (const side of [-1, 1]) {
+        const target = new THREE.Object3D();
+        // Aimed ~40° down so the pools land on the ground ahead at any altitude
+        // instead of shooting off over the treetops.
+        target.position.set(side * 4.2, -12, 15);
+        droneGroup.add(target);
+
+        const spot = new THREE.SpotLight('#dff2ff', 280, 120, 0.32, 0.55, 1.3);
+        spot.position.set(side * 0.9, -0.1, 0.5);
+        spot.target = target;
+        spot.castShadow = true;
+        spot.shadow.mapSize.set(512, 512);
+        spot.shadow.camera.near = 0.5;
+        spot.shadow.camera.far = 85;
+        spot.shadow.bias = -0.0006;
+        spot.shadow.normalBias = 0.3;
+        droneGroup.add(spot);
+        searchlights.push(spot);
+      }
+    }
 
     scene.add(droneGroup);
 
@@ -1389,6 +1418,8 @@ export default function App() {
         downwash.dispose();
       }
       environment.dispose();
+      // Spot shadow maps are not owned by the scene sweep or by the lights.
+      for (const spot of searchlights) spot.shadow?.map?.dispose();
       // Module-owned VFX (water, stars, weather) release their own textures and
       // meshes before the general scene sweep runs.
       activeMapBuilt.atmosphere.dispose?.();

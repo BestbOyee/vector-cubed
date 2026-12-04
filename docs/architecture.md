@@ -399,9 +399,15 @@ rendered first and recentred on the full camera position each frame, so terrain 
 normally. Its fragment shader draws the horizon→zenith gradient, a warm horizon band that brightens
 in the sun's azimuth, a wide halo plus tight glow, and a sun disc at `sunPosition` (`0.55°` angular
 radius × `sunSize`, `5×` brightness). `sunVisibility` scales the whole sun (cyan city 0.18, storm
-0.12, volcanic 0.35, arctic 0.7, flooded 0.55, dust 0.85, jungle 0.3, others 1). Because the chase
+0.12, volcanic 0.35, arctic 0.7, flooded 0.55, dust 0.85, jungle 0.55, others 1). Because the chase
 camera always looks ~22° down, the disc itself is mostly seen in FPV or when looking up; what players
 see in normal flight is the horizon glow and halo.
+
+`starStrength` (default 0) adds a procedural star field to the same shader: the ray direction is
+quantised into a 260-unit jittered cell grid and a hash gates ~0.18 % of cells, so the field is
+stable as the camera turns, needs no texture and uploads no per-frame uniform. Density and brightness
+are tuned to ~1,000 stars with a slight blue-white colour variation and a fade toward the horizon
+haze. Only the night map (jungle) sets it, alongside `searchlights: true`.
 
 Fog density is scaled every frame by the drone's altitude: full strength below `FOG_HEIGHT_BASE`
 (6 m), then `exp(-0.02 × (y − 6))`, floored at `FOG_MIN_SCALE` (0.08, reached around 150 m), and
@@ -1109,9 +1115,13 @@ point/normal) for the impact-side items only.
 - Golden hour: per-map `sunPosition` at 10–15° elevation. The shadow side is unblocked — CSM landed
   2026-12-02 and a ≈10° test sun cast long boulder shadows — so this is now sun angle + exposure and
   colour tuning per map.
-- Night combat: moon/stars sky, biome fill, twin drone `SpotLight`s with shadows. Watch the light
-  budget; the shadow follow is now CSM's camera-driven cascades, so a second shadow-casting light
-  needs its own budget decision.
+- Night combat (shipped 2026-12-04 on Bioluminescent Jungle): `starStrength` on the sky dome, the
+  map's own sun repurposed as a small pale moon (0.5 intensity, `sunSize 0.85`), biome fill cut to
+  `ambientLight 0.22` / `environmentIntensity 0.3` with exposure 1.5 to keep silhouettes readable,
+  and twin `SpotLight`s as drone children aimed ~40° down through local targets at ±4.2 x / −12 y /
+  +15 z. Budget answer: both cast shadows, but at 512² and only on this map — CSM keeps the only sun
+  cascades and no third caster is added. 280 cd, 0.32 rad, decay 1.3 puts two distinct pools on the
+  ground at 8–35 m; at 620 cd they merged into one blown-out blob.
 - Pre-storm overcast: a cloud-cover parameter on the sky dome plus `sunVisibility` and the existing
   cloud layer, as new `mapsConfig.js` fields.
 

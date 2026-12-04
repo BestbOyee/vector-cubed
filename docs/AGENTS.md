@@ -212,6 +212,11 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   never add a per-frame attribute upload when a spawn-time one will do.
 - Bolt lighting is a fixed pool of three `PointLight`s created with `CombatManager` and left in the
   scene at intensity 0; each frame they are assigned to the muzzle flash and the nearest bolts.
+- The night map's twin `SpotLight`s are children of the drone group and cast shadows, so they add two
+  512 px depth maps on top of CSM's three cascades — that is the entire extra light budget. Do not add
+  a third shadow-casting light, and do not give searchlights their own per-frame aim code: the local
+  targets at ±4.2 x / −12 y / +15 z are what follow the airframe for free. Dispose their shadow maps
+  on teardown; the scene sweep does not own them.
   Never add or remove a light at runtime (it recompiles every lit material) and never attach one to a
   bolt. Keep the muzzle light's range short (10 m) so a shot lights the drone, not the terrain.
 - The player drone's detail set is deliberately cheap: one shared blur material for every rotor, one
@@ -402,7 +407,9 @@ haze), D (visor optics, FLIR/NVG, damage glitch, lead pipper) and E's golden-hou
       (dedicated pass after the grade, FLIR swaps emissive/thermal meshes to unlit white);
       [x] in-world lead pipper (same 24°/115 m cone as the aim assist, measured enemy velocity)
 - **E. Lighting moods** — [x] golden hour for Canyon Desert (2026-12-02): ≈11° sun, contrast pass,
-      long CSM shadows; [ ] night + drone searchlights;
+      long CSM shadows; [x] night + drone searchlights for Bioluminescent Jungle (2026-12-04):
+      procedural star field, pale moon at 0.5, fill cut to 0.22, twin 512 px spot shadow maps on the
+      airframe (the only shadow casters besides CSM);
       [ ] pre-storm overcast sky
 
 ### Deferred / do not start
