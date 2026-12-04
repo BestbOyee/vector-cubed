@@ -572,6 +572,28 @@ are), and the heat haze rides on the existing final grade pass.
   (+0.32 % of the screen, three taps). `uHeatStrength` is 0 on the other nine arenas, so the whole
   block is a uniform branch plus nothing.
 
+### 4.13 Diegetic visor and lead pipper — grade pass, `VisionShader`, `HUD.jsx`
+
+- **Visor optics:** `FinalGradeShader` bends its base sample UV with a 4.5 % corner barrel and keeps
+  the existing corner fringe, so the world curves slightly like a lens. Samples are clamped, which
+  stretches the edge instead of showing black. The DOM HUD renders outside the composer and stays
+  flat; the brief accepts that the two will not line up at the corners.
+- **Vision modes (`V`):** a `VisionShader` pass after the grade renders the sensor view. FLIR maps
+  luminance through a thermal ramp (dark blue to red, amber, white-hot) with sensor noise and
+  scanlines; NVG is a green Sobel edge pass with a brightness glow. Mode 0 is a passthrough.
+  To isolate heat by **object** instead of guessing it from lit terrain, entering a mode swaps every
+  emissive (`emissiveIntensity ≥ 0.25`) or `userData.thermal` mesh to one shared unlit-white
+  `MeshBasicMaterial`, restoring the originals on exit. Enemy drones are tagged whole (not just
+  their red eye) and every pooled bolt mesh is tagged, so they stay white-hot at any sun angle.
+- **Damage glitch:** a DOM overlay on the existing 200 ms damage flash — repeating scanlines plus
+  red and cyan channel bars with a two-step jitter. No new shader; the flash state already existed.
+- **Lead pipper:** `CombatManager.getLeadSolution(playerPos, playerRot, delta)` picks a target with
+  the same 24° / 115 m assist cone as `firePlayerLaser`, measures the enemy's velocity from its
+  position delta (the AI writes `position` directly, so `velocity` is not trustworthy), solves the
+  quadratic intercept for a 135 m/s bolt and returns the crossing point. App projects it with the
+  frame-final camera into `telemetry.lead` and the HUD draws an amber diamond there; the marker
+  therefore agrees with the snap the shot will actually take.
+
 Verified on 2026-12-03: downwash ring visible on canyon sand under a pinned 1.6 m hover (83 live
 puffs, alpha peaking ~0.35); canyon and flooded wakes both spawn through the App hook (44 vertices
 fresh within 1.2 s of contact); all three jungle canopies report the wind patch installed with no
@@ -794,6 +816,15 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   vertical walls that read as hard black bars; the shipped version lifts the whole flat patch clear
   of the highest sampled ground instead.
 
+- Diegetic visor (2026-12-03, Phase 6 D): barrel projection in the grade pass, FLIR and green NVG
+  sensor modes on `V` (FLIR material-swaps emissive/thermal meshes to unlit white, 69 meshes in the
+  test scene), a DOM damage glitch on the existing 200 ms flash, and an in-world lead pipper that
+  solves the same 24°/115 m assist cone with measured enemy velocity. Verified: `V` cycles 0 → 1 → 2
+  → 0 with zero console errors, the white swap is fully restored on exit (0 white meshes when off),
+  the pipper appears for a pinned enemy 30 m ahead, and the glitch overlay appears within one frame
+  of a real enemy hit. Also dropped the player shield dome from 4.2 to 3.2 m so a close chase camera
+  is no longer white-washed by its own hit ripple.
+
 - Surface reactions (2026-12-03, Phase 6 C): rotor downwash (84-slot point pool, < 5 m and
   throttle-gated), pooled foam wakes behind an optional atmosphere `wakeAt` hook on canyon and
   flooded, canopy wind deflection on jungle/verdant with a drone gust, and a masked screen-space
@@ -978,11 +1009,12 @@ bigger than "juice" and several items depend on Phase 2's projectile resolution 
 **Exit criteria:** stable 60 fps at 1080p on integrated graphics; map switching leaks nothing;
 `App.jsx` under ~300 lines; HUD updates ≤ 10 Hz.
 
-### Phase 6 — Presentation backlog (A, B, C and E's golden hour shipped; D remains)
+### Phase 6 — Presentation backlog (A–D and E's golden hour shipped)
 
 Came out of a presentation review on 2026-12-02. A (hero drone), all of B (bolts, pooled bolt
 lights, muzzle flash, impact decals, shield ripple, multi-part death), C (downwash, wakes, foliage
-wind, heat haze) and E's golden-hour preset landed on 2026-12-03; D is unscheduled. Every item obeys rule 1 (procedural only), rule 3 (yaw-only
+wind, heat haze), D (visor optics, FLIR/NVG, damage glitch, lead pipper) and E's golden-hour preset
+landed on 2026-12-03. Every item obeys rule 1 (procedural only), rule 3 (yaw-only
 chase look-at), the `#define`-gated shader rule, per-map `mapsConfig.js` data, and disposal with the
 map or drone. Sizes: **S** one sitting, **M** several, **L** multi-session.
 
@@ -1052,17 +1084,17 @@ point/normal) for the impact-side items only.
 - Volcanic heat haze: the module returns twelve `heatSources`; App projects them per frame into the
   final grade pass, which warps RGB inside the mask (`uHeatStrength` 0 elsewhere).
 
-**D. Diegetic visor HUD (M).**
+**D. Diegetic visor HUD (M) — shipped 2026-12-03.** Details in §4.13.
 
-- Visor projection: gentle barrel distortion plus edge fringing in the grade pass. The DOM HUD is
-  unaffected, so the two will not line up perfectly at the edges — accept or mask it.
-- Damage glitch: CSS/React scanlines and RGB split driven by the existing damage events, 200 ms like
-  the current flash. No new shader.
-- Vision modes on `V`: FLIR and green edge-detection post passes. FLIR needs to isolate hot objects
-  (enemy emissives, thrusters, lava) from lit terrain, i.e. a mask render or a material-swap pass
-  rather than a colour grade. It is a camera/visor mode, not a map property.
-- In-world lead pipper: pairs with the Phase 2 HUD lead indicator; uses bolt speed and target velocity
-  and must agree with the 24° / 115 m aim assist.
+- Visor projection: 4.5 % corner barrel plus edge fringing in the grade pass. The DOM HUD stays
+  outside the composer and flat; the corner mismatch is accepted.
+- Damage glitch: DOM scanlines and offset red/cyan bars on the existing 200 ms damage event, no new
+  shader.
+- Vision modes on `V`: FLIR and green NVG in a dedicated pass after the grade. FLIR isolates heat
+  with a material swap (emissive / tagged meshes become unlit white) rather than a colour grade, so
+  enemies and bolts read hot regardless of lighting.
+- In-world lead pipper: `getLeadSolution` uses the same 24° / 115 m cone as the aim assist and a
+  measured target velocity against the 135 m/s bolt speed, so the marker agrees with the snap.
 
 **E. Time of day & lighting moods (M).**
 

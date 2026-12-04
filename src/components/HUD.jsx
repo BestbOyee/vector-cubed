@@ -28,6 +28,7 @@ const KEYBINDS = [
   ['X', 'BRAKE'],
   ['E', 'PROBE'],
   ['C', 'CAMERA'],
+  ['V', 'VISOR'],
 ];
 
 const TONE_ALT = { icon: 'text-cyan-400', value: 'text-cyan-200', bar: 'bg-cyan-400' };
@@ -75,6 +76,7 @@ export default function HUD({
   selectedMap,
   onSelectMap,
   cameraMode = 'CHASE',
+  visionMode = 0,
 }) {
   const [isPhotoMode, setIsPhotoMode] = useState(false);
   const [activeTab, setActiveTab] = useState('DRONES');
@@ -196,6 +198,16 @@ export default function HUD({
         />
       )}
 
+      {/* Damage glitch: scanlines plus offset red/cyan channel bars, 200 ms,
+          driven by the same damage event as the flash. DOM only. */}
+      {showDamageFlash && (
+        <div className="pointer-events-none fixed inset-0 z-40 overflow-hidden">
+          <div className="damage-scanlines absolute inset-0" />
+          <div className="damage-split damage-split--red absolute inset-0" />
+          <div className="damage-split damage-split--cyan absolute inset-0" />
+        </div>
+      )}
+
       {/* Low-hull warning vignette */}
       {!isPhotoMode && !combatState.isDead && hullPercent <= 25 && (
         <div
@@ -306,6 +318,26 @@ export default function HUD({
               )}
             </div>
           </div>
+
+          {/* In-world lead pipper: intercept point for the assisted shot */}
+          {telemetry.lead && (
+            <div
+              className="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-1/2"
+              style={{ left: `${telemetry.lead.x}%`, top: `${telemetry.lead.y}%` }}
+            >
+              <div className="relative flex h-7 w-7 items-center justify-center">
+                <div className="absolute inset-0 rotate-45 border border-amber-300/80" />
+                <div className="h-1 w-1 rounded-full bg-amber-300 shadow-[0_0_6px_#fcd34d]" />
+              </div>
+            </div>
+          )}
+
+          {/* Visor mode readout */}
+          {visionMode > 0 && (
+            <div className="pointer-events-none absolute left-1/2 top-24 z-20 -translate-x-1/2 rounded border border-emerald-400/40 bg-emerald-950/60 px-3 py-1 font-mono text-[10px] font-black tracking-[0.2em] text-emerald-300">
+              {visionMode === 1 ? 'FLIR' : 'NVG'}
+            </div>
+          )}
 
           {/* Directional damage indicator */}
           {damageIndicator && (

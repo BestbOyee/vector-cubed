@@ -154,7 +154,11 @@ const FinalGradeShader = {
     void main() {
       vec2 p = ( vUv - 0.5 ) * 2.0;
       float radius = length( p );
-      vec3 color = texture2D( tDiffuse, vUv ).rgb;
+
+      // Visor optics: a gentle barrel curve, strongest at the corners. Samples
+      // are clamped, so the edge stretches slightly instead of showing black.
+      vec2 visorUv = clamp( 0.5 + p * ( 1.0 + 0.045 * dot( p, p ) ) * 0.5, 0.0, 1.0 );
+      vec3 color = texture2D( tDiffuse, visorUv ).rgb;
 
       // Volcanic heat haze: warp the image inside the projected lava channel.
       // The map module owns the world-space sources; App projects them each
@@ -178,9 +182,9 @@ const FinalGradeShader = {
             sin( vUv.y * 130.0 + t * 3.1 ) * sin( vUv.x * 47.0 - t * 2.3 ),
             sin( vUv.x * 110.0 + t * 2.7 ) * 0.6
           ) * 0.0032 * heatMask;
-          color.r = texture2D( tDiffuse, vUv + warp ).r;
-          color.g = texture2D( tDiffuse, vUv + warp * 0.5 ).g;
-          color.b = texture2D( tDiffuse, vUv - warp ).b;
+          color.r = texture2D( tDiffuse, visorUv + warp ).r;
+          color.g = texture2D( tDiffuse, visorUv + warp * 0.5 ).g;
+          color.b = texture2D( tDiffuse, visorUv - warp ).b;
         }
       }
 
@@ -192,7 +196,7 @@ const FinalGradeShader = {
         vec2 smear = p * 0.008 * uBoost;
         vec3 accumulated = color;
         for ( int i = 1; i <= 4; i++ ) {
-          accumulated += texture2D( tDiffuse, vUv - smear * float( i ) ).rgb;
+          accumulated += texture2D( tDiffuse, visorUv - smear * float( i ) ).rgb;
         }
         color = mix( color, accumulated / 5.0, smoothstep( 0.35, 1.05, radius ) * uBoost * 0.55 );
       }
@@ -200,8 +204,8 @@ const FinalGradeShader = {
       // Lens fringing toward the corners, stronger under boost.
       float fringe = ( 0.0009 + uBoost * 0.0022 ) * smoothstep( 0.25, 1.25, radius );
       vec2 axis = normalize( p + vec2( 1e-5 ) ) * fringe;
-      color.r = texture2D( tDiffuse, vUv + axis ).r;
-      color.b = texture2D( tDiffuse, vUv - axis ).b;
+      color.r = texture2D( tDiffuse, visorUv + axis ).r;
+      color.b = texture2D( tDiffuse, visorUv - axis ).b;
 
       // Restrained split tone (cool shadows, warm highlights) with a little
       // contrast. Small enough that the arena colours still read as authored.
@@ -220,6 +224,64 @@ const FinalGradeShader = {
       color += grain * 0.03 * ( 1.0 - smoothstep( 0.35, 0.95, luma ) );
 
       gl_FragColor = vec4( clamp( color, 0.0, 1.0 ), 1.0 );
+    }`,
+};
+
+// Diegetic visor modes, applied after the grade pass so they operate on the
+// finished image exactly like a camera sensor. Mode 0 is a passthrough (the
+// shader still runs, but the branch is one uniform compare). FLIR leans on the
+// material swap in App: hot objects are rendered unlit white, so they sit at the
+// top of this ramp regardless of how they are lit. NVG is a Sobel edge pass.
+const VisionShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    uMode: { value: 0 },
+    uTime: { value: 0 },
+    uResolution: { value: new THREE.Vector2(1, 1) },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
+    }`,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float uMode;
+    uniform float uTime;
+    uniform vec2 uResolution;
+    varying vec2 vUv;
+
+    float luma( vec3 c ) { return dot( c, vec3( 0.299, 0.587, 0.114 ) ); }
+
+    void main() {
+      vec3 color = texture2D( tDiffuse, vUv ).rgb;
+
+      if ( uMode > 0.5 && uMode < 1.5 ) {
+        // Thermal ramp: near-black body up through red and amber to white-hot.
+        float heat = pow( clamp( luma( color ), 0.0, 1.0 ), 2.4 );
+        vec3 ramp = mix( vec3( 0.02, 0.03, 0.10 ), vec3( 0.55, 0.06, 0.18 ), smoothstep( 0.03, 0.26, heat ) );
+        ramp = mix( ramp, vec3( 0.98, 0.62, 0.10 ), smoothstep( 0.26, 0.58, heat ) );
+        ramp = mix( ramp, vec3( 1.0, 0.98, 0.92 ), smoothstep( 0.58, 0.9, heat ) );
+        float noise = fract( sin( dot( vUv * uResolution + uTime * 37.0, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 ) - 0.5;
+        ramp += noise * 0.035;
+        ramp *= 0.94 + 0.06 * sin( vUv.y * uResolution.y * 1.7 );
+        color = ramp;
+      } else if ( uMode > 1.5 ) {
+        // Green edge detection: brightness feeds a glow, a Sobel picks out
+        // silhouettes, everything else falls to near-black.
+        vec2 texel = 1.0 / uResolution;
+        float centre = luma( color );
+        float dx = luma( texture2D( tDiffuse, vUv + vec2( texel.x, 0.0 ) ).rgb )
+                 - luma( texture2D( tDiffuse, vUv - vec2( texel.x, 0.0 ) ).rgb );
+        float dy = luma( texture2D( tDiffuse, vUv + vec2( 0.0, texel.y ) ).rgb )
+                 - luma( texture2D( tDiffuse, vUv - vec2( 0.0, texel.y ) ).rgb );
+        float edge = clamp( length( vec2( dx, dy ) ) * 4.5, 0.0, 1.0 );
+        float glow = smoothstep( 0.12, 0.85, centre ) * 0.4;
+        color = vec3( 0.03, 1.0, 0.34 ) * ( 0.05 + glow + edge * 1.25 );
+      }
+
+      gl_FragColor = vec4( color, 1.0 );
     }`,
 };
 
@@ -303,11 +365,16 @@ export default function App() {
     radarEnemies: []
   });
 
+  const [visionMode, setVisionMode] = useState(0);
   const [cameraMode, setCameraMode] = useState('CHASE');
   const cameraModeRef = useRef('CHASE');
   cameraModeRef.current = cameraMode;
 
   useEffect(() => {
+    // Every rebuild starts with the visor off: the pass and any material swaps
+    // are recreated below, so a stale FLIR chip would lie about the view.
+    setVisionMode(0);
+
     // 1. Scene, Camera, Renderer Setup
     const scene = new THREE.Scene();
     scene.fog = new THREE.FogExp2(atmosphereColor(selectedMap.fogColor), selectedMap.fogDensity);
@@ -389,6 +456,9 @@ export default function App() {
     composer.addPass(outputPass);
     const gradePass = new ShaderPass(FinalGradeShader);
     composer.addPass(gradePass);
+    // Visor modes render on the finished image, like a camera sensor.
+    const visionPass = new ShaderPass(VisionShader);
+    composer.addPass(visionPass);
 
     // Size the whole chain once before the first render: passes allocate their
     // buffers at 1x1 until the composer sizes them. AO is then pulled back to
@@ -396,6 +466,7 @@ export default function App() {
     composer.setSize(window.innerWidth, window.innerHeight);
     gtaoPass.setSize(...aoSize());
     gradePass.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
+    visionPass.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
 
     // 2. Lighting — per-map sun direction/intensity, sky/ground bounce and exposure.
     const hemisphereLight = new THREE.HemisphereLight(
@@ -759,10 +830,37 @@ export default function App() {
     const addShake = (amount) => {
       cameraShake.energy = Math.min(0.9, cameraShake.energy + amount);
     };
+    // Visor modes (V): off → FLIR → NVG. FLIR swaps every emissive or tagged
+    // hot mesh to unlit white first, so heat is isolated by object rather than
+    // guessed from the colour of lit terrain; the pass ramps that to white-hot.
+    const visionHotMaterial = new THREE.MeshBasicMaterial({ color: '#ffffff', toneMapped: false });
+    const hotSwaps = [];
+    let activeVision = 0;
+    const applyVision = (mode) => {
+      if (mode === activeVision) return;
+      for (const entry of hotSwaps) entry.object.material = entry.material;
+      hotSwaps.length = 0;
+      activeVision = mode;
+      visionPass.uniforms.uMode.value = mode;
+      setVisionMode(mode);
+      if (mode === 0) return;
+      scene.traverse((object) => {
+        if (!object.isMesh || !object.material) return;
+        const materials = Array.isArray(object.material) ? object.material : [object.material];
+        const hot = object.userData.thermal || materials.some((m) => m && m.emissiveIntensity >= 0.25);
+        if (!hot) return;
+        hotSwaps.push({ object, material: object.material });
+        object.material = visionHotMaterial;
+      });
+    };
+
     const handleKeyDown = (e) => {
       keys[e.code] = true;
       if (e.code === 'KeyC') {
         setCameraMode((prev) => (prev === 'CHASE' ? 'FPV' : 'CHASE'));
+      }
+      if (e.code === 'KeyV') {
+        applyVision((activeVision + 1) % 3);
       }
       if (e.code === 'Space') {
         combatManager.firePlayerLaser(physics.position, physics.rotation, physics.velocity);
@@ -824,6 +922,8 @@ export default function App() {
     let wakeTimer = 0;
     const heatView = new THREE.Vector3();
     const heatNdc = new THREE.Vector3();
+    const leadView = new THREE.Vector3();
+    const leadNdc = new THREE.Vector3();
 
     const animate = () => {
       animationFrameId = requestAnimationFrame(animate);
@@ -1120,6 +1220,7 @@ export default function App() {
         Math.min(1, delta * 5)
       );
       gradePass.uniforms.uTime.value = elapsed;
+      visionPass.uniforms.uTime.value = elapsed;
 
       // Motion blur uniforms come from the camera as it is this frame; the
       // previous view-projection is refreshed after the render below.
@@ -1153,7 +1254,29 @@ export default function App() {
       let headingDeg = Math.round((-physics.rotation.y * (180 / Math.PI)) % 360);
       if (headingDeg < 0) headingDeg += 360;
 
+      // In-world lead pipper: project the intercept point so the HUD marker sits
+      // on the spot the bolt would actually cross, not on the target.
+      let leadPipper = null;
+      if (!combatManager.isPlayerDead) {
+        const solution = combatManager.getLeadSolution(physics.position, physics.rotation, delta);
+        if (solution) {
+          camera.updateMatrixWorld();
+          leadView.copy(solution.point).applyMatrix4(camera.matrixWorldInverse);
+          if (leadView.z < -2) {
+            leadNdc.copy(solution.point).project(camera);
+            if (Math.abs(leadNdc.x) < 1.02 && Math.abs(leadNdc.y) < 1.02) {
+              leadPipper = {
+                x: (leadNdc.x + 1) * 50,
+                y: (1 - leadNdc.y) * 50,
+                time: solution.time,
+              };
+            }
+          }
+        }
+      }
+
       setTelemetry({
+        lead: leadPipper,
         altitude: physics.position.y.toFixed(1),
         speed: physics.velocity.length().toFixed(1),
         throttle: Math.round(physics.throttle * 100),
@@ -1218,10 +1341,15 @@ export default function App() {
       composer.setSize(window.innerWidth, window.innerHeight);
       gtaoPass.setSize(...aoSize());
       gradePass.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
+      visionPass.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
     };
     window.addEventListener('resize', handleResize);
 
     return () => {
+      // Restore any swapped thermal materials before the scene is swept.
+      for (const entry of hotSwaps) entry.object.material = entry.material;
+      hotSwaps.length = 0;
+      visionHotMaterial.dispose();
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
       window.removeEventListener('mousedown', handleMouseDown);
@@ -1265,6 +1393,7 @@ export default function App() {
       bloomPass.dispose();
       outputPass.dispose();
       gradePass.dispose();
+      visionPass.dispose();
       composer.dispose();
 
       // Free the WebGL context. StrictMode double-mounts effects in dev and
@@ -1287,6 +1416,7 @@ export default function App() {
         selectedMap={selectedMap}
         onSelectMap={setSelectedMap}
         cameraMode={cameraMode}
+        visionMode={visionMode}
       />
     </div>
   );

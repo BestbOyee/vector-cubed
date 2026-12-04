@@ -48,7 +48,10 @@ const DECAL_LIFT = 0.08;
 const SHIELD_RIPPLE_COUNT = 8;
 const SHIELD_RIPPLE_LIFE = 0.35;
 const ENEMY_SHIELD_SIZE = 5.2;
-const PLAYER_SHIELD_SIZE = 4.2;
+// The player dome sits ~2 m from the hull, so a chase camera can end up
+// inside it. 3.2 keeps it off the lens; at 4.2 one hit white-washed the frame
+// and buried the damage glitch.
+const PLAYER_SHIELD_SIZE = 3.2;
 
 // Enemy deaths break into pooled shards and a short smoke batch. Both are
 // capped and reused, so a long session cannot grow the scene.
@@ -876,6 +879,9 @@ export class CombatManager {
     });
 
     group.userData.rotors = rotors;
+    // Thermal tag for the visor's FLIR material swap: the whole hostile drone
+    // reads hot, not just its red eye.
+    group.traverse((child) => { child.userData.thermal = true; });
     return group;
   }
 
@@ -890,6 +896,8 @@ export class CombatManager {
       isEnemy ? this.enemyBoltGeo : this.playerBoltGeo,
       isEnemy ? this.enemyBoltMat : this.playerBoltMat
     );
+    // FLIR treats bolts as heat sources and swaps them to unlit white.
+    created.userData.thermal = true;
     this.scene.add(created);
     return created;
   }
@@ -950,6 +958,75 @@ export class CombatManager {
     this._spawnMuzzleFlash(spawnPos, boltVel);
     this.laserCooldown = 0.16;
     return true;
+  }
+
+  /**
+   * Lead solution for the in-world pipper. Uses the same 24° / 115 m assist
+   * window as `firePlayerLaser`, so the marker and the snap agree, then solves
+   * the intercept for a bolt at `playerLaserSpeed` against the target's measured
+   * velocity. Returns null when nothing is in the assist cone.
+   */
+  getLeadSolution(playerPos, playerRot, delta = 0.016) {
+    const forwardDir = new THREE.Vector3(0, 0, 1).applyEuler(playerRot).normalize();
+    const ASSIST_CONE_RAD = THREE.MathUtils.degToRad(24);
+    const ASSIST_MAX_RANGE = 115;
+    const dt = Math.max(delta, 1e-3);
+
+    for (const enemy of this.enemies) {
+      if (!enemy._leadPrev) enemy._leadPrev = enemy.position.clone();
+    }
+
+    let best = null;
+    let bestAngle = ASSIST_CONE_RAD;
+    for (const enemy of this.enemies) {
+      if (enemy.isDead) continue;
+      const toEnemy = new THREE.Vector3().subVectors(enemy.position, playerPos);
+      const dist = toEnemy.length();
+      if (dist > ASSIST_MAX_RANGE || dist < 6) continue;
+      const angle = forwardDir.angleTo(toEnemy.normalize());
+      if (angle < bestAngle) {
+        bestAngle = angle;
+        best = enemy;
+      }
+    }
+
+    let solution = null;
+    if (best) {
+      // Enemy AI moves the position directly, so velocity is measured here
+      // rather than trusted from a field nothing writes to.
+      const rel = best.position.clone().sub(playerPos);
+      const relVel = best.position.clone().sub(best._leadPrev).divideScalar(dt);
+      const speed = this.playerLaserSpeed;
+      const a = relVel.lengthSq() - speed * speed;
+      const b = 2 * rel.dot(relVel);
+      const c = rel.lengthSq();
+      let time = -1;
+
+      if (Math.abs(a) < 1e-4) {
+        if (Math.abs(b) > 1e-6) time = -c / b;
+      } else {
+        const disc = b * b - 4 * a * c;
+        if (disc >= 0) {
+          const root = Math.sqrt(disc);
+          const t1 = (-b - root) / (2 * a);
+          const t2 = (-b + root) / (2 * a);
+          const positive = [t1, t2].filter((t) => t > 0.02).sort((x, y) => x - y);
+          time = positive.length ? positive[0] : -1;
+        }
+      }
+
+      if (time > 0 && Number.isFinite(time)) {
+        solution = {
+          point: playerPos.clone().add(rel).addScaledVector(relVel, time),
+          time,
+          enemy: best,
+          distance: rel.length(),
+        };
+      }
+    }
+
+    for (const enemy of this.enemies) enemy._leadPrev.copy(enemy.position);
+    return solution;
   }
 
   _spawnMuzzleFlash(spawnPos, boltVel) {

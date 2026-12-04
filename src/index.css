@@ -121,3 +121,39 @@ body {
     animation: none;
   }
 }
+
+/* Damage glitch: a DOM-only channel-split and scanline burst driven by the
+   existing 200 ms damage flash. No shader, per the Phase 6 D brief. */
+.damage-scanlines {
+  background: repeating-linear-gradient(
+    0deg,
+    rgba(255, 48, 84, 0.24) 0 1px,
+    transparent 1px 4px
+  );
+  animation: damage-flicker 200ms steps(3) both;
+}
+
+.damage-split {
+  mix-blend-mode: screen;
+  animation: damage-jitter 200ms steps(2) both;
+}
+
+.damage-split--red {
+  background: linear-gradient(90deg, rgba(255, 40, 60, 0.34), transparent 62%);
+}
+
+.damage-split--cyan {
+  background: linear-gradient(270deg, rgba(40, 220, 255, 0.28), transparent 62%);
+}
+
+@keyframes damage-flicker {
+  0% { opacity: 0.9; transform: translateY(0); }
+  50% { opacity: 0.45; transform: translateY(1px); }
+  100% { opacity: 0.8; transform: translateY(-1px); }
+}
+
+@keyframes damage-jitter {
+  0% { transform: translateX(-3px); }
+  50% { transform: translateX(3px); }
+  100% { transform: translateX(-1px); }
+}

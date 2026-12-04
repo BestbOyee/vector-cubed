@@ -200,6 +200,10 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   timestamp so nothing uploads per frame, and alpha-blended from hot orange to char. Terrain gets the
   patch, every other surface gets a 0.22 s flare from the same pool. Keep both as ordinary alpha
   blending; the premultiplied bolt setup is not the right tool for a darkening decal.
+- The visor is presentation only, never gameplay: `V` cycles the sensor pass, FLIR's material swap
+  restores every material on exit and must survive map switches, and the lead pipper solves the same
+  assist cone as `firePlayerLaser` (24°, 115 m) from measured enemy motion. The DOM HUD stays
+  outside the composer, so visor distortion never moves the HUD; masking that mismatch is accepted.
 - Surface reactions stay opt-in per map and owned by the module that knows the surface: water bodies
   expose `wakeAt(x, y, z, strength)` on their atmosphere (App calls it at 10 Hz, the module decides
   whether the point is over water), foliage wind is a canopy-only `onBeforeCompile` patch disposed
@@ -369,13 +373,14 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 - [ ] Code-split `three` and lazy-load HUD; DPR and shadow caps; pause on tab hidden
 - [ ] Split `App.jsx` into `useWorld` / `useFlightLoop`; HUD updates ≤ 10 Hz
 
-### Phase 6 — Presentation backlog (A, B, C and E's golden hour shipped; D remains)
+### Phase 6 — Presentation backlog (A–D and E's golden hour shipped)
 
 Details, sizing and dependencies are in `docs/architecture.md` §6. Order inside the phase: A → B → D
 → C → E. Phase 2's swept projectile resolution landed with the B impact work, so the hit
 point/normal is available. A (hero drone), all of B (two-stage bolts, pooled bolt lights, muzzle
 flash, impact decals, shield ripple, multi-part death), C (downwash, water wakes, foliage wind, heat
-haze) and E's golden-hour preset shipped on 2026-12-03; D is unstarted.
+haze), D (visor optics, FLIR/NVG, damage glitch, lead pipper) and E's golden-hour preset shipped on
+2026-12-03.
 
 - **A. Hero drone** — [x] carbon-fibre chassis + edge wear (define-gated fresnel); [x] rotor blur
       discs (one shared material, tip ring baked in); [x] per-motor heat glow (visible only above 0.35
@@ -392,8 +397,10 @@ haze) and E's golden-hour preset shipped on 2026-12-03; D is unstarted.
       palette); [x] water `wakeAt` hook on canyon river + flooded sheet (pooled foam rings);
       [x] flora wind deflection on jungle/verdant canopies (drone gust); [x] volcanic heat haze
       (projected lava sources, masked in the final grade pass)
-- **D. Visor HUD** — [ ] barrel distortion + edge fringing; [ ] damage glitch; [ ] FLIR/night vision
-      on `V`; [ ] in-world lead pipper
+- **D. Visor HUD** — [x] barrel distortion + edge fringing in the grade pass; [x] damage glitch
+      (DOM scanlines + channel split on the 200 ms damage event); [x] FLIR/night vision on `V`
+      (dedicated pass after the grade, FLIR swaps emissive/thermal meshes to unlit white);
+      [x] in-world lead pipper (same 24°/115 m cone as the aim assist, measured enemy velocity)
 - **E. Lighting moods** — [x] golden hour for Canyon Desert (2026-12-02): ≈11° sun, contrast pass,
       long CSM shadows; [ ] night + drone searchlights;
       [ ] pre-storm overcast sky
