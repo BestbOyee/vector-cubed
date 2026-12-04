@@ -32,8 +32,9 @@ export function levelPlan(level) {
 }
 
 export class CampaignRun {
-  constructor(combat, { level = 1, onEvent = null } = {}) {
+  constructor(combat, { level = 1, endless = false, onEvent = null } = {}) {
     this.combat = combat;
+    this.endless = endless;
     this.plan = levelPlan(level);
     this.onEvent = onEvent;
     this.phase = PHASE.BRIEFING;
@@ -43,9 +44,9 @@ export class CampaignRun {
   }
 
   start() {
-    const { combat, plan } = this;
+    const { combat } = this;
     combat.autoRespawn = false;
-    combat.setDifficulty(plan.difficulty);
+    combat.setDifficulty(this.plan.difficulty);
     combat.clearEnemies();
     this.phase = PHASE.ACTIVE;
     this.wave = 1;
@@ -53,10 +54,32 @@ export class CampaignRun {
     this._spawnWave();
   }
 
+  // Endless rolls its own curve: waves keep coming, growing every other wave,
+  // while campaign difficulty is fixed for the level up front.
+  _waveStats() {
+    if (!this.endless) {
+      return {
+        size: this.plan.size,
+        health: this.plan.health,
+        speed: this.plan.speed,
+        difficulty: this.plan.difficulty,
+      };
+    }
+    const n = this.wave;
+    return {
+      size: Math.min(6, 2 + Math.ceil(n / 2)),
+      health: Math.round(60 * (1 + (n - 1) * 0.12)),
+      speed: Math.min(1.6, 1 + (n - 1) * 0.05),
+      difficulty: 1 + (n - 1) * 0.08,
+    };
+  }
+
   _spawnWave() {
-    this.combat.spawnWave(this.plan.size, {
-      health: this.plan.health,
-      speed: this.plan.speed,
+    const stats = this._waveStats();
+    this.combat.setDifficulty(stats.difficulty);
+    this.combat.spawnWave(stats.size, {
+      health: stats.health,
+      speed: stats.speed,
     });
     this.waveAge = 0;
   }
@@ -66,7 +89,10 @@ export class CampaignRun {
       this.waveAge += delta;
       // Grace window so a spawn-in-progress frame is not read as a clear.
       if (this.waveAge > 0.8 && this.combat.liveEnemyCount() === 0) {
-        if (this.wave >= this.plan.waves) {
+        if (this.endless) {
+          this.phase = PHASE.WAVE_CLEAR;
+          this.timer = 1.6;
+        } else if (this.wave >= this.plan.waves) {
           this.phase = PHASE.EXTRACT;
           this.onEvent?.({ type: 'extract', plan: this.plan });
         } else {
@@ -118,12 +144,13 @@ export class CampaignRun {
     return {
       phase: this.phase,
       level: this.plan.level,
+      endless: this.endless,
       wave: this.wave,
-      waveCount: this.plan.waves,
-      size: this.plan.size,
+      waveCount: this.endless ? 0 : this.plan.waves,
+      size: this._waveStats().size,
       remaining: this.combat.liveEnemyCount(),
-      quota: this.plan.quota,
-      reward: this.plan.reward,
+      quota: this.endless ? 0 : this.plan.quota,
+      reward: this.endless ? 0 : this.plan.reward,
       armed: this.armed,
     };
   }

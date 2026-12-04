@@ -459,7 +459,9 @@ export default function HUD({
 
             <div className="mx-3 mt-2 space-y-1 rounded-lg border border-slate-800 bg-slate-950/50 px-2.5 py-1.5">
               <div className="flex items-center justify-between font-mono text-[9px] uppercase tracking-wider">
-                <span className="text-slate-400">{mode === 'campaign' ? 'Campaign' : 'Sandbox'}</span>
+                <span className="text-slate-400">
+                  {mode === 'campaign' ? 'Campaign' : mode === 'endless' ? 'Endless' : 'Sandbox'}
+                </span>
                 <span className="flex items-center gap-1 font-bold text-amber-300">
                   <Coins className="h-2.5 w-2.5" />
                   {coins.toLocaleString()}
@@ -467,8 +469,13 @@ export default function HUD({
               </div>
               {campaign && (
                 <div className="flex items-center justify-between font-mono text-[9px] uppercase tracking-wider">
-                  <span className="font-bold text-cyan-300">Level {campaign.level}</span>
-                  <span className="text-slate-400">Wave {campaign.wave}/{campaign.waveCount}</span>
+                  <span className="font-bold text-cyan-300">
+                    {campaign.endless ? 'Survival' : `Level ${campaign.level}`}
+                  </span>
+                  <span className="text-slate-400">
+                    Wave {campaign.wave}
+                    {campaign.waveCount ? `/${campaign.waveCount}` : ''}
+                  </span>
                   <span className="text-slate-300">{campaign.remaining} left</span>
                 </div>
               )}

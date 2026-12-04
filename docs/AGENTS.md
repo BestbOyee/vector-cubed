@@ -368,6 +368,8 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 - [x] Extraction at the (0,0) beacon after clearing the quota (beacon turns green and arms)
 - [x] Run states `ACTIVE → WAVE_CLEAR → EXTRACT → COMPLETE/FAILED` in HUD (BRIEFING lives on the
       home screen); three hulls per run
+- [x] Endless survival (2026-12-04): `CampaignRun` with `endless: true`, growing waves, no
+      extraction, three-hull limit, 20 coins per kill
 - [ ] Best-run persistence (times/score) — progress and lifetime stats persist, per-run times do not
 
 ### Phase 4 — Flight feel & juice

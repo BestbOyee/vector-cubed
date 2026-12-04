@@ -443,7 +443,8 @@ export default function App() {
     // The world is already built and paused behind the menu, so the run API is
     // live; wait one frame so the screen change commits first.
     requestAnimationFrame(() => {
-      if (nextMode === 'campaign') gameRef.current.startCampaign?.(level);
+      if (nextMode === 'campaign') gameRef.current.startCampaign?.(level, { endless: false });
+      else if (nextMode === 'endless') gameRef.current.startCampaign?.(1, { endless: true });
       else gameRef.current.startSandbox?.();
     });
   };
@@ -458,7 +459,8 @@ export default function App() {
   // A campaign run belongs to one map and one airframe: swapping either one
   // rebuilds the world, so the run is abandoned instead of silently desyncing
   // the HUD from a dead CombatManager.
-  const inLiveCampaign = () => modeRef.current === 'campaign' && screenRef.current === 'game';
+  const inLiveCampaign = () =>
+    (modeRef.current === 'campaign' || modeRef.current === 'endless') && screenRef.current === 'game';
   const handleEquip = (droneId) => {
     if (inLiveCampaign()) return;
     setProfile(equipDrone(profileRef.current, droneId));
@@ -1071,9 +1073,10 @@ export default function App() {
         };
 
         gameRef.current = {
-          startCampaign(level) {
+          startCampaign(level, options = {}) {
             campaignRun = new CampaignRun(combatManager, {
               level,
+              endless: Boolean(options.endless),
               onEvent: (event) => {
                 if (event.type === 'complete') endRun('COMPLETE', event.plan);
                 else if (event.type === 'failed') endRun('FAILED', event.plan);
@@ -1179,7 +1182,11 @@ export default function App() {
           recordKills(
             profileRef.current,
             gained,
-            modeRef.current === 'campaign' ? 20 + campaignLevelRef.current * 10 : 10
+            modeRef.current === 'campaign'
+              ? 20 + campaignLevelRef.current * 10
+              : modeRef.current === 'endless'
+                ? 20
+                : 10
           )
         );
       }

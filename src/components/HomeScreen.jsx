@@ -299,6 +299,27 @@ export default function HomeScreen({
                 </p>
               </button>
 
+              <button
+                type="button"
+                onClick={() => setMode('endless')}
+                className={`w-full rounded-xl border p-4 text-left transition-colors ${
+                  mode === 'endless'
+                    ? 'border-cyan-500/60 bg-cyan-500/5'
+                    : 'border-slate-800 bg-slate-950/50 hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-2 text-sm font-bold text-slate-100">
+                    <Zap className="h-4 w-4 text-cyan-400" /> Endless
+                  </span>
+                  {mode === 'endless' && <Check className="h-4 w-4 text-cyan-400" />}
+                </div>
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                  Survival waves that never stop growing. Every second wave adds a hostile and more
+                  hull; coins accrue per kill until your third airframe goes down.
+                </p>
+              </button>
+
               {mode === 'campaign' && (
                 <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
                   <div className="flex items-center justify-between">
@@ -339,7 +360,11 @@ export default function HomeScreen({
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-cyan-500 py-3 font-mono text-xs font-black uppercase tracking-[0.2em] text-gray-950 transition-colors hover:bg-cyan-400"
               >
                 <Play className="h-4 w-4" />
-                {mode === 'campaign' ? 'Start campaign' : 'Launch sandbox'}
+                {mode === 'campaign'
+                  ? 'Start campaign'
+                  : mode === 'endless'
+                    ? 'Start survival'
+                    : 'Launch sandbox'}
               </button>
             </section>
 

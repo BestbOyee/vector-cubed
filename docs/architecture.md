@@ -643,7 +643,10 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   rate scale with `difficulty` (1.16 per level). Clear the quota → the (0,0) beacon arms and turns
   green → touch down inside 8 m under 9 m AGL → COMPLETE. Three hulls lost → FAILED. Wave logic stays
   here; `CombatManager` only gained `spawnWave`, `clearEnemies`, `liveEnemyCount`, `difficulty` and an
-  `autoRespawn` switch — it never decides when a wave starts.
+  `autoRespawn` switch — it never decides when a wave starts. The same class runs **Endless**
+  survival with `endless: true`: waves never stop, size grows every other wave (cap 6), health +12 %
+  and difficulty +0.08 per wave (speed cap 1.6), there is no extraction, and only the three-hull rule
+  ends the run. Endless pays 20 coins per kill; campaign pays 20 + 10×level.
 - **Screens**: `App` holds `screen` (`home` | `game`) and `mode` (`sandbox` | `campaign`). Home is a
   full overlay over a live-but-paused scene: the loop still renders (sky drifts) but skips physics,
   combat and the run clock, so returning to the menu is instant and leaks nothing. Deploy calls into
