@@ -17,6 +17,7 @@ import {
 import { updateTerrainShaders } from './utils/terrainMaterial';
 import { generateCarbonWeave, generateRotorBlurTexture } from './utils/proceduralTextures';
 import { createGroundClutter } from './utils/clutter';
+import { createRotorDownwash } from './utils/downwash';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -128,6 +129,11 @@ const FinalGradeShader = {
     uBoost: { value: 0 },
     uTime: { value: 0 },
     uResolution: { value: new THREE.Vector2(1, 1) },
+    // Volcanic heat haze: screen-space lava sources from the map module.
+    // xy = uv, z = radius in uv-y units, w = intensity (0 = inactive).
+    uHeat: { value: Array.from({ length: 12 }, () => new THREE.Vector4()) },
+    uHeatCount: { value: 0 },
+    uHeatStrength: { value: 0 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -140,12 +146,43 @@ const FinalGradeShader = {
     uniform float uBoost;
     uniform float uTime;
     uniform vec2 uResolution;
+    uniform vec4 uHeat[ 12 ];
+    uniform int uHeatCount;
+    uniform float uHeatStrength;
     varying vec2 vUv;
 
     void main() {
       vec2 p = ( vUv - 0.5 ) * 2.0;
       float radius = length( p );
       vec3 color = texture2D( tDiffuse, vUv ).rgb;
+
+      // Volcanic heat haze: warp the image inside the projected lava channel.
+      // The map module owns the world-space sources; App projects them each
+      // frame, so the other arenas carry the uniform branch and nothing else.
+      if ( uHeatStrength > 0.001 ) {
+        float aspect = uResolution.x / uResolution.y;
+        float heatMask = 0.0;
+        for ( int i = 0; i < 12; i++ ) {
+          if ( i >= uHeatCount ) break;
+          vec4 source = uHeat[ i ];
+          if ( source.w <= 0.001 ) continue;
+          vec2 d = ( vUv - source.xy ) * vec2( aspect, 1.0 );
+          heatMask = max(
+            heatMask,
+            source.w * ( 1.0 - smoothstep( 0.1, 1.0, length( d ) / max( source.z, 0.001 ) ) )
+          );
+        }
+        if ( heatMask > 0.002 ) {
+          float t = uTime * 1.7;
+          vec2 warp = vec2(
+            sin( vUv.y * 130.0 + t * 3.1 ) * sin( vUv.x * 47.0 - t * 2.3 ),
+            sin( vUv.x * 110.0 + t * 2.7 ) * 0.6
+          ) * 0.0032 * heatMask;
+          color.r = texture2D( tDiffuse, vUv + warp ).r;
+          color.g = texture2D( tDiffuse, vUv + warp * 0.5 ).g;
+          color.b = texture2D( tDiffuse, vUv - warp ).b;
+        }
+      }
 
       // Radial speed smear: the centre of frame (where the drone sits) stays
       // sharp and the periphery stretches outward while boosting.
@@ -443,6 +480,14 @@ export default function App() {
       atmosphere,
     };
 
+    // Volcanic heat haze is drawn by the final grade pass from the module's
+    // world-space lava sources. Only a map that opts in projects them.
+    const heatSources = atmosphere.heatSources ?? [];
+    const heatEnabled = Boolean(selectedMap.heatHaze) && heatSources.length > 0;
+    gradePass.uniforms.uHeatStrength.value = heatEnabled ? 1 : 0;
+    gradePass.uniforms.uHeatCount.value = Math.min(12, heatSources.length);
+    const heatVectors = gradePass.uniforms.uHeat.value;
+
     // 5. Global weather for maps that do not own their atmosphere.
     const particleField = createParticleField({
       type: selectedMap.particleType,
@@ -475,6 +520,13 @@ export default function App() {
       ? createGroundClutter({ getHeightAt: groundGetHeightAt, kind: selectedMap.clutter })
       : null;
     if (clutter) scene.add(clutter.mesh);
+
+    // Rotor downwash: a ground-anchored dust ring under a low, loaded drone.
+    // The palette is per-map data (sand, snow, ash, spray); orbital opts out.
+    const downwash = selectedMap.downwash
+      ? createRotorDownwash({ getHeightAt: groundGetHeightAt, color: selectedMap.downwash })
+      : null;
+    if (downwash) scene.add(downwash.points);
 
     // 6. Physics, Probe & Combat Manager Systems
     const physics = new DronePhysics(selectedDrone);
@@ -767,6 +819,12 @@ export default function App() {
     const localVelocity = new THREE.Vector3();
     const droneQuatInverse = new THREE.Quaternion();
 
+    // Water wakes are spawned on a fixed cadence, not per frame: one pooled
+    // ring every 100 ms is enough to read as a continuous wake.
+    let wakeTimer = 0;
+    const heatView = new THREE.Vector3();
+    const heatNdc = new THREE.Vector3();
+
     const animate = () => {
       animationFrameId = requestAnimationFrame(animate);
       const delta = Math.min(clock.getDelta(), 0.1);
@@ -879,6 +937,25 @@ export default function App() {
       particleField?.update(delta, elapsed, physics.position);
       valleyMist?.update(delta, elapsed, physics.position);
       clutter?.update(physics.position);
+      downwash?.update(delta, physics.position, physics.throttle, physics.isBoosting);
+
+      wakeTimer += delta;
+      if (wakeTimer >= 0.1) {
+        wakeTimer = 0;
+        if (activeMapBuilt.atmosphere.wakeAt) {
+          const speed = physics.velocity.length();
+          const strength = Math.min(1, speed / 20) * (0.4 + physics.throttle * 0.6);
+          if (strength > 0.1) {
+            activeMapBuilt.atmosphere.wakeAt(
+              physics.position.x,
+              physics.position.y,
+              physics.position.z,
+              strength
+            );
+          }
+        }
+      }
+
       updateTerrainShaders(elapsed);
 
       // Fog density: altitude falloff (so climbing clears the air and diving
@@ -1099,6 +1176,31 @@ export default function App() {
         radarEnemies: combatManager.getRadarEnemies()
       });
 
+      // Project the lava channel for the heat-haze mask. The camera is final by
+      // now; `project` needs its matrices current this frame.
+      if (heatEnabled) {
+        camera.updateMatrixWorld();
+        const tanHalfFov = Math.tan((camera.fov * Math.PI) / 360);
+        for (let i = 0; i < heatSources.length; i++) {
+          const source = heatSources[i];
+          heatView.set(source.x, source.y, source.z).applyMatrix4(camera.matrixWorldInverse);
+          const target = heatVectors[i];
+          if (heatView.z > -2) {
+            target.w = 0;
+            continue;
+          }
+          const distance = -heatView.z;
+          heatNdc.set(source.x, source.y, source.z).project(camera);
+          const fade = Math.min(1, Math.max(0, 1.4 - distance / 420));
+          target.set(
+            (heatNdc.x + 1) * 0.5,
+            (heatNdc.y + 1) * 0.5,
+            Math.max(0.02, (source.radius / (distance * tanHalfFov)) * 0.5),
+            fade
+          );
+        }
+      }
+
       composer.render(delta);
 
       // Store the camera matrices this frame so the next frame can reproject.
@@ -1137,6 +1239,10 @@ export default function App() {
       if (clutter) {
         scene.remove(clutter.mesh);
         clutter.dispose();
+      }
+      if (downwash) {
+        scene.remove(downwash.points);
+        downwash.dispose();
       }
       environment.dispose();
       // Module-owned VFX (water, stars, weather) release their own textures and

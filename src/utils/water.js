@@ -291,3 +291,140 @@ uniform vec2 uFlowOffset;`
 
   return { group, update, dispose };
 }
+
+/**
+ * Pooled foam wakes for water surfaces. One batched quad mesh holds every
+ * wake: each spawn writes its origin, birth time and strength into a slot, and
+ * the vertex shader expands it into a ring from that timestamp, so there is no
+ * per-frame upload after the spawn itself.
+ *
+ * Map-owned rivers expose this through their atmosphere's `wakeAt` hook; App
+ * never reaches into a water mesh.
+ */
+export function createWaterWake({ color = '#e6f8fb', slots = 14, life = 1.15 } = {}) {
+  const positions = [];
+  const uvs = [];
+  const indices = [];
+  for (let i = 0; i < slots; i++) {
+    const base = i * 4;
+    // Unit quad in the XZ plane; the vertex shader scales it per wake.
+    positions.push(-1, 0, -1, 1, 0, -1, -1, 0, 1, 1, 0, 1);
+    uvs.push(0, 0, 1, 0, 0, 1, 1, 1);
+    indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+  }
+
+  const origins = new Float32Array(slots * 4 * 3);
+  const births = new Float32Array(slots * 4).fill(-100);
+  const seeds = new Float32Array(slots * 4);
+  const strengths = new Float32Array(slots * 4);
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  const originAttr = new THREE.BufferAttribute(origins, 3).setUsage(THREE.DynamicDrawUsage);
+  const birthAttr = new THREE.BufferAttribute(births, 1).setUsage(THREE.DynamicDrawUsage);
+  const seedAttr = new THREE.BufferAttribute(seeds, 1).setUsage(THREE.DynamicDrawUsage);
+  const strengthAttr = new THREE.BufferAttribute(strengths, 1).setUsage(THREE.DynamicDrawUsage);
+  geometry.setAttribute('aOrigin', originAttr);
+  geometry.setAttribute('aBirth', birthAttr);
+  geometry.setAttribute('aSeed', seedAttr);
+  geometry.setAttribute('aStrength', strengthAttr);
+  geometry.setIndex(indices);
+
+  const material = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uLife: { value: life },
+      uColor: { value: new THREE.Color(color) },
+    },
+    vertexShader: /* glsl */ `
+      uniform float uTime;
+      uniform float uLife;
+      attribute vec3 aOrigin;
+      attribute float aBirth;
+      attribute float aSeed;
+      attribute float aStrength;
+      varying vec2 vUv;
+      varying float vAge;
+      varying float vSeed;
+      varying float vStrength;
+      void main() {
+        float age = clamp( ( uTime - aBirth ) / uLife, 0.0, 1.0 );
+        float radius = ( 0.6 + sqrt( age ) * 4.4 ) * ( 0.75 + 0.25 * aStrength );
+        vec3 world = aOrigin + vec3( position.x * radius, 0.06, position.z * radius );
+        vUv = uv;
+        vAge = age;
+        vSeed = aSeed;
+        vStrength = aStrength;
+        gl_Position = projectionMatrix * viewMatrix * vec4( world, 1.0 );
+      }`,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColor;
+      varying vec2 vUv;
+      varying float vAge;
+      varying float vSeed;
+      varying float vStrength;
+      void main() {
+        vec2 p = vUv * 2.0 - 1.0;
+        float r = length( p );
+        if ( r > 1.0 ) discard;
+        // Foam band with a fainter splash core, modulated so the ring reads as
+        // turbulent water rather than a clean circle.
+        float band = smoothstep( 0.52, 0.86, r ) * smoothstep( 1.0, 0.88, r );
+        float core = ( 1.0 - smoothstep( 0.0, 0.5, r ) ) * 0.45;
+        float ripple = 0.72 + 0.28 * sin( r * 24.0 - vAge * 10.0 + vSeed * 6.283 );
+        float fade = ( 1.0 - vAge ) * ( 1.0 - vAge );
+        float alpha = ( band + core ) * ripple * fade * 0.62 * vStrength;
+        if ( alpha <= 0.002 ) discard;
+        gl_FragColor = vec4( uColor, alpha );
+      }`,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.NormalBlending,
+  });
+
+  const mesh = new THREE.Mesh(geometry, material);
+  mesh.name = 'water-wake';
+  mesh.frustumCulled = false;
+  mesh.renderOrder = 3;
+
+  let cursor = 0;
+  let clock = 0;
+
+  // wakeAt(x, y, z, strength): y is the water surface at that point.
+  function wakeAt(x, y, z, strength = 1) {
+    const s = Math.max(0, Math.min(1, strength));
+    if (s < 0.05 || y === undefined || y === null) return;
+
+    const slot = cursor;
+    cursor = (cursor + 1) % slots;
+    const seed = Math.random();
+
+    for (let v = 0; v < 4; v++) {
+      const i = slot * 4 + v;
+      origins[i * 3] = x;
+      origins[i * 3 + 1] = y;
+      origins[i * 3 + 2] = z;
+      births[i] = clock;
+      seeds[i] = seed;
+      strengths[i] = s;
+    }
+    originAttr.needsUpdate = true;
+    birthAttr.needsUpdate = true;
+    seedAttr.needsUpdate = true;
+    strengthAttr.needsUpdate = true;
+  }
+
+  function update(delta) {
+    clock += delta;
+    material.uniforms.uTime.value = clock;
+  }
+
+  function dispose() {
+    geometry.dispose();
+    material.dispose();
+  }
+
+  return { mesh, wakeAt, update, dispose };
+}

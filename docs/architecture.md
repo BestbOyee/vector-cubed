@@ -536,6 +536,48 @@ to grade: **2.0 ms for GTAO** (5.85 ms with AO vs 3.85 ms without) on top of the
 bloom + output + grade (cyber 2.16 ms vs 1.71 ms direct before AO). A full frame is ~5.9 ms
 uncapped, i.e. ~170 fps, inside a 60 fps budget with room for the map rebuilds.
 
+### 4.12 Surface reactions — `src/utils/downwash.js`, `water.js`, `flora.js`, grade pass
+
+Everything in this section is opt-in per map and owned by whoever builds it: App owns the downwash
+pool (next to clutter), map modules own wakes and foliage (they know where their water and trees
+are), and the heat haze rides on the existing final grade pass.
+
+- **Rotor downwash (`createRotorDownwash`):** one 84-slot `THREE.Points` pool, no texture — the
+  round, torn sprite is computed from `gl_PointCoord` with a per-puff angular wobble. Puffs spawn on
+  a 1.5–2.8 m ring under the drone at `getHeightAt` level and are pushed outward, so they read as a
+  ring of blown ground rather than a fog ball. Gated at **< 5 m above terrain** and `throttle > 0.12`;
+  rate scales 26 → ~136 puffs/s with collective and boost. Inactive puffs cost three attribute reads
+  and are discarded in the fragment. Colour comes from `downwash` in `mapsConfig.js` (null opts the
+  map out — orbital).
+- **Water wakes (`createWaterWake`):** 14 pooled quads in one mesh, additive-free foam. Each spawn
+  writes origin/birth/seed/strength into a slot; the vertex shader expands the quad from its birth
+  time into a 0.6 → 5 m ring over 1.15 s, and the fragment draws a foam band with a splash core.
+  A spawn uploads four small attribute ranges; steady state uploads nothing. Canyon's river and the
+  flooded sheet each own one and expose it through the atmosphere's optional
+  `wakeAt(x, y, z, strength)` hook, gating on **their own** surface height and channel width. App
+  calls the hook every 100 ms with `clamp(speed / 20) × (0.4 + throttle × 0.6)` and never touches
+  water geometry.
+- **Flora wind (`applyFloraWind` / `updateFloraWind`):** a vertex patch on canopy materials only
+  (jungle teal/violet/elder, verdant oak + forest). Upper vertices sway on two slow out-of-phase
+  waves; a drone-proximity term pushes leaves away from the hull, scaled by drone speed. The push
+  is computed in world space and projected back onto the instance's own X/Z axes, so a gust blows
+  the same direction for every randomly-rotated tree instead of following each instance's frame.
+  Velocity is derived inside the module from the `playerPos` delta already passed to `update` (clamped
+  at 40 m/s) so the atmosphere contract did not have to grow a fourth argument. Opt-in per map;
+  materials (and their uniform objects) are disposed with the props.
+- **Volcanic heat haze:** the volcanic module returns `heatSources` — twelve world-space points along
+  the lava channel with a radius — and sets `heatHaze: true` in `mapsConfig.js`. App projects each
+  point with the frame-final camera into `uHeat[i] = (uv.x, uv.y, radiusUv, intensity)` (inactive
+  when behind the camera), and `FinalGradeShader` warps RGB by a rising sine field inside that mask
+  (+0.32 % of the screen, three taps). `uHeatStrength` is 0 on the other nine arenas, so the whole
+  block is a uniform branch plus nothing.
+
+Verified on 2026-12-03: downwash ring visible on canyon sand under a pinned 1.6 m hover (83 live
+puffs, alpha peaking ~0.35); canyon and flooded wakes both spawn through the App hook (44 vertices
+fresh within 1.2 s of contact); all three jungle canopies report the wind patch installed with no
+shader errors; volcanic heat-haze on/off screenshots show the lava edges warping versus crisp, with
+6 of 12 sources in frame; ten arenas load with zero console errors.
+
 ---
 
 ## 5. Known defects & fidelity gaps
@@ -752,6 +794,14 @@ uncapped, i.e. ~170 fps, inside a 60 fps budget with room for the map rebuilds.
   vertical walls that read as hard black bars; the shipped version lifts the whole flat patch clear
   of the highest sampled ground instead.
 
+- Surface reactions (2026-12-03, Phase 6 C): rotor downwash (84-slot point pool, < 5 m and
+  throttle-gated), pooled foam wakes behind an optional atmosphere `wakeAt` hook on canyon and
+  flooded, canopy wind deflection on jungle/verdant with a drone gust, and a masked screen-space
+  heat haze over the volcanic lava channel. First passes failed visibly: the downwash colour was the
+  same value as the sand (invisible) and the puffs read as soap bubbles up close (fixed with lighter
+  per-map colours, smaller puffs and an angular wobble on the sprite falloff). Verified with pinned
+  hovers and on/off captures as described in §4.12; ten arenas load with zero console errors.
+
 - Shield ripples and multi-part enemy death (2026-12-03, Phase 6 B): any target hit spawns a pooled
   hex shield flash (eight billboarded quads, one draw call, 0.35 s, cyan on the player hull / red on
   an enemy), and kills break into six pooled hull shards (spin, gravity, terrain stop, 4 s) plus four
@@ -928,11 +978,11 @@ bigger than "juice" and several items depend on Phase 2's projectile resolution 
 **Exit criteria:** stable 60 fps at 1080p on integrated graphics; map switching leaks nothing;
 `App.jsx` under ~300 lines; HUD updates ≤ 10 Hz.
 
-### Phase 6 — Presentation backlog (A, B and E's golden hour shipped; C and D remain)
+### Phase 6 — Presentation backlog (A, B, C and E's golden hour shipped; D remains)
 
 Came out of a presentation review on 2026-12-02. A (hero drone), all of B (bolts, pooled bolt
-lights, muzzle flash, impact decals, shield ripple, multi-part death) and E's golden-hour preset
-landed on 2026-12-03; C and D are unscheduled. Every item obeys rule 1 (procedural only), rule 3 (yaw-only
+lights, muzzle flash, impact decals, shield ripple, multi-part death), C (downwash, wakes, foliage
+wind, heat haze) and E's golden-hour preset landed on 2026-12-03; D is unscheduled. Every item obeys rule 1 (procedural only), rule 3 (yaw-only
 chase look-at), the `#define`-gated shader rule, per-map `mapsConfig.js` data, and disposal with the
 map or drone. Sizes: **S** one sitting, **M** several, **L** multi-session.
 
@@ -988,17 +1038,19 @@ point/normal) for the impact-side items only.
   terrain stop, plus short soft smoke puffs — replacing the instant hide. The kill burst also moved
   from square points to a soft sprite.
 
-**C. Surface reactions (M).**
+**C. Surface reactions (M) — shipped 2026-12-03.** Details in §4.12.
 
-- Rotor downwash: ground-anchored dust/snow ring using `getHeightAt`, altitude-gated (< 5 m) and
-  throttle-scaled, with the map's biome palette. Lives in App next to clutter, not in every map.
-- Water wakes: canyon river and flooded water are module-owned, so this needs a small optional
-  `wakeAt(x, z, strength)` hook on the module atmosphere rather than App reaching into water internals.
-- Flora wind deflection: instance displacement on flora materials via `onBeforeCompile`, uniforms for
-  the drone position/velocity, opt-in per map, disposed with the material.
-- Volcanic heat haze: screen-space UV warp above the lava channel. It belongs in the final grade pass
-  (§4.11), but the lava channel has to be projected into screen space first; prototype masked before
-  committing to it.
+- Rotor downwash (`src/utils/downwash.js`): an 84-slot point pool spawning on a ring under the
+  drone, grounded with `getHeightAt`, gated below 5 m and by throttle, coloured per map with the
+  `downwash` field (orbital opts out). Lives in App next to clutter.
+- Water wakes (`createWaterWake` in `water.js`): 14 pooled expanding foam rings per water body,
+  exposed as an optional `wakeAt(x, y, z, strength)` on the module atmosphere. Canyon gates on its
+  channel width and river surface, flooded on `WATER_LEVEL`; App calls it at 10 Hz and never touches
+  water meshes.
+- Flora wind (`applyFloraWind` in `flora.js`): canopy-only vertex sway plus a drone gust, world-space
+  push projected back onto each instance's axes, opt-in on jungle and verdant, disposed with props.
+- Volcanic heat haze: the module returns twelve `heatSources`; App projects them per frame into the
+  final grade pass, which warps RGB inside the mask (`uHeatStrength` 0 elsewhere).
 
 **D. Diegetic visor HUD (M).**
 

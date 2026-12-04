@@ -4,7 +4,7 @@ import { createInstancedPropVariants } from '../../utils/instancedProps.js';
 import { createTerrainMaterial } from '../../utils/terrainMaterial.js';
 import { generateRockVariants } from '../../utils/rockVariants.js';
 import { createCanyonCarver } from '../../utils/canyonCarver.js';
-import { createRiver } from '../../utils/water.js';
+import { createRiver, createWaterWake } from '../../utils/water.js';
 import { createMapModule } from '../types.js';
 
 const ARENA_SIZE = 800;
@@ -209,11 +209,35 @@ function generateAtmosphere(scene, THREE_, getHeightAt) {
   });
   scene.add(river.group);
 
+  // Foam wakes belong to the river: only the module knows the channel's
+  // surface height and width at a given z, so it accepts or rejects each
+  // contact itself instead of App testing against water internals.
+  const wake = createWaterWake({ color: '#e8f8fb' });
+  scene.add(wake.mesh);
+  const RIVER_DEPTH = 1.4;
+  const RIVER_WIDTH_FACTOR = 0.42;
+
   return {
-    update: (delta) => river.update(delta),
+    update: (delta) => {
+      river.update(delta);
+      wake.update(delta);
+    },
+    wakeAt: (x, playerY, z, strength) => {
+      const centerX = carver.getCenterlineX(z);
+      const halfWidth = Math.max(6, carver.getHalfWidth(z) * RIVER_WIDTH_FACTOR);
+      if (Math.abs(x - centerX) > halfWidth) return;
+
+      const surfaceY = getHeightAt(centerX, z) + RIVER_DEPTH;
+      if (playerY > surfaceY + 2.6) return;
+
+      const altitudeFade = Math.max(0, 1 - (playerY - surfaceY) / 2.6);
+      wake.wakeAt(x, surfaceY, z, strength * altitudeFade);
+    },
     dispose: () => {
       scene.remove(river.group);
+      scene.remove(wake.mesh);
       river.dispose();
+      wake.dispose();
     },
   };
 }

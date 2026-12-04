@@ -25,6 +25,13 @@
  *       playerPos lets player-following effects (fireflies) stay centred.
  *       Optional `flash` (0..1) lets App drive a tone-mapping exposure kick
  *       for module-owned lightning.
+ *       Optional `wakeAt(x, y, z, strength)` spawns a foam wake at a water
+ *       contact. App calls it at ~10 Hz with the player position; the module
+ *       must reject points that are not over its own water and gate on the
+ *       altitude above its surface. Optional `heatSources` is an array of
+ *       `{ x, y, z, radius }` world-space emitters that App projects into the
+ *       final grade pass for screen-space heat haze (opt in with `heatHaze`
+ *       in mapsConfig).
  *
  * generateHazards(scene, THREE)
  *    -> hazardZones: Array<{ x, z, radius, type }>
@@ -32,6 +39,9 @@
  *
  * ambienceTrackId: string | null
  *    Passed to EngineSound.playAmbience(trackId).
+ *
+ * downwash: string | null (mapsConfig field)
+ *    Dust colour for the App-owned rotor-downwash ring; null opts the map out.
  *
  * arenaRadius: number (optional, default 390)
  *    Radius of the play area used by DronePhysics and the HUD map/radar.

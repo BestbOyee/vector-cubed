@@ -264,7 +264,22 @@ function generateAtmosphere(scene, THREE_, getHeightAt = () => 0) {
     return { light, baseY, phase: index * 1.7 };
   });
 
+  // Screen-space heat sources for the grade pass: points along the lava
+  // channel with a radius wide enough to cover the glowing banks. Twelve keeps
+  // the uniform array fixed and covers the 800 m arena at 60 m spacing.
+  const heatSources = [];
+  for (let z = -330; z <= 330; z += 60) {
+    const x = carver.getCenterlineX(z);
+    heatSources.push({
+      x,
+      y: getHeightAt(x, z) + 3,
+      z,
+      radius: 26 + carver.getHalfWidth(z) * 0.55,
+    });
+  }
+
   return {
+    heatSources,
     update: (delta, elapsed) => {
       glowLights.forEach(({ light, baseY, phase }) => {
         const flicker =

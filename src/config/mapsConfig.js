@@ -1,6 +1,8 @@
 export const MAPS = [
   {
     id: 'verdant',
+    // Dust colour for the rotor-downwash ring (null opts the map out).
+    downwash: '#d2d8a6',
     clutter: 'tuft',
     name: 'Verdant Park',
     description: 'Lush green parkland with scattered forest cover',
@@ -33,6 +35,8 @@ export const MAPS = [
   },
   {
     id: 'cyber',
+    // Dust colour for the rotor-downwash ring (null opts the map out).
+    downwash: '#cfc6e0',
     name: 'Neon Cyber City',
     description: 'Vertical rooftop combat zone under neon skies',
     skyColor: '#0a0118',
@@ -63,6 +67,8 @@ export const MAPS = [
   },
   {
     id: 'canyon',
+    // Dust colour for the rotor-downwash ring (null opts the map out).
+    downwash: '#e8c79a',
     clutter: 'pebble',
     name: 'Canyon Desert',
     description: 'Winding rock corridor with narrow sightlines',
@@ -102,6 +108,8 @@ export const MAPS = [
   },
   {
     id: 'arctic',
+    // Dust colour for the rotor-downwash ring (null opts the map out).
+    downwash: '#ffffff',
     clutter: 'drift',
     name: 'Arctic Tundra',
     description: 'Frozen wasteland with heavy snowfall and limited visibility',
@@ -133,6 +141,10 @@ export const MAPS = [
   },
   {
     id: 'volcanic',
+    // Dust colour for the rotor-downwash ring (null opts the map out).
+    downwash: '#a69a92',
+    // Screen-space heat haze over the lava channel (final grade pass).
+    heatHaze: true,
     clutter: 'shard',
     name: 'Volcanic Wasteland',
     description: 'Molten hazard zone — low flight near lava deals damage',
@@ -163,6 +175,8 @@ export const MAPS = [
   },
   {
     id: 'orbital',
+    // Dust colour for the rotor-downwash ring (null opts the map out).
+    downwash: null,
     name: 'Orbital Station',
     description: 'Low-gravity deep space arena — drift and dogfight among the stars',
     skyColor: '#000000',
@@ -187,6 +201,8 @@ export const MAPS = [
   },
   {
     id: 'flooded',
+    // Dust colour for the rotor-downwash ring (null opts the map out).
+    downwash: '#d8e9eb',
     clutter: 'pebble',
     name: 'Flooded Megacity',
     description: 'Half-submerged skyline — fly low through corridors or risk the open sky',
@@ -213,6 +229,8 @@ export const MAPS = [
   },
   {
     id: 'storm',
+    // Dust colour for the rotor-downwash ring (null opts the map out).
+    downwash: '#c3ccd2',
     clutter: 'pebble',
     name: 'Storm Front',
     description: 'Lightning-wracked skies with disorienting thunderclaps',
@@ -239,6 +257,8 @@ export const MAPS = [
   },
   {
     id: 'dust',
+    // Dust colour for the rotor-downwash ring (null opts the map out).
+    downwash: '#e2bd8a',
     clutter: 'pebble',
     name: 'Desert Dust Storm',
     description: 'Pulsing haze reduces visibility — trust your radar',
@@ -270,6 +290,8 @@ export const MAPS = [
   },
   {
     id: 'jungle',
+    // Dust colour for the rotor-downwash ring (null opts the map out).
+    downwash: '#c3cba0',
     clutter: 'tuft',
     name: 'Bioluminescent Jungle',
     description: 'Alien glowing flora under a dark canopy sky',

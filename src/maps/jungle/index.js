@@ -1,7 +1,13 @@
 import * as THREE from 'three';
 import { buildTerrain, scatterOnTerrain } from '../../utils/terrainBuilder.js';
 import { createTerrainMaterial } from '../../utils/terrainMaterial.js';
-import { createTreeGeometries, createTreeProps, createTreeColliders } from '../../utils/flora.js';
+import {
+  createTreeGeometries,
+  createTreeProps,
+  createTreeColliders,
+  applyFloraWind,
+  updateFloraWind,
+} from '../../utils/flora.js';
 import { createInstancedProps } from '../../utils/instancedProps.js';
 import { createParticleField } from '../../utils/atmosphere.js';
 import { createMapModule } from '../types.js';
@@ -13,6 +19,12 @@ const SPAWN_EXCLUSION = { x: 0, z: 0, radius: 55 };
 // Two landmarks in their own clearings, readable from the air above the canopy.
 const ELDER_TREE = { x: 150, z: -170, radius: 62, scale: 5.5 };
 const CRYSTAL_SPIRE = { x: -210, z: 120, radius: 46 };
+
+// Canopy wind patches live on the module: props create the materials, the
+// atmosphere updates them, and dispose drops the references with the map.
+let windUniforms = [];
+let lastPlayerPos = null;
+const windVelocity = new THREE.Vector3();
 
 function generateTerrain(scene) {
   const material = createTerrainMaterial('dirt', {
@@ -145,6 +157,15 @@ function generateProps(scene, THREE_, getHeightAt, noise2D) {
     rotationY: 0.6,
     scale: ELDER_TREE.scale,
   }];
+  // Canopies bend in the wind and duck away from a low, fast drone. Only the
+  // canopies are patched; trunks stay rigid so the tree still reads as solid.
+  windUniforms = [
+    applyFloraWind(tealCanopyMaterial, { strength: 0.55, radius: 26 }),
+    applyFloraWind(violetCanopyMaterial, { strength: 0.55, radius: 26 }),
+    applyFloraWind(elderCanopyMaterial, { strength: 0.7, radius: 34 }),
+  ];
+  lastPlayerPos = null;
+
   const elderTree = createTreeProps({
     transforms: elderTransform,
     geometries: createTreeGeometries({ canopyVariants: 1 }),
@@ -219,12 +240,24 @@ function generateAtmosphere(scene) {
   return {
     update: (delta, elapsed, playerPos) => {
       fields.forEach((field) => field.update(delta, elapsed, playerPos));
+
+      // Velocity is derived here rather than added to the module contract; the
+      // clamp keeps a respawn teleport from reading as a supersonic gust.
+      if (playerPos) {
+        if (!lastPlayerPos) lastPlayerPos = playerPos.clone();
+        windVelocity.copy(playerPos).sub(lastPlayerPos).divideScalar(Math.max(delta, 1e-3));
+        if (windVelocity.length() > 40) windVelocity.setLength(40);
+        lastPlayerPos.copy(playerPos);
+        windUniforms.forEach((uniforms) => updateFloraWind(uniforms, elapsed, playerPos, windVelocity));
+      }
     },
     dispose: () => {
       fields.forEach((field) => {
         scene.remove(field.points);
         field.dispose();
       });
+      windUniforms = [];
+      lastPlayerPos = null;
     },
   };
 }

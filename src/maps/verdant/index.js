@@ -1,12 +1,22 @@
 import * as THREE from 'three';
 import { buildTerrain, scatterOnTerrain } from '../../utils/terrainBuilder.js';
 import { createTerrainMaterial } from '../../utils/terrainMaterial.js';
-import { createTreeGeometries, createTreeProps, createTreeColliders } from '../../utils/flora.js';
+import {
+  createTreeGeometries,
+  createTreeProps,
+  createTreeColliders,
+  applyFloraWind,
+  updateFloraWind,
+} from '../../utils/flora.js';
 import { createInstancedProps } from '../../utils/instancedProps.js';
 import { createCanyonCarver } from '../../utils/canyonCarver.js';
 import { createMapModule } from '../types.js';
 
 const ARENA_SIZE = 800;
+let windUniforms = [];
+let lastPlayerPos = null;
+const windVelocity = new THREE.Vector3();
+
 const TREE_COUNT = 480;
 const SPAWN_EXCLUSION = { x: 0, z: 0, radius: 45 };
 
@@ -253,6 +263,9 @@ function generateProps(scene, THREE_, getHeightAt, noise2D) {
     metalness: 0.0,
     flatShading: true,
   });
+  // Wind is opt-in per map: only these canopies pay the vertex work.
+  windUniforms = [applyFloraWind(canopyMaterial, { strength: 0.5, radius: 22 })];
+  lastPlayerPos = null;
 
   const treeProps = createTreeProps({
     transforms,
@@ -275,7 +288,20 @@ function generateProps(scene, THREE_, getHeightAt, noise2D) {
 }
 
 function generateAtmosphere() {
-  return { update: () => {}, dispose: () => {} };
+  return {
+    update: (delta, elapsed, playerPos) => {
+      if (!playerPos) return;
+      if (!lastPlayerPos) lastPlayerPos = playerPos.clone();
+      windVelocity.copy(playerPos).sub(lastPlayerPos).divideScalar(Math.max(delta, 1e-3));
+      if (windVelocity.length() > 40) windVelocity.setLength(40);
+      lastPlayerPos.copy(playerPos);
+      windUniforms.forEach((uniforms) => updateFloraWind(uniforms, elapsed, playerPos, windVelocity));
+    },
+    dispose: () => {
+      windUniforms = [];
+      lastPlayerPos = null;
+    },
+  };
 }
 
 function generateHazards() {

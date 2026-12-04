@@ -4,6 +4,7 @@ import { createTerrainMaterial } from '../../utils/terrainMaterial.js';
 import { createInstancedProps } from '../../utils/instancedProps.js';
 import { createBuildingBlocks, createBuildingColliders } from '../../utils/buildings.js';
 import { createParticleField, createCloudLayer } from '../../utils/atmosphere.js';
+import { createWaterWake } from '../../utils/water.js';
 import { createMapModule } from '../types.js';
 
 const ARENA_SIZE = 800;
@@ -447,16 +448,27 @@ function generateAtmosphere(scene) {
     size: 22,
   });
   const water = createWater();
+  const wake = createWaterWake({ color: '#e6f8fb' });
 
   if (rain) scene.add(rain.points);
   if (mist) scene.add(mist.points);
   scene.add(water.mesh);
+  scene.add(wake.mesh);
 
   return {
     update: (delta, elapsed, playerPos) => {
       rain?.update(delta, elapsed, playerPos);
       mist?.update(delta, elapsed, playerPos);
       water.update(delta);
+      wake.update(delta);
+    },
+    // The flood is one sheet at a fixed level, so the module can gate a wake
+    // on altitude alone; App only reports the contact and its strength.
+    wakeAt: (x, playerY, z, strength) => {
+      const altitude = playerY - WATER_LEVEL;
+      if (altitude > 2.6) return;
+      const altitudeFade = Math.max(0, 1 - Math.max(0, altitude) / 2.6);
+      wake.wakeAt(x, WATER_LEVEL, z, strength * altitudeFade);
     },
     dispose: () => {
       if (rain) {
@@ -468,7 +480,9 @@ function generateAtmosphere(scene) {
         mist.dispose();
       }
       scene.remove(water.mesh);
+      scene.remove(wake.mesh);
       water.dispose();
+      wake.dispose();
     },
   };
 }
