@@ -1033,7 +1033,7 @@ bigger than "juice" and several items depend on Phase 2's projectile resolution 
 **Exit criteria:** stable 60 fps at 1080p on integrated graphics; map switching leaks nothing;
 `App.jsx` under ~300 lines; HUD updates ≤ 10 Hz.
 
-### Phase 6 — Presentation backlog (A–D and E's golden hour shipped)
+### Phase 6 — Presentation backlog (A–E shipped)
 
 Came out of a presentation review on 2026-12-02. A (hero drone), all of B (bolts, pooled bolt
 lights, muzzle flash, impact decals, shield ripple, multi-part death), C (downwash, wakes, foliage

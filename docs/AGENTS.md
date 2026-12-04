@@ -378,14 +378,14 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 - [ ] Code-split `three` and lazy-load HUD; DPR and shadow caps; pause on tab hidden
 - [ ] Split `App.jsx` into `useWorld` / `useFlightLoop`; HUD updates ≤ 10 Hz
 
-### Phase 6 — Presentation backlog (A–D and E's golden hour shipped)
+### Phase 6 — Presentation backlog (A–E shipped)
 
 Details, sizing and dependencies are in `docs/architecture.md` §6. Order inside the phase: A → B → D
 → C → E. Phase 2's swept projectile resolution landed with the B impact work, so the hit
 point/normal is available. A (hero drone), all of B (two-stage bolts, pooled bolt lights, muzzle
 flash, impact decals, shield ripple, multi-part death), C (downwash, water wakes, foliage wind, heat
-haze), D (visor optics, FLIR/NVG, damage glitch, lead pipper) and E's golden-hour preset shipped on
-2026-12-03.
+haze), D (visor optics, FLIR/NVG, damage glitch, lead pipper) shipped 2026-12-03, and E
+(golden hour, jungle night, storm overcast) shipped 2026-12-04.
 
 - **A. Hero drone** — [x] carbon-fibre chassis + edge wear (define-gated fresnel); [x] rotor blur
       discs (one shared material, tip ring baked in); [x] per-motor heat glow (visible only above 0.35
