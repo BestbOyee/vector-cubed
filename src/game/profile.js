@@ -72,6 +72,9 @@ export function defaultProfile() {
     equipped: 'quad-standard',
     // mapId -> highest cleared level (0 means none)
     campaign: {},
+    // Best runs: campaign is mapId -> level -> { time, kills }; endless is
+    // mapId -> { time, kills }. Times are seconds.
+    records: { campaign: {}, endless: {} },
     stats: { kills: 0, runs: 0, cleared: 0 },
     achievements: {},
     // droneId -> { plating, weapons, motors } levels
@@ -92,6 +95,10 @@ export function loadProfile() {
       ...saved,
       stats: { ...base.stats, ...(saved.stats || {}) },
       campaign: { ...(saved.campaign || {}) },
+      records: {
+        campaign: { ...(saved.records?.campaign || {}) },
+        endless: { ...(saved.records?.endless || {}) },
+      },
       achievements: { ...(saved.achievements || {}) },
       upgrades: { ...(saved.upgrades || {}) },
       skins: Array.isArray(saved.skins) ? [...saved.skins] : [...base.skins],
@@ -194,16 +201,50 @@ export function recordKills(profile, count, coinsEach) {
   };
 }
 
-export function recordRun(profile, { mapId, level, cleared, reward }) {
+/** The stored best for a map/level, or null when none has been set. */
+export function bestRun(profile, mode, mapId, level) {
+  if (mode === 'campaign') return profile.records?.campaign?.[mapId]?.[level] ?? null;
+  if (mode === 'endless') return profile.records?.endless?.[mapId] ?? null;
+  return null;
+}
+
+export function recordRun(
+  profile,
+  { mode = 'campaign', mapId, level, cleared, reward, time = 0, kills = 0 }
+) {
   const campaign = { ...profile.campaign };
   if (cleared) {
     const best = Math.max(campaign[mapId] ?? 0, level);
     campaign[mapId] = Math.min(5, best);
   }
+
+  let records = profile.records;
+  if (mode === 'campaign') {
+    // Only a completed extraction sets a campaign record; a failed attempt
+    // still counts toward lifetime runs but is not a "best".
+    if (cleared && time > 0) {
+      const mapRecords = records.campaign[mapId] || {};
+      const previous = mapRecords[level];
+      if (!previous || time < previous.time) {
+        records = {
+          ...records,
+          campaign: { ...records.campaign, [mapId]: { ...mapRecords, [level]: { time, kills } } },
+        };
+      }
+    }
+  } else if (mode === 'endless' && time > 0) {
+    // Survival is ranked by time, with kills as the tie-breaker.
+    const previous = records.endless[mapId];
+    if (!previous || time > previous.time || (time === previous.time && kills > previous.kills)) {
+      records = { ...records, endless: { ...records.endless, [mapId]: { time, kills } } };
+    }
+  }
+
   return {
     ...profile,
     coins: profile.coins + (cleared ? reward : 0),
     campaign,
+    records,
     stats: {
       ...profile.stats,
       runs: profile.stats.runs + 1,

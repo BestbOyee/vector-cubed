@@ -53,6 +53,11 @@ const CONTROLS = [
 
 const MODULE_ICONS = { plating: Shield, weapons: Crosshair, motors: Gauge };
 
+function formatRunTime(seconds) {
+  const total = Math.max(0, Math.floor(seconds || 0));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+
 function StatBar({ label, value, icon: Icon, tone }) {
   return (
     <div className="flex items-center gap-2">
@@ -189,6 +194,14 @@ export default function HomeScreen({
     (profile.campaign[selectedMap.id] ?? 0) + 1
   );
   const equipped = profile.owned.includes(profile.equipped) ? profile.equipped : profile.owned[0];
+  const bestEndless = profile.records?.endless?.[selectedMap.id] ?? null;
+  const resultSummary = result
+    ? result.endless
+      ? `${selectedMap.name} · ${formatRunTime(result.time)} · ${result.kills} hostiles`
+      : `${selectedMap.name} · level ${result.level} · ${formatRunTime(result.time)} · ${result.kills} kills · ${
+          result.status === 'COMPLETE' ? `+${result.reward} coins` : 'hull lost'
+        }`
+    : '';
 
   return (
     <div className="absolute inset-0 z-50 overflow-y-auto bg-slate-950/95 backdrop-blur-md">
@@ -234,22 +247,34 @@ export default function HomeScreen({
               )}
               <div>
                 <div className="font-mono text-[11px] font-bold uppercase tracking-wider text-slate-100">
-                  {result.status === 'COMPLETE' ? 'Level clear' : 'Run failed'}
+                  {result.endless
+                    ? 'Survival over'
+                    : result.status === 'COMPLETE'
+                      ? 'Level clear'
+                      : 'Run failed'}
                 </div>
-                <div className="font-mono text-[10px] text-slate-400">
-                  {result.status === 'COMPLETE'
-                    ? `${selectedMap.name} · level ${result.level} · +${result.reward} coins`
-                    : `${selectedMap.name} · level ${result.level} · hull lost`}
-                </div>
+                <div className="font-mono text-[10px] text-slate-400">{resultSummary}</div>
+                {result.best && !result.isRecord && (
+                  <div className="font-mono text-[9px] text-slate-500">
+                    Best {formatRunTime(result.best.time)} · {result.best.kills} kills
+                  </div>
+                )}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={onDismissResult}
-              className="rounded-md px-2 py-1 font-mono text-[9px] uppercase tracking-wider text-slate-400 hover:text-white"
-            >
-              Dismiss
-            </button>
+            <div className="flex shrink-0 items-center gap-2">
+              {result.isRecord && (
+                <span className="flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-400/10 px-2 py-1 font-mono text-[9px] font-bold uppercase tracking-wider text-amber-300">
+                  <Trophy className="h-3 w-3" /> New best
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={onDismissResult}
+                className="rounded-md px-2 py-1 font-mono text-[9px] uppercase tracking-wider text-slate-400 hover:text-white"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         )}
 
@@ -337,6 +362,16 @@ export default function HomeScreen({
                 </p>
               </button>
 
+              {mode === 'endless' && bestEndless && (
+                <div className="rounded-xl border border-slate-800 bg-slate-950/50 px-3 py-2 font-mono text-[9px] uppercase tracking-wider text-slate-400">
+                  Best survival{' '}
+                  <span className="font-bold text-cyan-300">
+                    {formatRunTime(bestEndless.time)}
+                  </span>{' '}
+                  · {bestEndless.kills} kills
+                </div>
+              )}
+
               {mode === 'campaign' && (
                 <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
                   <div className="flex items-center justify-between">
@@ -348,11 +383,13 @@ export default function HomeScreen({
                   <div className="mt-2 grid grid-cols-5 gap-1.5">
                     {Array.from({ length: LEVELS_PER_MAP }, (_, i) => i + 1).map((level) => {
                       const locked = level > unlockedLevel;
+                      const best = profile.records?.campaign?.[selectedMap.id]?.[level];
                       return (
                         <button
                           key={level}
                           type="button"
                           disabled={locked}
+                          title={best ? `${best.kills} kills` : undefined}
                           onClick={() => onDeploy('campaign', level)}
                           className={`flex flex-col items-center gap-0.5 rounded-lg border py-2 transition-colors ${
                             locked
@@ -369,7 +406,13 @@ export default function HomeScreen({
                             </span>
                           )}
                           <span className="font-mono text-[8px] uppercase tracking-wider">
-                            {locked ? 'Locked' : level === LEVELS_PER_MAP ? 'Boss' : 'Launch'}
+                            {locked
+                              ? 'Locked'
+                              : best
+                                ? formatRunTime(best.time)
+                                : level === LEVELS_PER_MAP
+                                  ? 'Boss'
+                                  : 'Launch'}
                           </span>
                         </button>
                       );

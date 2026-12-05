@@ -59,6 +59,10 @@ export class CampaignRun {
     this.wave = 0;
     this.timer = 0;
     this.waveAge = 0;
+    // Wall-clock run time, accumulated by `update`; the result card and the
+    // profile's best-run records read it.
+    this.elapsed = 0;
+    this.startKills = combat.kills;
   }
 
   start() {
@@ -69,7 +73,14 @@ export class CampaignRun {
     this.phase = PHASE.ACTIVE;
     this.wave = 1;
     this.waveAge = 0;
+    this.elapsed = 0;
+    this.startKills = combat.kills;
     this._spawnWave();
+  }
+
+  /** Hostiles destroyed by this run, not the session's lifetime count. */
+  get kills() {
+    return Math.max(0, this.combat.kills - this.startKills);
   }
 
   // Endless rolls its own curve: waves keep coming, growing every other wave,
@@ -110,6 +121,7 @@ export class CampaignRun {
   }
 
   update(delta, playerPos, groundHeightAt) {
+    this.elapsed += delta;
     if (this.phase === PHASE.ACTIVE) {
       this.waveAge += delta;
       // Grace window so a spawn-in-progress frame is not read as a clear.
@@ -151,14 +163,14 @@ export class CampaignRun {
     if (this.phase === PHASE.COMPLETE || this.phase === PHASE.FAILED) return;
     this.phase = PHASE.COMPLETE;
     this.combat.clearEnemies();
-    this.onEvent?.({ type: 'complete', plan: this.plan });
+    this.onEvent?.({ type: 'complete', plan: this.plan, elapsed: this.elapsed, kills: this.kills });
   }
 
   fail() {
     if (this.phase === PHASE.COMPLETE || this.phase === PHASE.FAILED) return;
     this.phase = PHASE.FAILED;
     this.combat.clearEnemies();
-    this.onEvent?.({ type: 'failed', plan: this.plan });
+    this.onEvent?.({ type: 'failed', plan: this.plan, elapsed: this.elapsed, kills: this.kills });
   }
 
   get armed() {

@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import * as THREE from 'three';
 import { CampaignRun } from '../game/CampaignRun';
-import { recordKills, recordRun } from '../game/profile';
+import { bestRun, recordKills, recordRun } from '../game/profile';
 import { updateTerrainShaders } from '../utils/terrainMaterial';
 import {
   BEACON_ARMED_COLOR,
@@ -67,18 +67,29 @@ export function useFlightLoop({
         let playerDeaths = 0;
         let wasDead = false;
 
-        const endRun = (status, plan) => {
+        const endRun = (status, { plan, elapsed, kills }) => {
+          const mode = modeRef.current;
+          const previousBest = bestRun(profileRef.current, mode, selectedMap.id, plan.level);
           const next = recordRun(profileRef.current, {
+            mode,
             mapId: selectedMap.id,
             level: plan.level,
             cleared: status === 'COMPLETE',
             reward: status === 'COMPLETE' ? plan.reward : 0,
+            time: elapsed,
+            kills,
           });
           grant(next);
+          const best = bestRun(next, mode, selectedMap.id, plan.level);
           setRunResult({
             status,
             level: plan.level,
             reward: status === 'COMPLETE' ? plan.reward : 0,
+            time: elapsed,
+            kills,
+            endless: mode === 'endless',
+            best,
+            isRecord: best !== previousBest,
           });
           setCampaignState(null);
           setScreen('home');
@@ -91,8 +102,8 @@ export function useFlightLoop({
               level,
               endless: Boolean(options.endless),
               onEvent: (event) => {
-                if (event.type === 'complete') endRun('COMPLETE', event.plan);
-                else if (event.type === 'failed') endRun('FAILED', event.plan);
+                if (event.type === 'complete') endRun('COMPLETE', event);
+                else if (event.type === 'failed') endRun('FAILED', event);
               },
             });
             playerDeaths = 0;

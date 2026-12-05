@@ -44,7 +44,7 @@ stylesheet (7.7–7.8 kB gzip; the exact size moves with what Tailwind scans).
 │   │   ├── HUD.jsx              # 979 lines: crosshair, compass tape, hull, telemetry, radar, map overlay, campaign + boss strip
 │   │   └── HomeScreen.jsx       # 733 lines: deploy (sandbox/campaign/endless + arena + level), shop, garage, awards, settings
 │   ├── game/
-│   │   ├── profile.js           # localStorage save: coins, owned/equipped, campaign, stats, achievements, upgrades, skins
+│   │   ├── profile.js           # localStorage save: coins, owned/equipped, campaign, records, stats, achievements, upgrades, skins
 │   │   ├── upgrades.js          # garage module data/costs, applyUpgrades, paint jobs
 │   │   ├── AbilityManager.js    # per-airframe special ability on F
 │   │   └── CampaignRun.js       # wave quota, difficulty curve, boss finale, extraction, win/fail
@@ -635,7 +635,8 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
 
 - **Profile** (`src/game/profile.js`) is the only persistence in the app: one JSON blob under
   `drone-combat-profile-v1` holding coins, owned/equipped airframes, campaign progress per map,
-  lifetime stats, achievement timestamps, per-airframe upgrade levels and owned/equipped paint.
+  lifetime stats, achievement timestamps, per-airframe upgrade levels, owned/equipped paint and
+  best-run records (`records.campaign[mapId][level]` and `records.endless[mapId]`, each `{ time, kills }`).
   Every helper is pure (returns a new profile) so React state stays the source of truth and an
   effect writes the save; a corrupt or missing blob falls back to the starter profile instead of
   throwing, and older saves gain empty upgrades plus the factory livery. Achievements are
@@ -656,6 +657,12 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   survival with `endless: true`: waves never stop, size grows every other wave (cap 6), health +12 %
   and difficulty +0.08 per wave (speed cap 1.6), there is no extraction, and only the three-hull rule
   ends the run. Endless pays 20 coins per kill; campaign pays 20 + 10×level.
+- **Run records**: `CampaignRun` accumulates `elapsed` in `update` and reports the run's own
+  `kills` (`combat.kills − startKills`) with its COMPLETE/FAILED event. `recordRun` writes a
+  campaign record only for a completed extraction (fastest time wins) and an endless record for any
+  finished run (longest time, kills break ties); `bestRun` reads them back and `useFlightLoop`
+  compares before/after to flag a new best. Home shows the best time on each level button and the
+  endless best under the mode cards; the result banner shows time, kills and a NEW BEST chip.
 - **Boss finale**: level 5 of every arena replaces its last wave with a single Dreadnought. It is a
   pooled hostile built (parked) when the world is constructed, so its materials are CSM-patched
   with everything else; `spawnBoss` revives it alone, because the normal `spawnWave` path skips
@@ -718,6 +725,14 @@ first real kill paid 10 + 50 (First Blood) = 60; campaign level 1 ran ACTIVE →
 COMPLETE on landing, paying 150 + the Extracted award and writing `campaign.verdant = 1`; forced fail
 returned to the menu with run stats recorded; home paused the drone (identical position over 1.2 s);
 ten arenas load through the new shell with zero console errors.
+
+Verified 2026-12-05 (best-run records): a seeded profile showed `1:32` / `2:14` under Verdant
+campaign levels 1–2 and `BEST SURVIVAL 3:41 · 24 KILLS` in endless mode, with level 3 still
+`LAUNCH`; rendered result banners showed `Verdant Park · level 2 · 2:14 · 9 kills · +250 coins`
+and `Verdant Park · 4:01 · 26 hostiles` with NEW BEST. Pure checks covered slower clears keeping the
+old best, failed campaign attempts never recording, endless ranking by time with kills as tie-break,
+older saves gaining empty `records`, and the run clock/per-run kills (`3.75 s`, 3 of 6 lifetime
+kills). Build passed; no console errors.
 
 ---
 
@@ -1091,7 +1106,9 @@ enemy is ever inside terrain or a prop; the tactical map matches world coordinat
 3. Run state in `CampaignRun`, owned by the `useFlightLoop` run instance:
    `BRIEFING → ACTIVE → WAVE_CLEAR → EXTRACT → COMPLETE/FAILED`, surfaced in the HUD instead of the
    hardcoded "LEVEL 1" label.
-4. Persist best run (kills, time) in `localStorage`.
+4. **Best-run records:** ✅ 2026-12-05 — campaign clear time per map/level and endless survival
+   time per map (kills stored alongside) in `profile.records`, shown on the deploy screen and in the
+   run-result banner.
 
 **Exit criteria:** a run can be started, won and lost; state is visible in the HUD; no wave logic
 lives inside `CombatManager.update`.

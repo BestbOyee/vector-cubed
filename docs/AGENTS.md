@@ -216,6 +216,8 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
 - `src/game/profile.js` is the only code that touches localStorage (`drone-combat-profile-v1`). Its
   helpers are pure and return a new profile; React state is the source of truth and one effect saves
   it. Never mutate the profile object in place, and never read the save directly from a component.
+  Best runs live in `profile.records` (campaign per map/level, endless per map, each `{ time, kills }`);
+  only `recordRun` writes them and only `bestRun` reads them for UI.
 - Campaign wave logic lives in `CampaignRun`, never in `CombatManager.update`. The manager only owns
   `spawnWave`, `spawnBoss`, `clearEnemies`, `liveEnemyCount`, `difficulty` and `autoRespawn`; adding
   spawn cadence or win conditions there is how the old endless loop grew back. The level-5 boss is
@@ -386,7 +388,8 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       flat cost ladder), five shared paint jobs, two awards; effective airframe rebuilt on purchase
 - [x] Boss finale (2026-12-04): level 5 of every arena ends in a single Dreadnought — 900 hull,
       orbit/strafe AI, three-bolt volleys, 50 % enrage, dedicated HUD bar and radar pip, +450 bounty
-- [ ] Best-run persistence (times/score) — progress and lifetime stats persist, per-run times do not
+- [x] Best-run records (2026-12-05): campaign clear time per map/level and endless survival time
+      per map (kills alongside), persisted in `profile.records` and shown on deploy + result banner
 
 ### Phase 4 — Flight feel & juice
 - [ ] Auto-level and altitude hold wired to the existing `flightMode` state (`G`, `H`)
