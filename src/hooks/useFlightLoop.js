@@ -593,6 +593,8 @@ export function useFlightLoop({
         position: { x: physics.position.x, z: physics.position.z },
         rotationY: physics.rotation.y,
         arenaRadius: physics.arenaRadius,
+        stabilized: physics.autoLevel,
+        altitudeHold: physics.altitudeHold,
       });
 
       setCombatState({

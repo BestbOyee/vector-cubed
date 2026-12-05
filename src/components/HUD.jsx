@@ -30,6 +30,8 @@ const KEYBINDS = [
   ['F', 'ABILITY'],
   ['C', 'CAMERA'],
   ['V', 'VISOR'],
+  ['G', 'ASSIST'],
+  ['H', 'ALT HOLD'],
 ];
 
 const TONE_ALT = { icon: 'text-cyan-400', value: 'text-cyan-200', bar: 'bg-cyan-400' };
@@ -877,8 +879,27 @@ export default function HUD({
               <span className="flex items-center gap-1.5 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-slate-500">
                 <Activity className="h-3 w-3 text-cyan-400" /> Systems
               </span>
-              <span className="flex items-center gap-1 font-mono text-[9px] font-bold uppercase text-emerald-300">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" /> Online
+              <span className="flex items-center gap-1">
+                <span
+                  title="G · auto-level / acro"
+                  className={`rounded border px-1.5 py-0.5 font-mono text-[8px] font-bold tracking-wider ${
+                    telemetry.stabilized === false
+                      ? 'border-amber-400/40 bg-amber-400/10 text-amber-300'
+                      : 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300'
+                  }`}
+                >
+                  {telemetry.stabilized === false ? 'ACRO' : 'STAB'}
+                </span>
+                <span
+                  title="H · altitude hold"
+                  className={`rounded border px-1.5 py-0.5 font-mono text-[8px] font-bold tracking-wider ${
+                    telemetry.altitudeHold
+                      ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300'
+                      : 'border-slate-700/70 bg-slate-900/50 text-slate-600'
+                  }`}
+                >
+                  ALT
+                </span>
               </span>
             </div>
           </div>

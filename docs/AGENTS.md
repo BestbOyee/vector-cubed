@@ -118,6 +118,10 @@ Non-negotiable details:
   top speed. Changing `mass` to "make a drone faster" is wrong.
 - Change one constant at a time, state the before/after in the commit, and update the derived table
   in `docs/architecture.md` §4.1 if the result changes materially.
+- Flight assists are `DronePhysics` state, not React state: `autoLevel` defaults true (`G` toggles
+  ACRO, which holds pitch/roll on release) and `altitudeHold` starts false (`H` captures altitude,
+  `W`/`S` cancels). They are rebuilt with the world. Add assist readouts through telemetry, and keep
+  `e.repeat` blocked on their keys.
 
 ### 2.5 Audio
 
@@ -392,7 +396,8 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       per map (kills alongside), persisted in `profile.records` and shown on deploy + result banner
 
 ### Phase 4 — Flight feel & juice
-- [ ] Auto-level and altitude hold wired to the existing `flightMode` state (`G`, `H`)
+- [x] Auto-level/ACRO on `G` and altitude hold on `H` (2026-12-05): STAB is the default feel,
+      ACRO holds attitude, hold trims to the captured altitude and cancels on throttle input; HUD chips
 - [x] World-look pass (2026-12-01): shader sky with sun disc/halo, terrain slope splatting, macro
       noise, strata bands, drifting cloud shadows and valley mist on canyon/verdant
 - [x] Canyon river: carved-floor ribbon, depth tint, dual scrolling ripples and foam banks

@@ -43,6 +43,19 @@ export class DronePhysics {
     // Temporary thrust multiplier from the airframe's special ability. 1 is
     // neutral; the Speed Boost ability raises it while active.
     this.abilityThrustMult = 1;
+
+    // Flight assists. Auto-level is the default feel: releasing pitch/roll
+    // springs the attitude back to level. G switches to ACRO, which holds the
+    // last attitude until the opposite input is applied. Altitude hold (H)
+    // trims throttle toward the altitude captured when it was engaged.
+    this.autoLevel = true;
+    this.altitudeHold = false;
+    this.holdAltitude = 0;
+  }
+
+  toggleAltitudeHold() {
+    this.altitudeHold = !this.altitudeHold;
+    if (this.altitudeHold) this.holdAltitude = this.position.y;
   }
 
   setDroneProfile(profile) {
@@ -69,14 +82,40 @@ export class DronePhysics {
       this.throttle = Math.max(0.0, this.throttle - delta * 1.5);
     }
 
+    // Altitude hold trims throttle toward the captured altitude. Touching
+    // W/S is a manual override and drops the hold, so the player never fights
+    // the assist for the stick.
+    if (this.altitudeHold) {
+      if (keys['KeyW'] || keys['KeyS']) {
+        this.altitudeHold = false;
+      } else {
+        const hoverThrottle = THREE.MathUtils.clamp(
+          (9.81 * this.mass * this.gravityScale) / (this.maxThrust * 1.5 * this.abilityThrustMult),
+          0,
+          1
+        );
+        const target = THREE.MathUtils.clamp(
+          hoverThrottle + (this.holdAltitude - this.position.y) * 0.05 - this.velocity.y * 0.1,
+          0,
+          1
+        );
+        this.throttle = THREE.MathUtils.lerp(this.throttle, target, Math.min(1, delta * 4));
+      }
+    }
+
     // Target inputs from keyboard
     const targetPitch = (keys['ArrowUp'] ? 1 : 0) - (keys['ArrowDown'] ? 1 : 0);
     const targetRoll = (keys['ArrowRight'] ? 1 : 0) - (keys['ArrowLeft'] ? 1 : 0);
     const targetYaw = (keys['KeyD'] ? 1 : 0) - (keys['KeyA'] ? 1 : 0);
 
-    // Smooth control inertia (per-axis rates)
-    this.currentPitch = THREE.MathUtils.lerp(this.currentPitch, targetPitch, delta * this.controlRates.pitchInput);
-    this.currentRoll = THREE.MathUtils.lerp(this.currentRoll, targetRoll, delta * this.controlRates.rollInput);
+    // Smooth control inertia (per-axis rates). ACRO holds the last pitch/roll
+    // on release instead of springing back to level.
+    if (this.autoLevel || targetPitch !== 0) {
+      this.currentPitch = THREE.MathUtils.lerp(this.currentPitch, targetPitch, delta * this.controlRates.pitchInput);
+    }
+    if (this.autoLevel || targetRoll !== 0) {
+      this.currentRoll = THREE.MathUtils.lerp(this.currentRoll, targetRoll, delta * this.controlRates.rollInput);
+    }
     this.currentYaw = THREE.MathUtils.lerp(this.currentYaw, targetYaw, delta * this.controlRates.yawInput);
 
     // --- Gravity ---

@@ -42,13 +42,15 @@ const CONTROLS = [
   ['SPACE', 'Fire'],
   ['W / S', 'Throttle'],
   ['A / D', 'Yaw'],
-  ['P / I', 'Pitch'],
+  ['↑ / ↓', 'Pitch'],
   ['SHIFT', 'Boost'],
   ['X', 'Brake'],
   ['E', 'Probe'],
   ['F', 'Ability'],
   ['C', 'Camera'],
   ['V', 'Visor mode'],
+  ['G', 'Auto-level'],
+  ['H', 'Altitude hold'],
 ];
 
 const MODULE_ICONS = { plating: Shield, weapons: Crosshair, motors: Gauge };

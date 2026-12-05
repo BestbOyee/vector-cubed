@@ -103,7 +103,7 @@ stylesheet (7.7–7.8 kB gzip; the exact size moves with what Tailwind scans).
 | Post-processing | ✅ | EffectComposer: HDR render → half-res GTAO → camera motion smear → thresholded bloom → ACES/sRGB OutputPass → boost speed smear + fringing + split-tone + grain + vignette, on a 4× MSAA half-float target |
 | Audio | ❌ Removed | No AudioContext, no audio UI, no engine calls; `src/audio/EngineSound.js` kept for a later re-add |
 | HUD | ✅ | Compass tape, hull percentage, telemetry, radar and the world-projected tactical map work |
-| Flight assists | ❌ Not built | `flightMode` state exists but is never read by physics or HUD |
+| Flight assists | ✅ | STAB/ACRO on `G` (auto-level default, ACRO holds attitude) and altitude hold on `H`; HUD chips read live telemetry |
 | Game loop | ❌ Not built | Endless 3-drone respawn skirmish, no waves, no win condition, no extraction |
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
 
@@ -117,8 +117,8 @@ a sun in it (dimmed per biome); canyon and verdant also get a low-lying mist lay
 
 ### 4.1 Flight model — `src/physics/DronePhysics.js`
 
-Frame update, in order: inputs → throttle ramp → control inertia → forces → integrate → terrain
-collision → arena wall → prop spheres → attitude lerp.
+Frame update, in order: inputs → throttle ramp (with altitude-hold trim) → control inertia
+(STAB/ACRO) → forces → integrate → terrain collision → arena wall → prop spheres → attitude lerp.
 
 - **Lift** is world `+Y` only: `throttle * maxThrust * 1.5`. Gravity is
   `9.81 * mass * gravityScale`, multiplied by **1.6 below 20 % throttle** so idling drones sink
@@ -154,7 +154,17 @@ collision → arena wall → prop spheres → attitude lerp.
   "fixing" top speed by raising the boost multiplier.
 
 Controls: `W/S` throttle, `↑/↓` pitch, `←/→` roll, `A/D` yaw, `Shift` boost, `X`/`Ctrl` airbrake,
-`Space`/LMB fire, `C` camera, `E` probe.
+`Space`/LMB fire, `C` camera, `E` probe, `G` assist mode, `H` altitude hold.
+
+- **Flight assists** are state on `DronePhysics`, rebuilt with the world, and toggled from
+  `useWorld`'s key handler (`e.repeat` is ignored so held keys do not flicker). `autoLevel` defaults
+  to true (the original feel: pitch/roll inputs decay back to level on release); `G` switches to
+  ACRO, where `currentPitch`/`currentRoll` hold their last value until the opposite input arrives.
+  `H` captures `position.y` in `holdAltitude` and trims throttle toward the hover throttle —
+  `9.81 × mass × gravityScale / (maxThrust × 1.5 × abilityThrustMult)` — plus a PD term
+  `(holdAltitude − y) × 0.05 − vy × 0.1`, lerped at 4/s. Touching `W`/`S` drops the hold. `useFlightLoop`
+  publishes `stabilized` and `altitudeHold` in telemetry, and the HUD's Systems row shows STAB/ACRO
+  and ALT chips.
 
 ### 4.2 Camera — `src/hooks/useFlightLoop.js` animate loop
 
@@ -734,6 +744,13 @@ old best, failed campaign attempts never recording, endless ranking by time with
 older saves gaining empty `records`, and the run clock/per-run kills (`3.75 s`, 3 of 6 lifetime
 kills). Build passed; no console errors.
 
+Verified 2026-12-05 (flight assists): headless physics runs showed auto-level returning pitch to
+≈0 after release while ACRO held >95 % of the input attitude and STAB recovered it; altitude hold
+settled within 1 m at 30 m for all five airframes from a +6 m/s climb (≤0.6 m bob), recovered a
+−8 m/s drop from 39 m to 30 m, and dropped the hold on `W`. In Chrome, altitude held 70.5 → 70.5 m
+over 2.5 s with the ALT chip lit, a 0.9 s `W` press raised it to 75 m and dimmed the chip, and `G`
+flipped STAB (cyan) ↔ ACRO (amber) with zero console errors.
+
 ---
 
 ## 5. Known defects & fidelity gaps
@@ -993,9 +1010,8 @@ kills). Build passed; no console errors.
 | # | Area | Defect | Location |
 |---|---|---|---|
 | 1 | AI | No FSM, no LOS, no terrain/prop avoidance; patrol altitude can clip hills | `CombatManager.js` |
-| 2 | Flight assists | No STABILIZE/ACRO switch; the dead `flightMode` state was removed in the hook split | `DronePhysics.js` |
-| 3 | Colliders | O(n) sphere loop; no broadphase (up to 1,408 spheres on jungle) | `DronePhysics.js:185` |
-| 4 | Bundle | Single ~1,106 kB chunk, three.js included eagerly | build output |
+| 2 | Colliders | O(n) sphere loop; no broadphase (up to 1,408 spheres on jungle) | `DronePhysics.js:185` |
+| 3 | Bundle | Single ~1,106 kB chunk, three.js included eagerly | build output |
 
 Ordered by "how badly they break the current experience", not file order.
 
@@ -1117,8 +1133,10 @@ lives inside `CombatManager.update`.
 
 Existing Milestone 1 leftovers, now with a real world to fly through:
 
-- Wire the existing `flightMode` state: **auto-level** (spring pitch/roll to zero on release) and
-  **altitude hold**, with keys (`G`, `H`) and HUD chips.
+- **Auto-level / ACRO and altitude hold:** ✅ 2026-12-05 — `G` toggles the default auto-level
+  (STAB) against an attitude-holding ACRO mode, `H` captures the current altitude and trims throttle
+  to hold it, `W`/`S` cancels the hold, and the HUD Systems row shows STAB/ACRO + ALT chips.
+  Previously listed as flight-feel work.
 - Camera: boost FOV kick; hit shake (prop collision landed 2026-11-30).
 - Drone visuals: arms/rotors tilt with acceleration and tilt input; weapon barrels; boost trail;
   speed lines at high velocity; prop-wash dust/snow particles near the ground.

@@ -894,6 +894,13 @@ export function useWorld({
       if (e.code === 'KeyV') {
         applyVision((activeVision + 1) % 3);
       }
+      // Holds auto-repeat would flicker these toggles on and off.
+      if (e.code === 'KeyG' && !e.repeat) {
+        physics.autoLevel = !physics.autoLevel;
+      }
+      if (e.code === 'KeyH' && !e.repeat) {
+        physics.toggleAltitudeHold();
+      }
       if (e.code === 'Space') {
         combatManager.firePlayerLaser(physics.position, physics.rotation, physics.velocity);
         addShake(0.12);
