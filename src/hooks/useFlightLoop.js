@@ -1,0 +1,657 @@
+import { useEffect } from 'react';
+import * as THREE from 'three';
+import { CampaignRun } from '../game/CampaignRun';
+import { recordKills, recordRun } from '../game/profile';
+import { updateTerrainShaders } from '../utils/terrainMaterial';
+import {
+  BEACON_ARMED_COLOR,
+  BEACON_COLOR,
+  BEACON_GLOW,
+  STROBE_COLOR,
+  THRUSTER_COLOR,
+} from './useWorld';
+
+const MOTION_BLUR_MAX = 0.011;
+const MOTION_BLUR_PAN_GAIN = 1.0;
+const MOTION_BLUR_RADIAL_GAIN = 0.02;
+
+const FOG_HEIGHT_BASE = 6;
+const FOG_HEIGHT_FALLOFF = 0.02;
+const FOG_MIN_SCALE = 0.08;
+
+const BEACON_OPACITY = 0.28;
+const BEACON_FADE_START = 22;
+const BEACON_FADE_END = 70;
+
+export function useFlightLoop({
+  world,
+  worldRef,
+  screenRef,
+  modeRef,
+  profileRef,
+  campaignLevelRef,
+  cameraModeRef,
+  gameRef,
+  selectedMap,
+  grant,
+  setCampaignState,
+  setRunResult,
+  setScreen,
+  setTelemetry,
+  setCombatState,
+}) {
+  useEffect(() => {
+    if (!world) return undefined;
+
+    const {
+      scene, camera, renderer, composer, motionBlurPass, gradePass, visionPass,
+      skyDome, csm, baseExposure, activeMapBuilt, groundGetHeightAt,
+      particleField, cloudLayer, valleyMist, clutter, downwash,
+      physics, probeManager, combatManager, abilityManager,
+      droneGroup, rotors, blurMat, heatMeshes, nacelles, gimbal,
+      thrusterMat, thrusters, strobeMat, muzzleArmMat, beaconMat,
+      heatEnabled, heatSources, heatVectors,
+      keys, cameraShake, addShake, rotorCount,
+    } = world;
+
+        // 9. Animation & Physics Loop
+        let animationFrameId;
+        const clock = new THREE.Clock();
+
+        // Campaign state lives for the lifetime of this world: the run is
+        // created when a level is launched from the home screen. Kills and
+        // deaths are edge-detected here so a level never re-awards coins.
+        let campaignRun = null;
+        let campaignHud = null;
+        let lastKills = 0;
+        let playerDeaths = 0;
+        let wasDead = false;
+
+        const endRun = (status, plan) => {
+          const next = recordRun(profileRef.current, {
+            mapId: selectedMap.id,
+            level: plan.level,
+            cleared: status === 'COMPLETE',
+            reward: status === 'COMPLETE' ? plan.reward : 0,
+          });
+          grant(next);
+          setRunResult({
+            status,
+            level: plan.level,
+            reward: status === 'COMPLETE' ? plan.reward : 0,
+          });
+          setCampaignState(null);
+          setScreen('home');
+          campaignRun = null;
+        };
+
+        gameRef.current = {
+          startCampaign(level, options = {}) {
+            campaignRun = new CampaignRun(combatManager, {
+              level,
+              endless: Boolean(options.endless),
+              onEvent: (event) => {
+                if (event.type === 'complete') endRun('COMPLETE', event.plan);
+                else if (event.type === 'failed') endRun('FAILED', event.plan);
+              },
+            });
+            playerDeaths = 0;
+            wasDead = false;
+            lastKills = combatManager.kills;
+            campaignHud = null;
+            campaignRun.start();
+            const snapshot = campaignRun.snapshot();
+            campaignHud = snapshot;
+            setCampaignState(snapshot);
+          },
+          startSandbox() {
+            campaignRun = null;
+            campaignHud = null;
+            playerDeaths = 0;
+            wasDead = false;
+            lastKills = combatManager.kills;
+            setCampaignState(null);
+            combatManager.autoRespawn = true;
+            combatManager.setDifficulty(1);
+            combatManager.clearEnemies();
+            combatManager.spawnWave(3);
+          },
+        };
+
+        // Previous-frame camera matrices for motion blur; disabled on the first
+        // frame because there is nothing to reproject against yet.
+        const previousViewProjection = new THREE.Matrix4();
+        const blurProbe = new THREE.Vector3();
+        const blurClip = new THREE.Vector4();
+        let motionBlurReady = false;
+
+        // Camera spring-damper + FOV-on-speed state
+        const cameraVelocity = new THREE.Vector3();
+        const BASE_FOV = 60;
+        const MAX_FOV = 92;
+        const FOV_SPEED_FACTOR = 0.6;
+        const CAMERA_SPRING_STIFFNESS = 60;
+        const CAMERA_SPRING_DAMPING = 12;
+        const CAMERA_PROP_CLEARANCE = 0.6;
+        let currentFov = BASE_FOV;
+        // CSM cascade slices are derived from the projection matrix, so they
+        // have to be rebuilt when FOV-on-speed changes it. The 1.5° step keeps
+        // that off the every-frame path during a long acceleration.
+        let csmFov = BASE_FOV;
+
+    // Hero-drone animation state: per-motor heat, arm flex, gimbal aim, strobe.
+    const motorHeat = new Float32Array(rotorCount);
+    const heatColor = new THREE.Color();
+    let rotorFlex = 0;
+    let previousYaw = physics.rotation.y;
+    let gimbalYaw = 0;
+    let gimbalPitch = 0;
+    const localVelocity = new THREE.Vector3();
+    const droneQuatInverse = new THREE.Quaternion();
+
+    // Water wakes are spawned on a fixed cadence, not per frame: one pooled
+    // ring every 100 ms is enough to read as a continuous wake.
+    let wakeTimer = 0;
+    const heatView = new THREE.Vector3();
+    const heatNdc = new THREE.Vector3();
+    const leadView = new THREE.Vector3();
+    const leadNdc = new THREE.Vector3();
+
+    const animate = () => {
+      // A world rebuild tears the scene down before the next effect starts;
+      // stop the old loop instead of stepping a disposed graph.
+      if (worldRef.current !== world) return;
+      animationFrameId = requestAnimationFrame(animate);
+      const delta = Math.min(clock.getDelta(), 0.1);
+
+      // The menu is a live backdrop: the scene keeps rendering but physics,
+      // combat and the run clock are frozen underneath it.
+      if (screenRef.current !== 'game') {
+        skyDome.update(clock.getElapsedTime());
+        composer.render(delta);
+        return;
+      }
+
+      let collisionImpact = 0;
+      let collisionImpactNormal = null;
+      if (!combatManager.isPlayerDead) {
+        const physicsFrame = physics.update(delta, keys);
+        collisionImpact = physicsFrame.collisionImpact;
+        collisionImpactNormal = physicsFrame.collisionImpactNormal;
+      }
+      const collisionHit = combatManager.applyCollisionImpact(
+        collisionImpact,
+        physics.position,
+        collisionImpactNormal,
+        physics.rotation.y
+      );
+      probeManager.update(delta);
+      abilityManager.update(delta);
+      const combatEvents = combatManager.update(delta, physics);
+
+      // Kills pay out on the frame they happen; campaign pays more per hull the
+      // deeper the level, sandbox keeps a token rate.
+      if (combatManager.kills > lastKills) {
+        const gained = combatManager.kills - lastKills;
+        lastKills = combatManager.kills;
+        grant(
+          recordKills(
+            profileRef.current,
+            gained,
+            modeRef.current === 'campaign'
+              ? 20 + campaignLevelRef.current * 10
+              : modeRef.current === 'endless'
+                ? 20
+                : 10
+          )
+        );
+      }
+
+      // Three hulls per campaign run, then the run is over.
+      if (combatManager.isPlayerDead && !wasDead) {
+        wasDead = true;
+        if (campaignRun) {
+          playerDeaths += 1;
+          if (playerDeaths >= 3) campaignRun.fail();
+        }
+      } else if (!combatManager.isPlayerDead) {
+        wasDead = false;
+      }
+
+      if (campaignRun) {
+        campaignRun.update(delta, physics.position, groundGetHeightAt);
+        if (campaignRun) {
+          const snapshot = campaignRun.snapshot();
+          if (
+            !campaignHud ||
+            campaignHud.phase !== snapshot.phase ||
+            campaignHud.wave !== snapshot.wave ||
+            campaignHud.remaining !== snapshot.remaining ||
+            campaignHud.boss?.health !== snapshot.boss?.health ||
+            campaignHud.boss?.enraged !== snapshot.boss?.enraged
+          ) {
+            campaignHud = snapshot;
+            setCampaignState(snapshot);
+          }
+        }
+      }
+
+      if (collisionHit) addShake(0.7);
+      if (combatEvents.playerHitRegistered) addShake(0.45);
+
+      droneGroup.visible = !combatManager.isPlayerDead;
+      droneGroup.position.copy(physics.position);
+      droneGroup.rotation.copy(physics.rotation);
+
+      const spinSpeed = physics.throttle === 0 ? 0 : 20 + physics.throttle * 60;
+      rotors.forEach((rotor, i) => {
+        rotor.rotation.y += spinSpeed * delta * (i % 2 === 0 ? 1 : -1);
+      });
+
+      // Rotor blur fades in above ~40% throttle; one shared material, so the
+      // whole quad pays a single opacity write per frame.
+      blurMat.opacity = THREE.MathUtils.smoothstep(physics.throttle, 0.35, 0.65) * 0.34;
+
+      // Motor heat: climbs with throttle (faster on boost), cools slowly. The
+      // colour goes above 1.0 linear only when hot, so bloom marks the motors.
+      const heatTarget = Math.min(1, physics.throttle * (physics.isBoosting ? 1.5 : 1));
+      heatMeshes.forEach((heat, i) => {
+        const target = heatTarget * (i % 2 === 0 ? 1 : 0.96);
+        const rate = target > motorHeat[i] ? 1.7 : 0.35;
+        motorHeat[i] += (target - motorHeat[i]) * Math.min(1, rate * delta);
+        // Idle/hover warmth stays below the visible threshold: additive red on
+        // a teal mount otherwise reads as a purple ring, not heat.
+        const glow = Math.pow(Math.max(0, motorHeat[i] - 0.35) / 0.65, 2.0);
+        heatColor.setRGB(3.0 * glow, 1.7 * glow * glow, 0.4 * glow * glow);
+        heat.material.color.copy(heatColor);
+      });
+
+      // Arms sweep back under yaw load; the sign flips per side so both sides
+      // sweep rearward instead of one going forward.
+      const yawRate = (physics.rotation.y - previousYaw) / Math.max(delta, 1e-4);
+      previousYaw = physics.rotation.y;
+      const flexTarget = THREE.MathUtils.clamp(yawRate * physics.velocity.length() * 0.006, -0.09, 0.09);
+      rotorFlex += (flexTarget - rotorFlex) * Math.min(1, delta * 6);
+      nacelles.forEach((nacelle) => {
+        nacelle.rotation.y = rotorFlex * nacelle.userData.side;
+      });
+
+      // Nose gimbal tracks the velocity vector in drone space. Only the pod
+      // turns; the chase look-at stays yaw-only.
+      droneQuatInverse.copy(droneGroup.quaternion).invert();
+      localVelocity.copy(physics.velocity).applyQuaternion(droneQuatInverse);
+      const planarSpeed = Math.hypot(localVelocity.x, localVelocity.z);
+      const tracking = planarSpeed > 1.5;
+      const wantYaw = tracking
+        ? THREE.MathUtils.clamp(Math.atan2(localVelocity.x, Math.max(0.001, localVelocity.z)) * 0.7, -0.6, 0.6)
+        : 0;
+      const wantPitch = tracking
+        ? THREE.MathUtils.clamp(Math.atan2(localVelocity.y, planarSpeed), -0.5, 0.5) * 0.7
+        : 0;
+      gimbalYaw += (wantYaw - gimbalYaw) * Math.min(1, delta * 5);
+      gimbalPitch += (wantPitch - gimbalPitch) * Math.min(1, delta * 5);
+      gimbal.rotation.set(-gimbalPitch, gimbalYaw, 0);
+
+      // Throttle + boost drive both the exhaust colour and its length.
+      const boosting = physics.isBoosting ? 1 : 0;
+      // Kept deliberately dim: additive flames plus bloom turn anything above
+      // ~2x into a white disc that swallows the drone silhouette.
+      thrusterMat.color.copy(THRUSTER_COLOR).multiplyScalar(0.3 + physics.throttle * 0.5 + boosting * 0.6);
+      const flameScale = 0.6 + physics.throttle * 0.9 + boosting * 0.8;
+      thrusters.forEach((flame) => {
+        flame.scale.z = flameScale;
+        flame.position.z = -0.62 - (0.36 * (flameScale - 1)) / 2;
+      });
+
+      const elapsed = clock.getElapsedTime();
+
+      // Muzzle flash bleeds onto the front arms for 60 ms per shot; the flash
+      // ball and its pooled light live in CombatManager.
+      muzzleArmMat.color.setRGB(
+        2.2 * combatManager.muzzleGlow,
+        1.7 * combatManager.muzzleGlow,
+        1.15 * combatManager.muzzleGlow
+      );
+
+      // Tail strobe: a double flash every 2.2 s. The off value is dim rather
+      // than black so the lens still reads as a fixture.
+      const strobePhase = elapsed % 2.2;
+      const strobeOn = strobePhase < 0.055 || (strobePhase > 0.16 && strobePhase < 0.215);
+      strobeMat.color.copy(STROBE_COLOR).multiplyScalar(strobeOn ? 1 : 0.06);
+
+      skyDome.update(elapsed);
+      activeMapBuilt.atmosphere.update(delta, elapsed, physics.position);
+      // Modules that own lightning expose a 0..1 flash value; apply the same
+      // brief exposure kick the global weather used to provide.
+      if (typeof activeMapBuilt.atmosphere.flash === 'number') {
+        renderer.toneMappingExposure = baseExposure + activeMapBuilt.atmosphere.flash * 0.65;
+      }
+      cloudLayer?.update(delta, elapsed, physics.position);
+      particleField?.update(delta, elapsed, physics.position);
+      valleyMist?.update(delta, elapsed, physics.position);
+      clutter?.update(physics.position);
+      downwash?.update(delta, physics.position, physics.throttle, physics.isBoosting);
+
+      wakeTimer += delta;
+      if (wakeTimer >= 0.1) {
+        wakeTimer = 0;
+        if (activeMapBuilt.atmosphere.wakeAt) {
+          const speed = physics.velocity.length();
+          const strength = Math.min(1, speed / 20) * (0.4 + physics.throttle * 0.6);
+          if (strength > 0.1) {
+            activeMapBuilt.atmosphere.wakeAt(
+              physics.position.x,
+              physics.position.y,
+              physics.position.z,
+              strength
+            );
+          }
+        }
+      }
+
+      updateTerrainShaders(elapsed);
+
+      // Fog density: altitude falloff (so climbing clears the air and diving
+      // into a canyon floor thickens it) combined with the dust storm's pulse.
+      if (scene.fog) {
+        const fogAltitude = Math.max(0, physics.position.y - FOG_HEIGHT_BASE);
+        const altitudeScale = Math.max(FOG_MIN_SCALE, Math.exp(-fogAltitude * FOG_HEIGHT_FALLOFF));
+        const fogPulse = selectedMap.fogPulse ? 1 + Math.sin(elapsed * 0.3) * 0.4 : 1;
+        scene.fog.density = selectedMap.fogDensity * fogPulse * altitudeScale;
+      }
+
+                        // Camera Positioning (Chase vs FPV)
+                        const lookAtPoint = physics.position.clone().add(new THREE.Vector3(0, 0.8, 0));
+
+                        if (cameraModeRef.current === 'CHASE') {
+                          const targetCameraOffset = new THREE.Vector3(0, 4.5, -9).applyEuler(new THREE.Euler(0, physics.rotation.y, 0));
+                          const targetCameraPos = physics.position.clone().add(targetCameraOffset);
+
+                          const springForce = targetCameraPos.clone().sub(camera.position).multiplyScalar(CAMERA_SPRING_STIFFNESS);
+                          const dampingForce = cameraVelocity.clone().multiplyScalar(-CAMERA_SPRING_DAMPING);
+                          const cameraAccel = springForce.add(dampingForce);
+
+                          cameraVelocity.addScaledVector(cameraAccel, delta);
+                          camera.position.addScaledVector(cameraVelocity, delta);
+
+                          // --- Camera terrain collision ---
+                          // Sample the line from the look-at point out toward the camera.
+                          // If any sample dips below terrain + clearance, pull the camera
+                          // in to the last safe distance so it never clips through cliffs.
+                          const desiredOffset = camera.position.clone().sub(lookAtPoint);
+                          const desiredDist = desiredOffset.length();
+                          const MIN_CAMERA_DIST = 2.0;
+                          const MIN_CLEARANCE = 1.5;
+                          const SAMPLE_COUNT = 10;
+
+                          if (desiredDist > 0.01) {
+                            const dir = desiredOffset.clone().divideScalar(desiredDist);
+                            let maxAllowedDist = desiredDist;
+
+                            for (let s = 1; s <= SAMPLE_COUNT; s++) {
+                              const t = s / SAMPLE_COUNT;
+                              const d = desiredDist * t;
+                              const sample = lookAtPoint.clone().addScaledVector(dir, d);
+                              const groundAtSample = groundGetHeightAt(sample.x, sample.z);
+                              if (sample.y < groundAtSample + MIN_CLEARANCE) {
+                                maxAllowedDist = desiredDist * ((s - 1) / SAMPLE_COUNT);
+                                break;
+                              }
+                            }
+
+                            maxAllowedDist = Math.max(MIN_CAMERA_DIST, maxAllowedDist);
+
+                            // --- Camera prop collision ---
+                            // Props are collision spheres. Solve the ray from the
+                            // look-at point against each sphere and stop the camera
+                            // at the first surface it would enter. This may pull the
+                            // camera inside MIN_CAMERA_DIST when a rock is right
+                            // behind the drone, which beats clipping through it.
+                            for (let i = 0; i < physics.propColliders.length; i++) {
+                              const c = physics.propColliders[i];
+                              const ox = lookAtPoint.x - c.x;
+                              const oy = lookAtPoint.y - c.y;
+                              const oz = lookAtPoint.z - c.z;
+                              const radius = c.radius + CAMERA_PROP_CLEARANCE;
+
+                              const b = ox * dir.x + oy * dir.y + oz * dir.z;
+                              const cTerm = ox * ox + oy * oy + oz * oz - radius * radius;
+                              const discriminant = b * b - cTerm;
+                              if (discriminant <= 0) continue;
+
+                              const entry = -b - Math.sqrt(discriminant);
+                              if (entry > 0 && entry < maxAllowedDist) {
+                                maxAllowedDist = entry;
+                              }
+                            }
+
+                            if (maxAllowedDist < 0.5) maxAllowedDist = 0.5;
+
+                            if (maxAllowedDist < desiredDist) {
+                              camera.position.copy(lookAtPoint).addScaledVector(dir, maxAllowedDist);
+
+                              // Kill any spring velocity pushing further into the wall
+                              // so the damper doesn't keep fighting the collision.
+                              const intoWall = cameraVelocity.dot(dir);
+                              if (intoWall > 0) {
+                                cameraVelocity.addScaledVector(dir, -intoWall);
+                              }
+                            }
+                          }
+
+                          // Hard floor clamp at the camera's final XZ (handles mesa tops,
+                          // gentle slopes, and the case where the camera is directly
+                          // above terrain rather than behind a wall).
+                          const camGroundY = groundGetHeightAt(camera.position.x, camera.position.z);
+                          if (camera.position.y < camGroundY + MIN_CLEARANCE) {
+                            camera.position.y = camGroundY + MIN_CLEARANCE;
+                            if (cameraVelocity.y < 0) cameraVelocity.y = 0;
+                          }
+
+                          camera.lookAt(lookAtPoint);
+                        } else {
+                          const fpvOffset = new THREE.Vector3(0, 0.4, 0.4).applyEuler(physics.rotation);
+                          camera.position.copy(physics.position).add(fpvOffset);
+                          camera.lookAt(physics.position.clone().add(new THREE.Vector3(0, 0.4, 10).applyEuler(physics.rotation)));
+                          cameraVelocity.set(0, 0, 0);
+                        }
+
+                        // Camera shake: a short random rotation offset on top
+                        // of the look-at, decaying exponentially between hits.
+                        if (cameraShake.energy > 0.002) {
+                          const amplitude = cameraShake.energy * 0.012;
+                          camera.rotation.x += (Math.random() - 0.5) * amplitude;
+                          camera.rotation.y += (Math.random() - 0.5) * amplitude;
+                          camera.rotation.z += (Math.random() - 0.5) * amplitude * 1.4;
+                          cameraShake.energy *= Math.exp(-delta * 9);
+                        } else {
+                          cameraShake.energy = 0;
+                        }
+
+                        // FOV-on-speed
+                        const droneSpeedForFov = physics.velocity.length();
+                        const targetFov = THREE.MathUtils.clamp(BASE_FOV + droneSpeedForFov * FOV_SPEED_FACTOR, BASE_FOV, MAX_FOV);
+                        currentFov = THREE.MathUtils.lerp(currentFov, targetFov, delta * 3);
+                        if (Math.abs(camera.fov - currentFov) > 0.05) {
+                          camera.fov = currentFov;
+                          camera.updateProjectionMatrix();
+                          if (Math.abs(camera.fov - csmFov) > 1.5) {
+                            csmFov = camera.fov;
+                            csm.updateFrustums();
+                          }
+                        }
+
+                        // Cascades follow the camera, so the shadow maps cover
+                        // the visible slice of the arena at every distance.
+                        camera.updateMatrixWorld();
+                        csm.update();
+
+                        // The dome is camera-centred so its gradient, horizon band
+                        // and sun disc stay fixed to the view at any altitude.
+                        skyDome.mesh.position.copy(camera.position);
+
+                        // Fade the beacon by horizontal distance to the pad so it
+                        // is invisible at takeoff and a clear marker from the air.
+                        const beaconDistance = Math.hypot(camera.position.x, camera.position.z);
+                        const beaconFade = THREE.MathUtils.clamp(
+                          (beaconDistance - BEACON_FADE_START) / (BEACON_FADE_END - BEACON_FADE_START),
+                          0,
+                          1
+                        );
+                        beaconMat.opacity = THREE.MathUtils.lerp(
+                          beaconMat.opacity,
+                          beaconFade * BEACON_OPACITY,
+                          delta * 5
+                        );
+                        // Extraction phase: the beacon runs green to match the
+                        // HUD prompt, then drops back to the cyan spawn column.
+                        beaconMat.color
+                          .copy(campaignRun?.armed ? BEACON_ARMED_COLOR : BEACON_COLOR)
+                          .multiplyScalar(BEACON_GLOW);
+      // Boost grade: the lens pass ramps with actual velocity so the smear and
+      // vignette read as speed rather than a binary toggle.
+      const boostSpeed = THREE.MathUtils.clamp(physics.velocity.length() / 32, 0, 1);
+      const gradeTarget = physics.isBoosting ? 0.35 + boostSpeed * 0.65 : 0;
+      gradePass.uniforms.uBoost.value = THREE.MathUtils.lerp(
+        gradePass.uniforms.uBoost.value,
+        gradeTarget,
+        Math.min(1, delta * 5)
+      );
+      gradePass.uniforms.uTime.value = elapsed;
+      visionPass.uniforms.uTime.value = elapsed;
+
+      // Motion blur uniforms come from the camera as it is this frame; the
+      // previous view-projection is refreshed after the render below.
+      // Where the view centre sits now, compared with where the previous
+      // frame's camera would have put it: that screen-space slide is the pan
+      // smear, and it is largest in hard yaw/pitch changes.
+      camera.updateMatrixWorld();
+      const pan = motionBlurPass.uniforms.uPan.value;
+      const radial = motionBlurPass.uniforms.uRadial;
+      if (motionBlurReady) {
+        blurProbe
+          .set(0, 0, -1)
+          .applyQuaternion(camera.quaternion)
+          .multiplyScalar(200)
+          .add(camera.position);
+        blurClip.set(blurProbe.x, blurProbe.y, blurProbe.z, 1).applyMatrix4(previousViewProjection);
+        // Centres differ by -0.5 * NDC; sampling trails behind that shift.
+        pan.set(
+          -0.5 * (blurClip.x / blurClip.w) * MOTION_BLUR_PAN_GAIN,
+          -0.5 * (blurClip.y / blurClip.w) * MOTION_BLUR_PAN_GAIN
+        );
+        radial.value = Math.min(
+          physics.velocity.length() * delta * MOTION_BLUR_RADIAL_GAIN,
+          MOTION_BLUR_MAX
+        );
+      } else {
+        pan.set(0, 0);
+        radial.value = 0;
+      }
+
+      let headingDeg = Math.round((-physics.rotation.y * (180 / Math.PI)) % 360);
+      if (headingDeg < 0) headingDeg += 360;
+
+      // In-world lead pipper: project the intercept point so the HUD marker sits
+      // on the spot the bolt would actually cross, not on the target.
+      let leadPipper = null;
+      if (!combatManager.isPlayerDead) {
+        const solution = combatManager.getLeadSolution(physics.position, physics.rotation, delta);
+        if (solution) {
+          camera.updateMatrixWorld();
+          leadView.copy(solution.point).applyMatrix4(camera.matrixWorldInverse);
+          if (leadView.z < -2) {
+            leadNdc.copy(solution.point).project(camera);
+            if (Math.abs(leadNdc.x) < 1.02 && Math.abs(leadNdc.y) < 1.02) {
+              leadPipper = {
+                x: (leadNdc.x + 1) * 50,
+                y: (1 - leadNdc.y) * 50,
+                time: solution.time,
+              };
+            }
+          }
+        }
+      }
+
+      setTelemetry({
+        lead: leadPipper,
+        altitude: physics.position.y.toFixed(1),
+        speed: physics.velocity.length().toFixed(1),
+        throttle: Math.round(physics.throttle * 100),
+        heading: headingDeg,
+        position: { x: physics.position.x, z: physics.position.z },
+        rotationY: physics.rotation.y,
+        arenaRadius: physics.arenaRadius,
+      });
+
+      setCombatState({
+        health: combatManager.playerHealth,
+        maxHealth: combatManager.playerMaxHealth,
+        kills: combatManager.kills,
+        score: combatManager.score,
+        isDead: combatManager.isPlayerDead,
+        respawnCountdown: combatEvents.respawnCountdown,
+        hitMarker: combatEvents.hitRegistered,
+        playerDamageFlash: combatEvents.playerHitRegistered || combatEvents.hazardHit || collisionHit,
+        damageEvent: combatEvents.damageEvent,
+        radarEnemies: combatManager.getRadarEnemies(),
+        ability: abilityManager.snapshot()
+      });
+
+      // Project the lava channel for the heat-haze mask. The camera is final by
+      // now; `project` needs its matrices current this frame.
+      if (heatEnabled) {
+        camera.updateMatrixWorld();
+        const tanHalfFov = Math.tan((camera.fov * Math.PI) / 360);
+        for (let i = 0; i < heatSources.length; i++) {
+          const source = heatSources[i];
+          heatView.set(source.x, source.y, source.z).applyMatrix4(camera.matrixWorldInverse);
+          const target = heatVectors[i];
+          if (heatView.z > -2) {
+            target.w = 0;
+            continue;
+          }
+          const distance = -heatView.z;
+          heatNdc.set(source.x, source.y, source.z).project(camera);
+          const fade = Math.min(1, Math.max(0, 1.4 - distance / 420));
+          target.set(
+            (heatNdc.x + 1) * 0.5,
+            (heatNdc.y + 1) * 0.5,
+            Math.max(0.02, (source.radius / (distance * tanHalfFov)) * 0.5),
+            fade
+          );
+        }
+      }
+
+      composer.render(delta);
+
+      // Store the camera matrices this frame so the next frame can reproject.
+      camera.updateMatrixWorld();
+      previousViewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      motionBlurReady = true;
+    };
+
+    animate();
+
+    return () => {
+      cancelAnimationFrame(animationFrameId);
+      gameRef.current = {};
+    };
+  }, [
+    world,
+    worldRef,
+    screenRef,
+    modeRef,
+    profileRef,
+    campaignLevelRef,
+    cameraModeRef,
+    gameRef,
+    selectedMap,
+    grant,
+    setCampaignState,
+    setRunResult,
+    setScreen,
+    setTelemetry,
+    setCombatState,
+  ]);
+}

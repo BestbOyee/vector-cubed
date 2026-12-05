@@ -60,7 +60,7 @@ Non-negotiable details:
 - Props are instanced (`createInstancedProps` / `createInstancedPropVariants`) for anything repeated
   more than a handful of times. Do not add 40 `Mesh`es in a loop.
 - Register the module in `src/maps/registry.js`; every arena comes from the registry now, with no
-  legacy branch in `App.jsx`. Half-migrated maps are how this project got into its current state.
+  legacy branch in `useWorld.js`. Half-migrated maps are how this project got into its current state.
 - `arenaRadius` belongs to the module. Use 390 unless the playable surface is smaller (orbital is
   360); never reintroduce a global `migrated ? 390 : 190` switch.
 
@@ -87,7 +87,7 @@ Non-negotiable details:
   rule: rock/crag/butte geometry has no colour attribute, so every prop call site passes
   `vertexColors: false`. Do not bake white colour attributes into rock geometry; that mismatch is what
   rendered canyon/storm props as black silhouettes until 2026-12-02.
-- Cloud shadows need a clock: `updateTerrainShaders(elapsed)` runs once per frame in `App.jsx`. Do not
+- Cloud shadows need a clock: `updateTerrainShaders(elapsed)` runs once per frame in `useFlightLoop.js`. Do not
   add a second time uniform or an `onBeforeRender` hook; the module registry handles disposal.
 - Optional shader layers are compile-time `#define`s (`TERRAIN_SPLAT`, `TERRAIN_MACRO`,
   `TERRAIN_STRATA`, `TERRAIN_CLOUD`, `TERRAIN_TRIPLANAR`) set from the options. Keep new per-fragment
@@ -134,7 +134,7 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
 - Per-map lighting is data, not code: `sunIntensity`, `sunPosition`, `dirLightColor`,
   `hemiSkyColor`, `hemiGroundColor`, `ambientLight`, `exposure`, `environmentIntensity`,
   `cloud*` and `particle*` live in `mapsConfig.js`. Add a field there before special-casing in
-  `App.jsx`.
+  `useWorld.js`.
 - Shadows are cascaded (`three/addons/csm/CSM.js`): three 2048² cascades to 500 m, driven by the
   camera. Do not reintroduce a hand-placed `DirectionalLight` shadow camera or drag the sun with the
   drone. `applyCsmToScene` must run after everything lit exists — a lit material created afterwards
@@ -148,7 +148,7 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   the old defect.
 - A module may own its atmosphere instead: jungle/storm/flooded/orbital create their own fields and
   `update(delta, elapsed, playerPos)` receives the drone position. Flooded also owns its water plane,
-  orbital its stars/planet and canyon its river (`utils/water.js`); App calls the module atmosphere's
+  orbital its stars/planet and canyon its river (`utils/water.js`); `useWorld` calls the module atmosphere's
   `dispose()` on teardown, so dispose every texture, geometry and material there.
 - Water is procedural and lives in `utils/water.js`: geometry follows the map's own height/centerline
   functions, never a flat plane at `y = 0`; the second ripple normal map is a shader uniform, so it
@@ -160,7 +160,7 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   `sunPosition`. It renders first (`renderOrder -1000`, no depth write) and is recentred on the full
   camera position every frame so terrain occludes the sun. Sun look is data-driven via
   `sunVisibility` (and optional `sunSize`); never hardcode a second sun mesh or a sky texture.
-- Fog is three's distance fog with an altitude factor applied in `App.jsx`
+- Fog is three's distance fog with an altitude factor applied in `useFlightLoop.js`
   (`FOG_HEIGHT_BASE 6`, `FOG_HEIGHT_FALLOFF 0.02`, `FOG_MIN_SCALE 0.08`, multiplied by the dust
   pulse). Per-map `fogColor`/`fogDensity` are the grounded values — do not tune maps around the
   altitude factor. Do not patch `ShaderChunk.fog_*` to get per-fragment height fog: the sprite
@@ -169,11 +169,11 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   in `mapsConfig.js` (`level`, `opacity`, `color`, `layers`, `spread`, `drift`). It is a stack of
   fixed-altitude sheets that follow the player; it only reads as fog where terrain drops below the
   level, so pick `level` from the map's actual carved floor, not from `y = 0`.
-- Lightning is module-owned. A module atmosphere may expose a numeric `flash` (0–1); App applies a
+- Lightning is module-owned. A module atmosphere may expose a numeric `flash` (0–1); `useFlightLoop` applies a
   brief exposure kick and otherwise leaves exposure at the map's base value. Do not reintroduce the
-  old global lightning system in `App.jsx`.
-- Post-processing lives in `App.jsx`: `RenderPass → GTAOPass → UnrealBloomPass → OutputPass →
-  FinalGradeShader ShaderPass`, rendered with `composer.render(delta)`.
+  old global lightning system from the flight loop.
+- Post-processing lives in `useWorld.js`: `RenderPass → GTAOPass → UnrealBloomPass → OutputPass →
+  FinalGradeShader ShaderPass`, rendered with `composer.render(delta)` from `useFlightLoop.js`.
 - GTAO runs at `AO_SCALE = 0.5`: full resolution costs ~3.9 ms/frame at 1440×900, half resolution
   ~2.0 ms. `composer.setSize` resizes every pass to the canvas, so re-apply `gtaoPass.setSize` after
   it on resize. `radius` is in world metres (1.8 given drone/prop scale), not the addon's 0.25.
@@ -205,10 +205,11 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   assist cone as `firePlayerLaser` (24°, 115 m) from measured enemy motion. The DOM HUD stays
   outside the composer, so visor distortion never moves the HUD; masking that mismatch is accepted.
 - Surface reactions stay opt-in per map and owned by the module that knows the surface: water bodies
-  expose `wakeAt(x, y, z, strength)` on their atmosphere (App calls it at 10 Hz, the module decides
+  expose `wakeAt(x, y, z, strength)` on their atmosphere (`useFlightLoop` calls it at 10 Hz, the module decides
   whether the point is over water), foliage wind is a canopy-only `onBeforeCompile` patch disposed
-  with the props, downwash is App's one point pool gated below 5 m, and heat haze is a grade-pass
-  warp fed by the module's `heatSources`. Never reach into water/ foliage internals from App, and
+  with the props, downwash is one point pool built by `useWorld` and gated below 5 m by
+  `useFlightLoop`, and heat haze is a grade-pass warp fed by the module's `heatSources`. Never reach
+  into water/foliage internals from a hook, and
   never add a per-frame attribute upload when a spawn-time one will do.
 - Bolt lighting is a fixed pool of three `PointLight`s created with `CombatManager` and left in the
   scene at intensity 0; each frame they are assigned to the muzzle flash and the nearest bolts.
@@ -233,7 +234,7 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
 - Garage modules are relative multipliers in `src/game/upgrades.js`; the catalog stays the base
   airframe and `applyUpgrades` is the only place levels become hull/damage/thrust. Never bake
   upgraded numbers back into `dronesConfig.js` or branch on module ids outside the UI. Buying an
-  upgrade or paint is a profile mutation through the pure helpers; the App rebuild depends on the
+  upgrade or paint is a profile mutation through the pure helpers; the world rebuild depends on the
   effective airframe and skin, so the change takes effect on the next paused-world rebuild. Paint
   is cosmetic only: never let a skin touch stats or colliders.
 - Airframe abilities are config plus a hook: `AbilityManager` may only touch `physics.abilityThrustMult`,
@@ -349,7 +350,7 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       ~110 instanced half-submerged blocks, twin-tower skybridge, 372–382 colliders, module
       rain/mist
 - [x] `storm` — 800² wet-gorge heightfield with rim crags, four buttes and a 62 m monolith;
-      505 colliders; rain, low cloud deck and lightning owned by the module, exposed to App as a
+      505 colliders; rain, low cloud deck and lightning owned by the module, exposed to `useFlightLoop` as a
       `flash` value for the exposure kick
 - [x] `orbital` — 390 m octagonal deck (360 m play radius), 20 truss towers, six solar arrays,
       eight habitat modules, 92 m control tower, 30 crates, 180 colliders, module-owned stars and
@@ -414,7 +415,9 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 ### Phase 5 — Performance & structure
 - [ ] Instance culling/LOD and a collider spatial hash before dense maps land
 - [ ] Code-split `three` and lazy-load HUD; DPR and shadow caps; pause on tab hidden
-- [ ] Split `App.jsx` into `useWorld` / `useFlightLoop`; HUD updates ≤ 10 Hz
+- [x] Split `App.jsx` into `useWorld` / `useFlightLoop` / `useGameShell` (2026-12-04); `App.jsx`
+      is now composition only at 91 lines
+- [ ] HUD updates ≤ 10 Hz
 
 ### Phase 6 — Presentation backlog (A–E shipped)
 

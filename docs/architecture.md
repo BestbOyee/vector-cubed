@@ -31,7 +31,11 @@ stylesheet (7.7–7.8 kB gzip; the exact size moves with what Tailwind scans).
 │   └── AGENTS.md                # rules, contracts, ordered backlog
 ├── public/
 ├── src/
-│   ├── App.jsx                  # 1757 lines: scene bootstrap, world build, player drone, CSM fit, post chain, loop, game shell state
+│   ├── App.jsx                  # 91 lines: composes the shell hooks and renders HUD/HomeScreen
+│   ├── hooks/
+│   │   ├── useWorld.js          # 1011 lines: scene/renderer/post chain, map + player build, input, dispose
+│   │   ├── useFlightLoop.js     # 657 lines: animation frame, run/campaign lifecycle, camera, HUD push
+│   │   └── useGameShell.js      # 199 lines: profile, menu, economy, deploy + shop handlers, camera/vision modes
 │   ├── main.jsx
 │   ├── index.css
 │   ├── audio/
@@ -152,7 +156,7 @@ collision → arena wall → prop spheres → attitude lerp.
 Controls: `W/S` throttle, `↑/↓` pitch, `←/→` roll, `A/D` yaw, `Shift` boost, `X`/`Ctrl` airbrake,
 `Space`/LMB fire, `C` camera, `E` probe.
 
-### 4.2 Camera — `src/App.jsx` animate loop
+### 4.2 Camera — `src/hooks/useFlightLoop.js` animate loop
 
 - Chase: offset `(0, 4.5, -9)` yaw-only, second-order spring (`stiffness 60`, `damping 12`).
 - FOV: 60 → 92 at `0.6 × speed`, lerped at `3 × delta`.
@@ -201,7 +205,7 @@ Controls: `W/S` throttle, `↑/↓` pitch, `←/→` roll, `A/D` yaw, `Shift` bo
 - The muzzle flash is one pooled `IcosahedronGeometry` ball (0.14 m radius, cool white above 1.0
   linear) scaled 0.7 → 1.7 and faded across the 60 ms; it is spawned only when `firePlayerLaser`
   passes its cooldown check. `muzzleGlow` (1 → 0 over the flash) also drives one shared additive
-  material on two discs on the front nacelles in `App.jsx`, so the front arms flash without a second
+  material on two discs on the front nacelles in `useWorld.js`, so the front arms flash without a second
   flash mesh or a per-arm material.
 - Projectiles sweep the segment travelled each frame: terrain is sampled every 0.8 m and the first
   crossing bisected, prop colliders are sphere tests, enemies use a 4.5 m sphere and the player
@@ -290,7 +294,7 @@ fragment shader (`onBeforeCompile`) with four layers, all driven by world positi
   splat set stays planar because it only ever shows on flats, and props (buttes, boulders, the
   monolith) leave the option off so they keep their UV mapping.
 
-The shader's clock is a module-level uniform registry: `updateTerrainShaders(elapsed)` in App's frame
+The shader's clock is a module-level uniform registry: `updateTerrainShaders(elapsed)` in the flight
 loop advances every live material, and each material removes itself and disposes both texture sets
 on `dispose`. Instanced materials get the instance matrix folded into the world position.
 
@@ -307,7 +311,7 @@ marks the shorelines. Water and foam are transparent, write no depth, and render
 
 ### 4.6 Audio — removed from runtime, module retained
 
-**As of 2026-11-30 the game is silent.** `App` no longer constructs `EngineSound`, passes no sound
+**As of 2026-11-30 the game is silent.** The hooks no longer construct `EngineSound`, pass no sound
 engine to `CombatManager`, and the HUD audio panel and volume/mute state are gone. Verified: load,
 keypress and click create zero `AudioContext`s.
 
@@ -355,7 +359,7 @@ children.
 
 ### 4.8 Lighting & atmosphere
 
-Lighting is configured per map in `mapsConfig.js` and applied in one place in `App.jsx`:
+Lighting is configured per map in `mapsConfig.js` and applied in one place in `useWorld.js`:
 
 - `sunIntensity`, `sunPosition`, `dirLightColor` — directional sun. `sunPosition` is only a
   direction; `CSM.lightDirection` is its negation, because the addon expects the light's travel
@@ -439,8 +443,8 @@ chasm fills with haze at `mist.level: -58` while the mesa stays clear; verdant's
 sheets at `-1.8`. Sheets are `FrontSide`, `depthWrite:false`, render order 3, and dispose with the
 map.
 
-Weather VFX helpers live in `utils/atmosphere.js`. App uses them for maps that do not own their
-weather; jungle, storm, flooded and orbital build their own atmosphere:
+Weather VFX helpers live in `utils/atmosphere.js`. `useWorld` uses them for maps that do not own
+their weather; jungle, storm, flooded and orbital build their own atmosphere:
 
 - **Particles** (`pollen`, `snow`, `rain`, `embers`, `dust`, `motes`, `fireflies`): canvas sprite
   textures, `sizeAttenuation:false` (screen-space pixel sizes, so a flake passing near the camera
@@ -453,8 +457,8 @@ weather; jungle, storm, flooded and orbital build their own atmosphere:
   flooded).
 - **Stars**: additive point shell that follows the camera; created by the orbital module.
 - **Lightning**: `createLightningFlash` is a `PointLight` in physical candela (~30 000 at flash
-  peak) with a double-pulse decay. It is owned by the storm module, not App. The module exposes an
-  optional numeric `flash` (0–1) on its atmosphere; App turns that into a tone-mapping exposure kick
+  peak) with a double-pulse decay. It is owned by the storm module, not the world builder. The module exposes an
+  optional numeric `flash` (0–1) on its atmosphere; `useFlightLoop` turns that into a tone-mapping exposure kick
   of up to 0.65 and otherwise leaves exposure at the map's base value.
 - Canyon owns its river (`utils/water.js`) in the module atmosphere: it is built from the same carve
   as the terrain and updated with `delta`, so it is not placed as a static prop.
@@ -465,7 +469,7 @@ weather; jungle, storm, flooded and orbital build their own atmosphere:
   normal map), 900 rain sprites and a mist deck. Orbital owns its star shell and a procedural planet
   backdrop.
 
-### 4.9 Frame order — `App.jsx`
+### 4.9 Frame order — `src/hooks/useFlightLoop.js`
 
 `physics.update` (skipped while dead) → `probeManager.update` → `combatManager.update` → sync drone
 mesh + rotor spin → map atmosphere (weather, water, stars, lightning `flash` → exposure) → global
@@ -498,7 +502,7 @@ without scattering anything across the 800 m arena:
 - **Cost:** one draw call, no shadows cast, `frustumCulled: false` because it tracks the camera.
   Purely decorative — **no colliders and no gameplay effect** — and disposed with the scene.
 
-### 4.11 Post-processing — `App.jsx`
+### 4.11 Post-processing — `src/hooks/useWorld.js`
 
 `renderer.render` is replaced by `composer.render(delta)`. The chain is
 `RenderPass → GTAOPass → ShaderPass(MotionBlurShader) → UnrealBloomPass → OutputPass →
@@ -560,8 +564,8 @@ uncapped, i.e. ~170 fps, inside a 60 fps budget with room for the map rebuilds.
 
 ### 4.12 Surface reactions — `src/utils/downwash.js`, `water.js`, `flora.js`, grade pass
 
-Everything in this section is opt-in per map and owned by whoever builds it: App owns the downwash
-pool (next to clutter), map modules own wakes and foliage (they know where their water and trees
+Everything in this section is opt-in per map and owned by whoever builds it: `useWorld` owns the
+downwash pool (next to clutter), map modules own wakes and foliage (they know where their water and trees
 are), and the heat haze rides on the existing final grade pass.
 
 - **Rotor downwash (`createRotorDownwash`):** one 84-slot `THREE.Points` pool, no texture — the
@@ -576,8 +580,8 @@ are), and the heat haze rides on the existing final grade pass.
   time into a 0.6 → 5 m ring over 1.15 s, and the fragment draws a foam band with a splash core.
   A spawn uploads four small attribute ranges; steady state uploads nothing. Canyon's river and the
   flooded sheet each own one and expose it through the atmosphere's optional
-  `wakeAt(x, y, z, strength)` hook, gating on **their own** surface height and channel width. App
-  calls the hook every 100 ms with `clamp(speed / 20) × (0.4 + throttle × 0.6)` and never touches
+  `wakeAt(x, y, z, strength)` hook, gating on **their own** surface height and channel width.
+  `useFlightLoop` calls the hook every 100 ms with `clamp(speed / 20) × (0.4 + throttle × 0.6)` and never touches
   water geometry.
 - **Flora wind (`applyFloraWind` / `updateFloraWind`):** a vertex patch on canopy materials only
   (jungle teal/violet/elder, verdant oak + forest). Upper vertices sway on two slow out-of-phase
@@ -588,7 +592,7 @@ are), and the heat haze rides on the existing final grade pass.
   at 40 m/s) so the atmosphere contract did not have to grow a fourth argument. Opt-in per map;
   materials (and their uniform objects) are disposed with the props.
 - **Volcanic heat haze:** the volcanic module returns `heatSources` — twelve world-space points along
-  the lava channel with a radius — and sets `heatHaze: true` in `mapsConfig.js`. App projects each
+  the lava channel with a radius — and sets `heatHaze: true` in `mapsConfig.js`. `useFlightLoop` projects each
   point with the frame-final camera into `uHeat[i] = (uv.x, uv.y, radiusUv, intensity)` (inactive
   when behind the camera), and `FinalGradeShader` warps RGB by a rising sine field inside that mask
   (+0.32 % of the screen, three taps). `uHeatStrength` is 0 on the other nine arenas, so the whole
@@ -617,12 +621,12 @@ are), and the heat haze rides on the existing final grade pass.
 - **Lead pipper:** `CombatManager.getLeadSolution(playerPos, playerRot, delta)` picks a target with
   the same 24° / 115 m assist cone as `firePlayerLaser`, measures the enemy's velocity from its
   position delta (the AI writes `position` directly, so `velocity` is not trustworthy), solves the
-  quadratic intercept for a 135 m/s bolt and returns the crossing point. App projects it with the
-  frame-final camera into `telemetry.lead` and the HUD draws an amber diamond there; the marker
+  quadratic intercept for a 135 m/s bolt and returns the crossing point. `useFlightLoop` projects it
+  with the frame-final camera into `telemetry.lead` and the HUD draws an amber diamond there; the marker
   therefore agrees with the snap the shot will actually take.
 
 Verified on 2026-12-03: downwash ring visible on canyon sand under a pinned 1.6 m hover (83 live
-puffs, alpha peaking ~0.35); canyon and flooded wakes both spawn through the App hook (44 vertices
+puffs, alpha peaking ~0.35); canyon and flooded wakes both spawn through the flight-loop hook (44 vertices
 fresh within 1.2 s of contact); all three jungle canopies report the wind patch installed with no
 shader errors; volcanic heat-haze on/off screenshots show the lava edges warping versus crisp, with
 6 of 12 sources in frame; ten arenas load with zero console errors.
@@ -660,10 +664,10 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   faster orbit, four-bolt volleys, shorter cooldown). The HUD draws a Dreadnought bar from
   `bossSnapshot()` (amber → red when enraged) and a larger amber radar pip. The level reward adds
   a 450-coin boss bounty, so a level-5 clear pays 1,000.
-- **Screens**: `App` holds `screen` (`home` | `game`) and `mode` (`sandbox` | `campaign`). Home is a
+- **Screens**: `useGameShell` holds `screen` (`home` | `game`) and `mode` (`sandbox` | `campaign`). Home is a
   full overlay over a live-but-paused scene: the loop still renders (sky drifts) but skips physics,
   combat and the run clock, so returning to the menu is instant and leaks nothing. Deploy calls into
-  `gameRef` (assigned inside the world effect) to start a run on the already-built world; map or
+  `gameRef` (assigned inside the flight-loop effect) to start a run on the already-built world; map or
   airframe changes during a live campaign exit to the menu instead of desyncing the HUD.
 - **Economy**: kills pay 10 coins in sandbox and 20 + 10×level in campaign (endless pays 20), paid
   on the frame the kill counter advances; level clears pay 150 + 100×(level−1), plus a 450 boss
@@ -673,7 +677,7 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   (+10 % hull/level), Weapon Core (+12 % damage/level) and Motors (+6 % max thrust/level) — five
   levels each on a flat cost ladder 120/220/360/540/780. Levels are stored per drone id; every
   module is relative, so no catalog numbers are duplicated. `applyUpgrades(drone, levels)` produces
-  the effective airframe that `App` hands to `DronePhysics` and `CombatManager`, which is why the
+  the effective airframe that `useWorld` hands to `DronePhysics` and `CombatManager`, which is why the
   world-rebuild dependencies now include it. Paint jobs are cosmetic, owned once for the whole
   fleet, price 300–550, and only replace the chassis albedo (`color: null` keeps each frame's
   factory colour). Upgrading or repainting while the menu is open rebuilds the paused world; the
@@ -752,7 +756,7 @@ ten arenas load through the new shell with zero console errors.
   out of a building sphere). The legacy `generateCyberBuildings` function is gone.
 - Storm migrated: 800² wet-gorge heightfield (−45 m carved chasm), ~320 instanced crags plus four
   buttes and a 62 m monolith (505 colliders). Rain, the low cloud deck and lightning now live in the
-  module atmosphere; the module exposes a 0–1 `flash` value that App turns into the exposure kick
+  module atmosphere; the module exposes a 0–1 `flash` value that `useFlightLoop` turns into the exposure kick
   (verified peak exposure 1.77, back to 1.30). The legacy `generateCanyonWalls` function and the
   global lightning system are gone.
 - Flooded migrated: 800² drowned-basin heightfield with five raised islands and a 920 m water plane
@@ -764,7 +768,7 @@ ten arenas load through the new shell with zero console errors.
   cargo crates (180 colliders). Stars and a procedural planet are module-owned; `gravityScale` stays
   at the documented 0.35 low-gravity value. The legacy `generateStationModules` function, flat ground
   plane and global star field are gone.
-- All ten arenas now come from `registry.js`; `App.jsx` has no biome-specific generation, no flat
+- All ten arenas now come from `registry.js`; `useWorld.js` has no biome-specific generation, no flat
   400² plane, no `propType`/`hasWater`/`skyboxStars` branches, and no `pbrTextures` fallback.
 - Enemy placement no longer hardcodes positions near origin: initial spawns and respawns use a
   120–220 m ring around the player at terrain +15, biased inward near the edge and clamped inside
@@ -812,7 +816,7 @@ ten arenas load through the new shell with zero console errors.
   render confirmed the disc/halo, and a temporary spawn over the chasm confirmed strata and mist.
 - Canyon river (2026-12-01): a carved-floor river ribbon with vertex depth tint, two scrolling
   ripple normal maps, animated foam banks and a per-frame update in the module atmosphere. Module
-  atmospheres are now actually disposed on teardown — App calls `activeMapBuilt.atmosphere.dispose()`
+  atmospheres are now actually disposed on teardown — `useWorld` calls `activeMapBuilt.atmosphere.dispose()`
   before the scene sweep, which previously left module-owned textures (the river's second normal map,
   flooded's water normal, etc.) to be collected only when the WebGL context was lost.
 - Ground clutter (2026-12-02): a player-wrapped instanced pool (2 400 instances, 72 m square) of
@@ -974,7 +978,7 @@ ten arenas load through the new shell with zero console errors.
 | # | Area | Defect | Location |
 |---|---|---|---|
 | 1 | AI | No FSM, no LOS, no terrain/prop avoidance; patrol altitude can clip hills | `CombatManager.js` |
-| 2 | Flight assists | `flightMode` state exists in App but is not read by physics or rendered in the HUD | `App.jsx` |
+| 2 | Flight assists | No STABILIZE/ACRO switch; the dead `flightMode` state was removed in the hook split | `DronePhysics.js` |
 | 3 | Colliders | O(n) sphere loop; no broadphase (up to 1,408 spheres on jungle) | `DronePhysics.js:185` |
 | 4 | Bundle | Single ~1,106 kB chunk, three.js included eagerly | build output |
 
@@ -998,14 +1002,14 @@ below is the acceptance record.
 1. Hull display: keep the 1000-point pool, render `ceil(health / maxHealth * 100)%`, and switch
    the danger color at `health <= maxHealth * 0.4`. (`HUD.jsx:307`)
 2. Default arena: initialise `selectedMap` to canyon (or reorder `MAPS`) until verdant is migrated;
-   never ship a flat map as the first impression. (`App.jsx`)
+   never ship a flat map as the first impression. (`useGameShell.js`)
 3. Verdant `particleType: 'snow'` → `null` (or fireflies once migrated). (`mapsConfig.js:15`)
 4. Terrain-aware destruction: pass `getGroundHeight` into `ProbeManager` and `CombatManager`;
    replace `y <= radius` / `y <= 0.1` with terrain height queries. (`ProbeManager.js:81`,
    `CombatManager.js:248`)
 5. Disposal: on effect cleanup call `renderer.dispose()`, `renderer.forceContextLoss()`, dispose
    audio once, and remove/dispose legacy-branch meshes; guard the whole init against React 18
-   StrictMode's double mount. (`App.jsx` cleanup)
+   StrictMode's double mount. (`useWorld.js` cleanup)
 6. Fix the `types.js` contract comment to `{entries, colliders}`.
 
 **Exit criteria:** `npm run build` clean; hull reads 0–100 %; switching all 10 maps three times
@@ -1013,7 +1017,7 @@ does not exhaust WebGL contexts; probes and bolts land on hills.
 
 ### Phase 1 — Finish the world: migrate the remaining arenas (L) — ✅ completed 2026-12-01
 
-Each arena is its own `src/maps/<id>/index.js`, registered in `registry.js`; `App.jsx` has no
+Each arena is its own `src/maps/<id>/index.js`, registered in `registry.js`; `useWorld.js` has no
 per-biome branch left:
 
 1. **verdant** — ✅ migrated 2026-11-30: 800² rolling grass, `createTerrainMaterial('grass')`,
@@ -1033,7 +1037,7 @@ per-biome branch left:
    module-owned water plane at y=2.2, ~110 instanced half-submerged blocks, a twin-tower skybridge,
    and module rain/mist (372–382 colliders). Legacy generator and water plane removed.
 6. **storm** — ✅ migrated 2026-11-30: 800² wet-gorge heightfield, rim crags, buttes and monolith,
-   module-owned rain/clouds/lightning with an optional `flash` value consumed by App. Legacy
+   module-owned rain/clouds/lightning with an optional `flash` value consumed by `useFlightLoop`. Legacy
    `generateCanyonWalls` and the global lightning system removed.
 7. **orbital** — ✅ migrated 2026-12-01: 390 m octagonal station deck with a 360 m play radius,
    20 perimeter towers, six solar arrays, eight habitat modules, a 92 m control tower, 30 crates
@@ -1049,14 +1053,14 @@ Shared work created along the way, so maps stop duplicating code:
   plus the procedural PMREM sky environment used by every map (lighting/VFX pass 2026-11-30).
 - `arenaRadius` is a property of the map module (default 390; orbital 360) — ✅ done.
 - Each legacy `generateX()` and the `propType`/`hasWater`/`skyboxStars` branches are gone from
-  `App.jsx`; `registry.js` is the only path — ✅ done.
+  `useWorld.js`; `registry.js` is the only path — ✅ done.
 
 **Definition of done per map:** 800² heightfield or defined deck; `getHeightAt` used for props and
 spawn; every solid prop has a collider; at least one landmark readable from the air; atmosphere
 owned by the module; dispose verified by switching away; no `y = 0` assumptions; 60 fps in the
 chase camera.
 
-**Exit criteria:** ✅ all 10 maps load from `registry.js`, `App.jsx` has no per-biome generation
+**Exit criteria:** ✅ all 10 maps load from `registry.js`, `useWorld.js` has no per-biome generation
 code, no flat 400² ground remains, and the HUD arena list has no "flat test plane" entry.
 
 ### Phase 2 — Combat that respects the world and the scale (M/L)
@@ -1084,8 +1088,9 @@ enemy is ever inside terrain or a prop; the tactical map matches world coordinat
    cadence, escalating drone count/health/aggression, short inter-wave breather.
 2. Win condition: clear the wave quota to arm the existing landing-pad beacon at (0,0); landing on
    it ends the run. Lose condition: hull destroyed (respawn budget of 3, then run over).
-3. Run state in `App.jsx`: `BRIEFING → ACTIVE → WAVE_CLEAR → EXTRACT → COMPLETE/FAILED`, surfaced in
-   the HUD instead of the hardcoded "LEVEL 1" label.
+3. Run state in `CampaignRun`, owned by the `useFlightLoop` run instance:
+   `BRIEFING → ACTIVE → WAVE_CLEAR → EXTRACT → COMPLETE/FAILED`, surfaced in the HUD instead of the
+   hardcoded "LEVEL 1" label.
 4. Persist best run (kills, time) in `localStorage`.
 
 **Exit criteria:** a run can be started, won and lost; state is visible in the HUD; no wave logic
@@ -1118,14 +1123,15 @@ bigger than "juice" and several items depend on Phase 2's projectile resolution 
   colliders before any map exceeds ~2 000 colliders.
 - Split the bundle: `three` in its own chunk, lazy-load the HUD; cap device pixel ratio; scale
   shadow map by device; pause the loop on `visibilitychange`.
-- Split the ~555-line `App.jsx`: `useWorld(map, drone)` hook for build/dispose, `useFlightLoop()`,
-  and keep the component as UI composition. No behaviour change.
+- ✅ Split `App.jsx` (2026-12-04): `useWorld` owns build/dispose, `useFlightLoop` owns the frame
+  loop and run lifecycle, `useGameShell` owns profile/menu/economy; `App.jsx` is 91 lines of
+  composition. No behaviour change.
 - Move per-frame telemetry out of React state or throttle it to ~10 Hz.
 - Optional, only when physics/terrain math starts changing: add Vitest for pure modules
   (`noise`, `terrainBuilder`, `canyonCarver`, `DronePhysics` stepping) — no browser needed.
 
 **Exit criteria:** stable 60 fps at 1080p on integrated graphics; map switching leaks nothing;
-`App.jsx` under ~300 lines; HUD updates ≤ 10 Hz.
+`App.jsx` under ~300 lines (✅ 91); HUD updates ≤ 10 Hz.
 
 ### Phase 6 — Presentation backlog (A–E shipped)
 
@@ -1149,7 +1155,7 @@ this had the best return per hour of the whole backlog.
   single `MeshBasicMaterial`, one `CircleGeometry(bladeLength * 0.56)` per rotor just above the blade.
   Opacity is `smoothstep(throttle, 0.35, 0.65) * 0.34`. The tip ring is baked into the texture instead
   of being a second additive ring, so each rotor stays one draw call.
-- Motor heat: per-motor array in App, rise 1.7/s, cool 0.35/s, target `throttle × 1.5` on boost. The
+- Motor heat: per-motor array in `useFlightLoop`, rise 1.7/s, cool 0.35/s, target `throttle × 1.5` on boost. The
   visible glow is `pow(max(0, heat − 0.35) / 0.65, 2)` — hover warmth sits around 0.46, and letting
   that show made additive red over the teal mounts read as a purple ring. Colour
   `(3.0, 1.7, 0.4) × glow`, so only genuinely hot motors clear the 1.0 bloom threshold (§4.11).
@@ -1192,14 +1198,15 @@ point/normal) for the impact-side items only.
 
 - Rotor downwash (`src/utils/downwash.js`): an 84-slot point pool spawning on a ring under the
   drone, grounded with `getHeightAt`, gated below 5 m and by throttle, coloured per map with the
-  `downwash` field (orbital opts out). Lives in App next to clutter.
+  `downwash` field (orbital opts out). Built in `useWorld` next to clutter and driven by
+  `useFlightLoop`.
 - Water wakes (`createWaterWake` in `water.js`): 14 pooled expanding foam rings per water body,
   exposed as an optional `wakeAt(x, y, z, strength)` on the module atmosphere. Canyon gates on its
-  channel width and river surface, flooded on `WATER_LEVEL`; App calls it at 10 Hz and never touches
+  channel width and river surface, flooded on `WATER_LEVEL`; `useFlightLoop` calls it at 10 Hz and never touches
   water meshes.
 - Flora wind (`applyFloraWind` in `flora.js`): canopy-only vertex sway plus a drone gust, world-space
   push projected back onto each instance's axes, opt-in on jungle and verdant, disposed with props.
-- Volcanic heat haze: the module returns twelve `heatSources`; App projects them per frame into the
+- Volcanic heat haze: the module returns twelve `heatSources`; `useFlightLoop` projects them per frame into the
   final grade pass, which warps RGB inside the mask (`uHeatStrength` 0 elsewhere).
 
 **D. Diegetic visor HUD (M) — shipped 2026-12-03.** Details in §4.13.
