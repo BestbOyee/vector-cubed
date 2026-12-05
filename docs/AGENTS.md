@@ -378,7 +378,8 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 - [x] HUD console pass: live compass tape, centred radar pips, hull points/status, drone top-speed
       and agility readouts, live camera chip, responsive tactical map, photo-mode and respawn cards
       (2026-12-01)
-- [ ] HUD lead indicator; long-range threat arrows
+- [x] HUD lead indicator (2026-12-03) and long-range threat arrows (2026-12-05): contacts beyond
+      the 127 m radar disc are pinned to the rim at their true bearing, with a `+N far` footer count
 
 ### Phase 3 — Game loop
 - [x] `WaveManager` with quota and escalation (`src/game/CampaignRun.js`, 2026-12-04): five levels

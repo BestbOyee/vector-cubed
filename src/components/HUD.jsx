@@ -157,6 +157,26 @@ export default function HUD({
   const isOnRadar = (coord) =>
     coord.x >= 6 && coord.x <= RADAR_SIZE - 6 && coord.y >= 6 && coord.y <= RADAR_SIZE - 6;
 
+  // Long-range contacts: hostiles beyond the radar disc still get an arrow on
+  // the rim, pointing at their true bearing. Without it an enemy spawned at
+  // 120–220 m is invisible until it is almost on top of the drone.
+  const radarContacts = (combatState.radarEnemies || []).map((enemy) => {
+    const coord = getHeadingUpCoords(enemy.x, enemy.z);
+    return { enemy, coord, visible: isOnRadar(coord) };
+  });
+  const offRadarContacts = radarContacts.filter(({ visible }) => !visible);
+  const toRadarRim = ({ x, y }) => {
+    const dx = x - RADAR_RADIUS;
+    const dy = y - RADAR_RADIUS;
+    const distance = Math.max(1, Math.hypot(dx, dy));
+    const rim = RADAR_RADIUS - 9;
+    return {
+      x: RADAR_RADIUS + (dx / distance) * rim,
+      y: RADAR_RADIUS + (dy / distance) * rim,
+      angle: (Math.atan2(dy, dx) * 180) / Math.PI,
+    };
+  };
+
   const heading = ((Math.round(telemetry.heading) % 360) + 360) % 360;
   const headingLabel = String(heading).padStart(3, '0');
 
@@ -187,9 +207,7 @@ export default function HUD({
   const speed = Number(telemetry.speed);
   const throttle = Number(telemetry.throttle);
 
-  const onRadarContacts = (combatState.radarEnemies || []).filter((enemy) =>
-    isOnRadar(getHeadingUpCoords(enemy.x, enemy.z))
-  ).length;
+  const onRadarContacts = radarContacts.filter(({ visible }) => visible).length;
   const padCoord = getHeadingUpCoords(landingPadPos.x, landingPadPos.z);
 
   return (
@@ -938,9 +956,8 @@ export default function HUD({
               )}
 
               {/* Hostile pips */}
-              {combatState.radarEnemies?.map((enemy, i) => {
-                const coord = getHeadingUpCoords(enemy.x, enemy.z);
-                if (!isOnRadar(coord)) return null;
+              {radarContacts.map(({ enemy, coord, visible }, i) => {
+                if (!visible) return null;
                 return (
                   <div
                     key={i}
@@ -952,6 +969,32 @@ export default function HUD({
                     style={{ left: coord.x, top: coord.y }}
                     title={enemy.boss ? 'Dreadnought' : 'Hostile Drone'}
                   />
+                );
+              })}
+
+              {/* Long-range threat arrows on the rim */}
+              {offRadarContacts.map(({ enemy, coord }, i) => {
+                const rim = toRadarRim(coord);
+                return (
+                  <div
+                    key={`far-${i}`}
+                    className="absolute"
+                    style={{
+                      left: rim.x,
+                      top: rim.y,
+                      transform: `translate(-50%, -50%) rotate(${rim.angle + 90}deg)`,
+                    }}
+                    title={`${enemy.boss ? 'Dreadnought' : 'Hostile'} beyond radar`}
+                  >
+                    <svg
+                      viewBox="0 0 12 12"
+                      className={`h-3 w-3 drop-shadow-[0_0_4px_rgba(239,68,68,0.9)] ${
+                        enemy.boss ? 'fill-amber-300' : 'fill-red-500'
+                      }`}
+                    >
+                      <polygon points="6,0 12,11 6,8 0,11" />
+                    </svg>
+                  </div>
                 );
               })}
 
@@ -970,6 +1013,9 @@ export default function HUD({
             <div className="mt-1.5 flex items-center justify-between font-mono text-[9px] uppercase tracking-wider">
               <span className={onRadarContacts > 0 ? 'text-red-400' : 'text-slate-500'}>
                 {onRadarContacts} contact{onRadarContacts === 1 ? '' : 's'}
+                {offRadarContacts.length > 0 && (
+                  <span className="text-amber-300"> +{offRadarContacts.length} far</span>
+                )}
               </span>
               <span className="flex items-center gap-1 text-slate-500">
                 <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" /> Pad

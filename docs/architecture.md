@@ -102,7 +102,7 @@ stylesheet (7.7–7.8 kB gzip; the exact size moves with what Tailwind scans).
 | Ground detail | ✅ | One instanced pool of tufts/pebbles/drifts/shards wrapped around the drone (72 m, 2 400 instances), snapped to `getHeightAt`, edge-faded, no colliders |
 | Post-processing | ✅ | EffectComposer: HDR render → half-res GTAO → camera motion smear → thresholded bloom → ACES/sRGB OutputPass → boost speed smear + fringing + split-tone + grain + vignette, on a 4× MSAA half-float target |
 | Audio | ❌ Removed | No AudioContext, no audio UI, no engine calls; `src/audio/EngineSound.js` kept for a later re-add |
-| HUD | ✅ | Compass tape, hull percentage, telemetry, radar and the world-projected tactical map work |
+| HUD | ✅ | Compass tape, hull percentage, telemetry, radar with long-range threat arrows and the world-projected tactical map work |
 | Flight assists | ✅ | STAB/ACRO on `G` (auto-level default, ACRO holds attitude) and altitude hold on `H`; HUD chips read live telemetry |
 | Game loop | ❌ Not built | Endless 3-drone respawn skirmish, no waves, no win condition, no extraction |
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
@@ -352,7 +352,10 @@ chrome). The centred crosshair, 220 px damage arc and full-screen overlays are v
 - **Radar:** heading-up, `70 px` radius, `0.55 px/m` → **127 m** range; forward is screen-up and the
   pilot's right (`-X` local) is screen-right. The container is now exactly 140 px, so the 70 px
   centre matches the player icon (the old 144 px box put the pips 2 px off-centre). Pips are clipped
-  6 px inside the rim; the panel adds a rotating sweep, range rings, contact count and the pad pip.
+  6 px inside the rim. Contacts beyond the disc keep their true bearing as a red triangle pinned to
+  the rim (amber and larger for the Dreadnought), and the footer splits `N contacts +M far`; without
+  that, hostiles spawning 120–220 m out were invisible until they crossed 127 m. The panel adds a
+  rotating sweep, range rings and the pad pip.
 - **Low-hull warning:** a pulsing red edge vignette below 25 % hull, `prefers-reduced-motion` aware.
 - **Damage feedback:** 200 ms edge-vignette flash instead of a full red wash; the directional arc
   still lingers 900 ms with a `RIGHT −9` label, and non-directional hits show a pulsing ring
@@ -751,6 +754,12 @@ settled within 1 m at 30 m for all five airframes from a +6 m/s climb (≤0.6 m 
 over 2.5 s with the ALT chip lit, a 0.9 s `W` press raised it to 75 m and dimmed the chip, and `G`
 flipped STAB (cyan) ↔ ACRO (amber) with zero console errors.
 
+Verified 2026-12-05 (long-range threat arrows): on a Verdant sandbox deploy the radar showed 1 pip
+plus 2 rim arrows and `1 contact +2 far`; 2.5 s later it was 2 pips + 1 arrow, and by 6 s all three
+hostiles were inside 127 m with the arrows gone and `3 contacts`. The arrows sat on the rim at the
+contacts' true bearings and cleared with no console errors. Screenshots covered the spawn and
+closed-in states.
+
 ---
 
 ## 5. Known defects & fidelity gaps
@@ -1107,8 +1116,9 @@ code, no flat 400² ground remains, and the HUD arena list has no "flat test pla
    damage direction (`{ kind, amount, angle }`) with HUD arc and side label.
 5. **Arena-scale tuning:** re-tune engagement radii (140 m is short on an 800 m field), bolt speeds
    and enemy count for 10-minute sessions.
-6. **HUD:** lead indicator for traveling bolts, off-screen threat arrows beyond radar range,
-   radar range that suits the arena.
+6. **HUD:** ✅ lead indicator for traveling bolts (2026-12-03), ✅ long-range threat arrows beyond
+   radar range (2026-12-05, rim-pinned by bearing with a `+N far` footer count); radar stays at
+   127 m and the arrows cover the spawn ring out to 220 m.
 
 **Exit criteria:** a 10-minute session has continuous engagements; no bolt passes through a hill; no
 enemy is ever inside terrain or a prop; the tactical map matches world coordinates.
