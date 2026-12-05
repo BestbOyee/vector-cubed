@@ -479,6 +479,30 @@ export default function HUD({
                   <span className="text-slate-300">{campaign.remaining} left</span>
                 </div>
               )}
+              {campaign?.boss && (
+                <div className="space-y-0.5 border-t border-amber-500/25 pt-1">
+                  <div className="flex items-center justify-between gap-2 font-mono text-[9px] uppercase tracking-wider">
+                    <span className="flex items-center gap-1 font-bold text-amber-300">
+                      <Skull className="h-2.5 w-2.5" /> Dreadnought
+                    </span>
+                    <span className={campaign.boss.enraged ? 'font-bold text-red-400' : 'text-slate-400'}>
+                      {campaign.boss.enraged
+                        ? 'Enraged'
+                        : `${Math.round((campaign.boss.health / Math.max(1, campaign.boss.maxHealth)) * 100)}%`}
+                    </span>
+                  </div>
+                  <div className="h-1 overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className={`h-full transition-[width] duration-150 ${
+                        campaign.boss.enraged ? 'bg-red-500' : 'bg-amber-400'
+                      }`}
+                      style={{
+                        width: `${Math.max(0, Math.min(100, (campaign.boss.health / Math.max(1, campaign.boss.maxHealth)) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
               {campaign?.phase === 'EXTRACT' && (
                 <div className="pt-0.5 font-mono text-[9px] font-bold uppercase tracking-wider text-emerald-300">
                   Beacon armed — land on the pad
@@ -738,9 +762,13 @@ export default function HUD({
                         return (
                           <div
                             key={i}
-                            className="absolute z-10 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 animate-pulse rounded-full border border-red-300 bg-red-500 shadow-[0_0_8px_#ef4444]"
+                            className={`absolute z-10 -translate-x-1/2 -translate-y-1/2 animate-pulse rounded-full border ${
+                              enemy.boss
+                                ? 'h-4 w-4 border-amber-200 bg-amber-400 shadow-[0_0_10px_#f59e0b]'
+                                : 'h-2.5 w-2.5 border-red-300 bg-red-500 shadow-[0_0_8px_#ef4444]'
+                            }`}
                             style={{ left: pos.left, top: pos.top }}
-                            title="Hostile Drone"
+                            title={enemy.boss ? 'Dreadnought' : 'Hostile Drone'}
                           />
                         );
                       })}
@@ -895,9 +923,13 @@ export default function HUD({
                 return (
                   <div
                     key={i}
-                    className="absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 animate-pulse rounded-full border border-red-300 bg-red-500 shadow-md shadow-red-500"
+                    className={`absolute -translate-x-1/2 -translate-y-1/2 animate-pulse rounded-full border ${
+                      enemy.boss
+                        ? 'h-4 w-4 border-amber-200 bg-amber-400 shadow-md shadow-amber-500'
+                        : 'h-2.5 w-2.5 border-red-300 bg-red-500 shadow-md shadow-red-500'
+                    }`}
                     style={{ left: coord.x, top: coord.y }}
-                    title="Hostile Drone"
+                    title={enemy.boss ? 'Dreadnought' : 'Hostile Drone'}
                   />
                 );
               })}

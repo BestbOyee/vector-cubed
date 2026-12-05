@@ -27,8 +27,26 @@ export function levelPlan(level) {
   const health = Math.round(60 * (1 + (clamped - 1) * 0.22));
   const speed = Math.min(1.45, 1 + (clamped - 1) * 0.1);
   const difficulty = 1 + (clamped - 1) * 0.16;
-  const reward = 150 + (clamped - 1) * 100;
-  return { level: clamped, waves, size, health, speed, difficulty, quota: waves * size, reward };
+  // The last level of every arena ends in a boss duel instead of a final
+  // squad: the last wave is one Dreadnought. Its clear bounty is paid with the
+  // level reward so the result card already reflects the boss kill.
+  const boss = clamped === LEVELS_PER_MAP;
+  const bossBonus = boss ? 450 : 0;
+  const reward = 150 + (clamped - 1) * 100 + bossBonus;
+  const quota = boss ? (waves - 1) * size + 1 : waves * size;
+  return {
+    level: clamped,
+    waves,
+    size,
+    health,
+    speed,
+    difficulty,
+    boss,
+    bossHealth: boss ? 900 : 0,
+    bossBonus,
+    quota,
+    reward,
+  };
 }
 
 export class CampaignRun {
@@ -77,10 +95,17 @@ export class CampaignRun {
   _spawnWave() {
     const stats = this._waveStats();
     this.combat.setDifficulty(stats.difficulty);
-    this.combat.spawnWave(stats.size, {
-      health: stats.health,
-      speed: stats.speed,
-    });
+    if (!this.endless && this.plan.boss && this.wave >= this.plan.waves) {
+      this.combat.spawnBoss({
+        health: this.plan.bossHealth,
+        speed: this.plan.speed,
+      });
+    } else {
+      this.combat.spawnWave(stats.size, {
+        health: stats.health,
+        speed: stats.speed,
+      });
+    }
     this.waveAge = 0;
   }
 
@@ -151,6 +176,8 @@ export class CampaignRun {
       remaining: this.combat.liveEnemyCount(),
       quota: this.endless ? 0 : this.plan.quota,
       reward: this.endless ? 0 : this.plan.reward,
+      // Live health for the HUD bar; null before the boss wave and after it dies.
+      boss: this.combat.bossSnapshot(),
       armed: this.armed,
     };
   }

@@ -1225,7 +1225,9 @@ export default function App() {
             !campaignHud ||
             campaignHud.phase !== snapshot.phase ||
             campaignHud.wave !== snapshot.wave ||
-            campaignHud.remaining !== snapshot.remaining
+            campaignHud.remaining !== snapshot.remaining ||
+            campaignHud.boss?.health !== snapshot.boss?.health ||
+            campaignHud.boss?.enraged !== snapshot.boss?.enraged
           ) {
             campaignHud = snapshot;
             setCampaignState(snapshot);

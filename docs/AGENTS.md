@@ -216,16 +216,20 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   helpers are pure and return a new profile; React state is the source of truth and one effect saves
   it. Never mutate the profile object in place, and never read the save directly from a component.
 - Campaign wave logic lives in `CampaignRun`, never in `CombatManager.update`. The manager only owns
-  `spawnWave`, `clearEnemies`, `liveEnemyCount`, `difficulty` and `autoRespawn`; adding spawn cadence
-  or win conditions there is how the old endless loop grew back.
+  `spawnWave`, `spawnBoss`, `clearEnemies`, `liveEnemyCount`, `difficulty` and `autoRespawn`; adding
+  spawn cadence or win conditions there is how the old endless loop grew back. The level-5 boss is
+  still a wave decision made by `CampaignRun`; `spawnBoss` may only revive the single parked boss
+  (`isBoss`) and park the normal hostiles, and `spawnWave` must always skip boss entries. Boss
+  materials are created with the world (parked, hidden) so CSM patches them — never create a boss
+  mesh mid-run.
 - A live campaign belongs to one map and one airframe. Changing either one exits to the home screen
   (the world rebuild destroys the `CombatManager` the run is driving), and the equip action is
   ignored mid-run. Do not silently keep flying a dead run.
 - The home screen is an overlay over a paused world: the loop keeps rendering so the sky drifts, but
   physics, combat and the run clock are skipped. Never tear the scene down to show the menu.
 - Economy numbers live in code, not the profile: kills pay 10 in sandbox and 20 + 10×level in a
-  campaign (endless pays 20), clears pay 150 + 100×(level−1), achievements pay once from
-  `ACHIEVEMENTS`, and garage upgrades use the flat `UPGRADE_COSTS` ladder.
+  campaign (endless pays 20), clears pay 150 + 100×(level−1) plus the 450 level-5 boss bounty,
+  achievements pay once from `ACHIEVEMENTS`, and garage upgrades use the flat `UPGRADE_COSTS` ladder.
 - Garage modules are relative multipliers in `src/game/upgrades.js`; the catalog stays the base
   airframe and `applyUpgrades` is the only place levels become hull/damage/thrust. Never bake
   upgraded numbers back into `dronesConfig.js` or branch on module ids outside the UI. Buying an
@@ -379,6 +383,8 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       extraction, three-hull limit, 20 coins per kill
 - [x] Garage upgrades and cosmetics (2026-12-04): per-airframe Plating/Weapon Core/Motors (5 levels,
       flat cost ladder), five shared paint jobs, two awards; effective airframe rebuilt on purchase
+- [x] Boss finale (2026-12-04): level 5 of every arena ends in a single Dreadnought — 900 hull,
+      orbit/strafe AI, three-bolt volleys, 50 % enrage, dedicated HUD bar and radar pip, +450 bounty
 - [ ] Best-run persistence (times/score) — progress and lifetime stats persist, per-run times do not
 
 ### Phase 4 — Flight feel & juice

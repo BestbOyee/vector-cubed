@@ -30,6 +30,15 @@ const BOLT_RADIUS = 0.05;
 const ENEMY_HIT_RADIUS = 4.5;
 const PLAYER_HIT_RADIUS = 2.0;
 
+// Boss duel: one oversized hostile per arena, used by the final campaign level.
+// The mesh is built in `initEnemies` (before CSM patches the graph) and parked
+// until `spawnBoss` revives it, so a boss spawn never compiles new materials.
+const BOSS_MESH_SCALE = 2.4;
+const BOSS_HIT_RADIUS = 9.0;
+const BOSS_HEALTH = 900;
+const BOSS_DAMAGE_SCALE = 1.4;
+const BOSS_ENRAGE_AT = 0.5;
+
 // Impact reactions are pooled: one world-space quad per slot, aged in the
 // shader from a spawn timestamp, so a hit only writes a few vertices and the
 // per-frame cost is one uniform update.
@@ -829,8 +838,9 @@ export class CombatManager {
     return positions;
   }
 
-  _createEnemy(index, pos) {
-    const droneGroup = this._createEnemyDroneMesh();
+  _createEnemy(index, pos, isBoss = false) {
+    const droneGroup = this._createEnemyDroneMesh(isBoss);
+    if (isBoss) droneGroup.scale.setScalar(BOSS_MESH_SCALE);
     droneGroup.position.copy(pos);
     this.scene.add(droneGroup);
 
@@ -843,8 +853,13 @@ export class CombatManager {
       patrolCenter: pos.clone(),
       patrolAngle: Math.random() * Math.PI * 2,
       patrolRadius: 35 + Math.random() * 20,
-      health: 60,
-      maxHealth: 60,
+      isBoss,
+      hitRadius: isBoss ? BOSS_HIT_RADIUS : ENEMY_HIT_RADIUS,
+      health: isBoss ? BOSS_HEALTH : 60,
+      maxHealth: isBoss ? BOSS_HEALTH : 60,
+      bossOrbitDir: Math.random() < 0.5 ? -1 : 1,
+      bossBob: Math.random() * Math.PI * 2,
+      bossEnraged: false,
       // 1 = baseline; campaign waves can push individual hostiles faster.
       speedScale: 1,
       // Set by an EMP: frozen and unable to fire until it ticks down.
@@ -857,9 +872,18 @@ export class CombatManager {
   }
 
   initEnemies() {
-    const starts = this._ringSpawnPositions(this.initialPlayerPosition, 3);
+    const starts = this._ringSpawnPositions(this.initialPlayerPosition, 4);
     starts.forEach((pos, index) => {
-      this.enemies.push(this._createEnemy(index + 1, pos));
+      const isBoss = index === 3;
+      const enemy = this._createEnemy(index + 1, pos, isBoss);
+      if (isBoss) {
+        // Parked from the first frame: the mesh exists so CSM has patched its
+        // materials, but a sandbox wave never sees it on radar.
+        enemy.isDead = true;
+        enemy.respawnTimer = Infinity;
+        enemy.mesh.visible = false;
+      }
+      this.enemies.push(enemy);
     });
   }
 
@@ -901,12 +925,24 @@ export class CombatManager {
     const origin = this._playerPosition ?? this.initialPlayerPosition;
     const spawns = this._ringSpawnPositions(origin, count);
 
-    while (this.enemies.length < count) {
-      const pos = spawns[this.enemies.length] ?? spawns[0] ?? origin;
-      this.enemies.push(this._createEnemy(this.enemies.length + 1, pos));
+    // The boss entry lives in the same pool but is never part of a wave, so
+    // hostiles are collected by role rather than by array index.
+    const hostiles = this.enemies.filter((enemy) => !enemy.isBoss);
+    while (hostiles.length < count) {
+      const pos = spawns[hostiles.length] ?? spawns[0] ?? origin;
+      const created = this._createEnemy(this.enemies.length + 1, pos);
+      this.enemies.push(created);
+      hostiles.push(created);
     }
 
-    this.enemies.forEach((enemy, index) => {
+    for (const enemy of this.enemies) {
+      if (!enemy.isBoss) continue;
+      enemy.isDead = true;
+      enemy.respawnTimer = Infinity;
+      enemy.mesh.visible = false;
+    }
+
+    hostiles.forEach((enemy, index) => {
       if (index >= count) {
         enemy.isDead = true;
         enemy.respawnTimer = Infinity;
@@ -930,10 +966,18 @@ export class CombatManager {
     });
   }
 
-  _createEnemyDroneMesh() {
+  _createEnemyDroneMesh(isBoss = false) {
     const group = new THREE.Group();
-    const darkMat = new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.85, roughness: 0.25 });
-    const redMat = new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#b91c1c', emissiveIntensity: 0.7 });
+    const darkMat = new THREE.MeshStandardMaterial({
+      color: isBoss ? '#2a1d3d' : '#1e293b',
+      metalness: 0.85,
+      roughness: 0.25,
+    });
+    const redMat = new THREE.MeshStandardMaterial({
+      color: isBoss ? '#f59e0b' : '#ef4444',
+      emissive: isBoss ? '#b45309' : '#b91c1c',
+      emissiveIntensity: isBoss ? 1.1 : 0.7,
+    });
 
     const body = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.35, 1.0), darkMat);
     body.castShadow = true;
@@ -972,11 +1016,82 @@ export class CombatManager {
       rotors.push(rotor);
     });
 
+    if (isBoss) {
+      // Armour pods and a dorsal spine: at 2.4x scale this is what makes the
+      // boss silhouette read as a different machine, not just a big quad.
+      const armourMat = new THREE.MeshStandardMaterial({
+        color: '#3f2d55',
+        metalness: 0.9,
+        roughness: 0.3,
+      });
+      for (const side of [-1, 1]) {
+        const pod = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.45, 1.5), armourMat);
+        pod.position.set(side * 1.0, 0.16, -0.1);
+        pod.castShadow = true;
+        group.add(pod);
+      }
+      const spine = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.22, 1.6), redMat);
+      spine.position.set(0, 0.26, -0.1);
+      group.add(spine);
+    }
+
     group.userData.rotors = rotors;
     // Thermal tag for the visor's FLIR material swap: the whole hostile drone
     // reads hot, not just its red eye.
     group.traverse((child) => { child.userData.thermal = true; });
     return group;
+  }
+
+  /**
+   * Boss wave: revive the parked boss at a ring position and park every normal
+   * hostile. A boss level is a duel — escorts would only dilute the health bar
+   * and the fight's read, so none are spawned here.
+   */
+  spawnBoss({ health = BOSS_HEALTH, speed = 1, damageScale = BOSS_DAMAGE_SCALE } = {}) {
+    const origin = this._playerPosition ?? this.initialPlayerPosition;
+    const spawn = this._ringSpawnPositions(origin, 1)[0] ?? origin.clone();
+
+    let boss = this.enemies.find((enemy) => enemy.isBoss);
+    if (!boss) {
+      boss = this._createEnemy(this.enemies.length + 1, spawn, true);
+      this.enemies.push(boss);
+    }
+
+    for (const enemy of this.enemies) {
+      if (enemy === boss) continue;
+      enemy.isDead = true;
+      enemy.respawnTimer = Infinity;
+      enemy.mesh.visible = false;
+    }
+
+    boss.isDead = false;
+    boss.health = health;
+    boss.maxHealth = health;
+    boss.hitRadius = BOSS_HIT_RADIUS;
+    boss.damageScale = damageScale;
+    boss.speedScale = speed;
+    boss.stunTimer = 0;
+    boss.bossEnraged = false;
+    boss.bossOrbitDir = Math.random() < 0.5 ? -1 : 1;
+    boss.bossBob = Math.random() * Math.PI * 2;
+    boss.fireCooldown = 2.2;
+    boss.respawnTimer = Infinity;
+    boss.position.copy(spawn);
+    boss.patrolCenter.copy(spawn);
+    boss.mesh.position.copy(spawn);
+    boss.mesh.scale.setScalar(BOSS_MESH_SCALE);
+    boss.mesh.visible = true;
+  }
+
+  /** Health-bar data for the HUD; null once the boss is down. */
+  bossSnapshot() {
+    const boss = this.enemies.find((enemy) => enemy.isBoss && !enemy.isDead);
+    if (!boss) return null;
+    return {
+      health: Math.max(0, Math.round(boss.health)),
+      maxHealth: Math.round(boss.maxHealth),
+      enraged: boss.bossEnraged,
+    };
   }
 
   _acquireBoltMesh(isEnemy) {
@@ -1268,7 +1383,7 @@ export class CombatManager {
     } else {
       for (const enemy of this.enemies) {
         if (enemy.isDead) continue;
-        const t = this._segmentSphereT(from, dx, dy, dz, segSq, enemy.position, ENEMY_HIT_RADIUS);
+        const t = this._segmentSphereT(from, dx, dy, dz, segSq, enemy.position, enemy.hitRadius ?? ENEMY_HIT_RADIUS);
         if (t >= 0 && t < bestT) {
           bestT = t;
           bestKind = 'enemy';
@@ -1524,10 +1639,8 @@ export class CombatManager {
   // ------------------------------------------------------------
   // Fire Enemy Laser — now with real spread/inaccuracy
   // ------------------------------------------------------------
-  _fireEnemyLaser(enemyPos, targetPos) {
+  _fireEnemyLaser(enemyPos, targetPos, { spread = 0.06, damageScale = 1 } = {}) {
     const dir = new THREE.Vector3().subVectors(targetPos, enemyPos).normalize();
-
-    const spread = 0.06;
     dir.x += (Math.random() - 0.5) * spread;
     dir.y += (Math.random() - 0.5) * spread;
     dir.z += (Math.random() - 0.5) * spread;
@@ -1545,7 +1658,7 @@ export class CombatManager {
       position: spawnPos,
       velocity: boltVel,
       isEnemy: true,
-      damage: Math.round(20 * this.difficulty),
+      damage: Math.round(20 * this.difficulty * damageScale),
       life: 2.5,
       source: enemyPos.clone()
     });
@@ -1690,12 +1803,22 @@ export class CombatManager {
 
           if (enemy.health <= 0) {
             enemy.isDead = true;
-            enemy.respawnTimer = this.autoRespawn ? 6.0 : Infinity;
+            enemy.respawnTimer = enemy.isBoss ? Infinity : (this.autoRespawn ? 6.0 : Infinity);
             enemy.mesh.visible = false;
             this.kills += 1;
-            this.score += 250;
-            this.spawnExplosion(enemy.position);
-            this._spawnHullFragments(enemy.position);
+            if (enemy.isBoss) {
+              // A boss pays a score bounty and breaks apart twice over: one
+              // explosion and shard burst would read as a normal kill scaled up.
+              this.score += 1500;
+              this.spawnExplosion(enemy.position);
+              this.spawnExplosion(enemy.position.clone().add(new THREE.Vector3(0, 3, 0)));
+              this._spawnHullFragments(enemy.position);
+              this._spawnHullFragments(enemy.position.clone().add(new THREE.Vector3(0, 2, 0)));
+            } else {
+              this.score += 250;
+              this.spawnExplosion(enemy.position);
+              this._spawnHullFragments(enemy.position);
+            }
           }
         } else if (hit.kind === 'player') {
           this.playerHealth = Math.max(0, this.playerHealth - Math.max(1, Math.round(p.damage * this.playerDamageScale)));
@@ -1795,6 +1918,13 @@ export class CombatManager {
       // reads as a disabled machine rather than a paused object.
       if (enemy.stunTimer > 0) {
         enemy.stunTimer -= delta;
+        enemy.mesh.position.copy(enemy.position);
+        continue;
+      }
+
+      // Bosses orbit instead of body-checking the player, and fire in volleys.
+      if (enemy.isBoss) {
+        this._updateBoss(enemy, playerPhysics, delta);
         enemy.mesh.position.copy(enemy.position);
         continue;
       }
@@ -1906,10 +2036,87 @@ export class CombatManager {
     };
   }
 
+  // Boss AI: hold a 50 m orbit, strafe sideways, keep ~10 m above the player
+  // and volley when the nose is on target. Below half health it enrages: the
+  // orbit tightens, the volley gains a bolt and the trigger gets faster.
+  _updateBoss(enemy, playerPhysics, delta) {
+    const player = playerPhysics.position;
+    const speed = (enemy.speedScale ?? 1) * (enemy.bossEnraged ? 1.25 : 1);
+
+    if (!enemy.bossEnraged && enemy.health <= enemy.maxHealth * BOSS_ENRAGE_AT) {
+      enemy.bossEnraged = true;
+    }
+
+    const toPlayer = new THREE.Vector3().subVectors(player, enemy.position);
+    const dist = toPlayer.length();
+    const dir = dist > 1e-4 ? toPlayer.clone().divideScalar(dist) : new THREE.Vector3(0, 0, 1);
+
+    if (this.isPlayerDead || this.playerCloaked || dist > 240) {
+      // No target: drift back toward the patrol circle slowly.
+      enemy.patrolAngle += delta * 0.35;
+      const targetX = enemy.patrolCenter.x + Math.cos(enemy.patrolAngle) * enemy.patrolRadius;
+      const targetZ = enemy.patrolCenter.z + Math.sin(enemy.patrolAngle) * enemy.patrolRadius;
+      const moveDir = new THREE.Vector3(targetX - enemy.position.x, 0, targetZ - enemy.position.z).normalize();
+      enemy.position.addScaledVector(moveDir, 6 * delta);
+      enemy.rotation.y = Math.atan2(moveDir.x, moveDir.z);
+      enemy.mesh.rotation.y = enemy.rotation.y;
+      return;
+    }
+
+    enemy.rotation.y = THREE.MathUtils.lerp(
+      enemy.rotation.y,
+      Math.atan2(dir.x, dir.z),
+      delta * 2.4
+    );
+    enemy.mesh.rotation.y = enemy.rotation.y;
+
+    const desired = enemy.bossEnraged ? 44 : 52;
+    if (dist > desired + 10) {
+      enemy.position.addScaledVector(dir, 12 * speed * delta);
+    } else if (dist < desired - 10) {
+      enemy.position.addScaledVector(dir, -9 * speed * delta);
+    }
+
+    // Strafe around the player rather than chasing straight through them.
+    enemy.position.x += -dir.z * enemy.bossOrbitDir * 8 * speed * delta;
+    enemy.position.z += dir.x * enemy.bossOrbitDir * 8 * speed * delta;
+
+    // Hold an altitude band above the player with a slow bob so the silhouette
+    // is not a static target; the lerp keeps the move readable, not twitchy.
+    enemy.bossBob += delta * (enemy.bossEnraged ? 2.1 : 1.5);
+    const targetY = player.y + (enemy.bossEnraged ? 8 : 10) + Math.sin(enemy.bossBob) * 2.5;
+    enemy.position.y = THREE.MathUtils.lerp(enemy.position.y, targetY, delta * 1.2);
+
+    // Keep the duel inside the arena and clear of the terrain.
+    const radial = Math.hypot(enemy.position.x, enemy.position.z);
+    const maxRadius = Math.max(60, this.arenaRadius - 60);
+    if (radial > maxRadius) {
+      const scale = maxRadius / radial;
+      enemy.position.x *= scale;
+      enemy.position.z *= scale;
+    }
+    const minY = this.getGroundHeight(enemy.position.x, enemy.position.z) + 10;
+    if (enemy.position.y < minY) enemy.position.y = minY;
+
+    enemy.fireCooldown -= delta;
+    const forward = new THREE.Vector3(0, 0, 1).applyEuler(enemy.mesh.rotation);
+    if (enemy.fireCooldown <= 0 && forward.dot(dir) > 0.95 && dist < 150) {
+      const volley = enemy.bossEnraged ? 4 : 3;
+      for (let i = 0; i < volley; i++) {
+        this._fireEnemyLaser(enemy.position, player, {
+          spread: 0.04,
+          damageScale: enemy.damageScale ?? BOSS_DAMAGE_SCALE,
+        });
+      }
+      const base = enemy.bossEnraged ? 2.0 : 2.8;
+      enemy.fireCooldown = Math.max(1.1, (base + Math.random() * 0.9) / this.difficulty);
+    }
+  }
+
   getRadarEnemies() {
     return this.enemies
       .filter((e) => !e.isDead)
-      .map((e) => ({ x: e.position.x, z: e.position.z, y: e.position.y }));
+      .map((e) => ({ x: e.position.x, z: e.position.z, y: e.position.y, boss: Boolean(e.isBoss) }));
   }
 
   dispose() {

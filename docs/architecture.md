@@ -31,19 +31,19 @@ stylesheet (7.7–7.8 kB gzip; the exact size moves with what Tailwind scans).
 │   └── AGENTS.md                # rules, contracts, ordered backlog
 ├── public/
 ├── src/
-│   ├── App.jsx                  # 1755 lines: scene bootstrap, world build, player drone, CSM fit, post chain, loop, game shell state
+│   ├── App.jsx                  # 1757 lines: scene bootstrap, world build, player drone, CSM fit, post chain, loop, game shell state
 │   ├── main.jsx
 │   ├── index.css
 │   ├── audio/
 │   │   └── EngineSound.js       # Web Audio: rotor hum, wind, laser, hit, explosion, thunder, impact
 │   ├── components/
-│   │   ├── HUD.jsx              # 904 lines: crosshair, compass tape, hull, telemetry, radar, map overlay, campaign strip
-│   │   └── HomeScreen.jsx       # 725 lines: deploy (sandbox/campaign/endless + arena + level), shop, garage, awards, settings
+│   │   ├── HUD.jsx              # 979 lines: crosshair, compass tape, hull, telemetry, radar, map overlay, campaign + boss strip
+│   │   └── HomeScreen.jsx       # 733 lines: deploy (sandbox/campaign/endless + arena + level), shop, garage, awards, settings
 │   ├── game/
 │   │   ├── profile.js           # localStorage save: coins, owned/equipped, campaign, stats, achievements, upgrades, skins
 │   │   ├── upgrades.js          # garage module data/costs, applyUpgrades, paint jobs
 │   │   ├── AbilityManager.js    # per-airframe special ability on F
-│   │   └── CampaignRun.js       # wave quota, difficulty curve, extraction phase, win/fail
+│   │   └── CampaignRun.js       # wave quota, difficulty curve, boss finale, extraction, win/fail
 │   ├── config/
 │   │   ├── dronesConfig.js      # 6 chassis: flight model + price/hull/weapon/bars for the shop
 │   │   └── mapsConfig.js        # 10 arena definitions: lighting, fog, particleType, gravityScale…
@@ -62,7 +62,7 @@ stylesheet (7.7–7.8 kB gzip; the exact size moves with what Tailwind scans).
 │   │   └── orbital/index.js     # 390 m octagon deck, station blocks + planet, 360 m arena
 │   ├── physics/
 │   │   ├── DronePhysics.js      # flight model, terrain/wall/arena/prop collision
-│   │   ├── CombatManager.js     # 3 AI drones, projectiles, damage, hazards, respawn, explosions
+│   │   ├── CombatManager.js     # enemy + boss AI, projectiles, damage, hazards, respawn, explosions
 │   │   └── ProbeManager.js      # ejectable sensor probes (ballistic, terrain-aware ground)
 │   └── utils/
 │       ├── noise.js             # seeded 2D simplex + fbm + sampleHeight
@@ -89,7 +89,7 @@ stylesheet (7.7–7.8 kB gzip; the exact size moves with what Tailwind scans).
 | Flight model | ✅ Working | Lift/cruise decoupled, boost, airbrake, slope-aware collision, prop spheres, arena wall |
 | Chase/FPV camera | ✅ Working | Spring-damper, FOV-on-speed, terrain + prop pull-in |
 | Combat | ✅ Working | 3 enemies, traveling bolts, aim assist, damage, respawn, explosions |
-| AI | ⚠️ Minimal | Distance-gated chase + orbit patrol; **no state machine, no LOS, no terrain avoidance** |
+| AI | ⚠️ Minimal | Distance-gated chase + orbit patrol; one boss orbits, strafes and volleys; **no state machine, no LOS, no terrain avoidance** |
 | Map modules | ✅ 10 of 10 | all arenas are registered modules: eight 800² heightfields plus a flooded heightfield and a 390 m station deck |
 | Prop collision | ✅ | Every solid prop in all 10 modules has a world-space collider; no legacy generation branch remains |
 | Terrain materials | ✅ | Every heightfield uses the slope-splat shader (two procedural textures, macro noise, optional strata, drifting cloud shadows) and projects detail triplanar so cliffs do not smear; orbital uses a generated deck atlas |
@@ -646,19 +646,28 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   3–5 hostiles. Health scales ×1.22 per level, chase speed ×1.1 (capped 1.45), enemy damage and fire
   rate scale with `difficulty` (1.16 per level). Clear the quota → the (0,0) beacon arms and turns
   green → touch down inside 8 m under 9 m AGL → COMPLETE. Three hulls lost → FAILED. Wave logic stays
-  here; `CombatManager` only gained `spawnWave`, `clearEnemies`, `liveEnemyCount`, `difficulty` and an
-  `autoRespawn` switch — it never decides when a wave starts. The same class runs **Endless**
+  here; `CombatManager` only gained `spawnWave`, `spawnBoss`, `clearEnemies`, `liveEnemyCount`,
+  `difficulty`, `autoRespawn` and `bossSnapshot` — it never decides when a wave starts. The same
+  class runs **Endless**
   survival with `endless: true`: waves never stop, size grows every other wave (cap 6), health +12 %
   and difficulty +0.08 per wave (speed cap 1.6), there is no extraction, and only the three-hull rule
   ends the run. Endless pays 20 coins per kill; campaign pays 20 + 10×level.
+- **Boss finale**: level 5 of every arena replaces its last wave with a single Dreadnought. It is a
+  pooled hostile built (parked) when the world is constructed, so its materials are CSM-patched
+  with everything else; `spawnBoss` revives it alone, because the normal `spawnWave` path skips
+  boss entries. Its base kit is 900 hull, a 2.4× mesh, a 9 m hit sphere, three-bolt volleys at
+  1.4× damage and a 44–52 m strafe orbit with a vertical bob; below 50 % hull it enrages (25 %
+  faster orbit, four-bolt volleys, shorter cooldown). The HUD draws a Dreadnought bar from
+  `bossSnapshot()` (amber → red when enraged) and a larger amber radar pip. The level reward adds
+  a 450-coin boss bounty, so a level-5 clear pays 1,000.
 - **Screens**: `App` holds `screen` (`home` | `game`) and `mode` (`sandbox` | `campaign`). Home is a
   full overlay over a live-but-paused scene: the loop still renders (sky drifts) but skips physics,
   combat and the run clock, so returning to the menu is instant and leaks nothing. Deploy calls into
   `gameRef` (assigned inside the world effect) to start a run on the already-built world; map or
   airframe changes during a live campaign exit to the menu instead of desyncing the HUD.
 - **Economy**: kills pay 10 coins in sandbox and 20 + 10×level in campaign (endless pays 20), paid
-  on the frame the kill counter advances; level clears pay 150 + 100×(level−1); achievements pay
-  once. `HUD` shows the mode, coin balance and live level/wave/remaining strip, and a menu button;
+  on the frame the kill counter advances; level clears pay 150 + 100×(level−1), plus a 450 boss
+  bounty on level 5; achievements pay once. `HUD` shows the mode, coin balance and live level/wave/remaining strip, and a menu button;
   the loadout tab lists only owned airframes.
 - **Garage** (`src/game/upgrades.js`, home tab `GARAGE`): three modules per owned airframe — Plating
   (+10 % hull/level), Weapon Core (+12 % damage/level) and Motors (+6 % max thrust/level) — five
@@ -677,6 +686,16 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   `combat.stunEnemies(duration, radius)` (EMP, which freezes AI and blocks its fire). Nothing else
   branches on ability id; a new ability is one config block plus one `case`. The HUD draws a chip
   with the ability name, `F` hint, active/ready/cooldown state and a charge bar.
+
+Verified 2026-12-04 (boss): launching Verdant level 5 showed the `5 Boss` level button; after two
+cleared waves the Dreadnought appeared as one hostile with a 900/900 bar, 2.4 mesh scale and 9 m hit
+radius. It closed from spawn to its 52 m orbit and fired volleys; a controlled stationary duel saw
+20/20 bolts hit for 46 each (1,000 → 80 hull). Ten player shots removed exactly 200 health through
+the normal bolt sweep. At 40 % the snapshot flipped `enraged`, the HUD label changed and its bar
+turned red. Killing it awarded 1,500 score, moved the run to EXTRACT, and landing completed the
+level for `+1000` coins with `campaign.verdant = 5`, zero console errors. The lower-resolution
+screenshots confirmed the enlarged orange/dark silhouette, the amber 100 % bar, the red 30 % bar
+and the larger amber radar pip.
 
 Verified 2026-12-04 (garage): Plating bought to level 2 took the starter from 1,000 to 1,200 hull
 (UI preview 1000 → 1100 → 1200) and coins 3,000 → 2,880 → 2,660; the rebuilt sandbox HUD read

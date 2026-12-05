@@ -14,6 +14,7 @@ import {
   Settings,
   Shield,
   ShoppingCart,
+  Skull,
   Trophy,
   Wrench,
   X,
@@ -359,9 +360,16 @@ export default function HomeScreen({
                               : 'border-cyan-500/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20'
                           }`}
                         >
-                          {locked ? <Lock className="h-3 w-3" /> : <span className="hud-num text-sm font-black">{level}</span>}
+                          {locked ? (
+                            <Lock className="h-3 w-3" />
+                          ) : (
+                            <span className="flex items-center gap-1">
+                              <span className="hud-num text-sm font-black">{level}</span>
+                              {level === LEVELS_PER_MAP && <Skull className="h-2.5 w-2.5 text-amber-300" />}
+                            </span>
+                          )}
                           <span className="font-mono text-[8px] uppercase tracking-wider">
-                            {locked ? 'Locked' : 'Launch'}
+                            {locked ? 'Locked' : level === LEVELS_PER_MAP ? 'Boss' : 'Launch'}
                           </span>
                         </button>
                       );
