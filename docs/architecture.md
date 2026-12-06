@@ -10,15 +10,15 @@ out in §5. Keep it that way: re-verify before trusting any number here.
 ## 1. What this is
 
 Vector³ is a browser-based 3D drone combat sim: one player quad/hex/octo rotor craft, a procedural
-heightfield arena, AI drone squadrons, traveling laser bolts, and zero external assets. The procedural
-audio engine still lives in `src/audio/EngineSound.js` but is currently unwired — the game is
-silent. React owns the HUD; Three.js owns everything visible; a hand-written flight model owns
-everything that moves.
+heightfield arena, AI drone squadrons, traveling laser bolts, and zero external assets. Rotor,
+weapons, impacts and all ten arena ambience beds are synthesized at runtime by
+`src/audio/EngineSound.js`. React owns the HUD; Three.js owns everything visible; a hand-written
+flight model owns everything that moves.
 
 Stack: **React 18.3 · Three.js 0.186 · Vite 5.4 · Tailwind CSS 4** (via `@tailwindcss/vite`) ·
 lucide-react icons. Plain JavaScript, JSX, no TypeScript, no test runner, no linter config.
-Production bundle is a single ~1,337 kB chunk (365 kB gzip) plus a ~65 kB
-stylesheet (11.3 kB gzip; the exact size moves with what Tailwind scans).
+Production bundle is a single ~1,406 kB chunk (390 kB gzip) plus a ~73 kB
+stylesheet (12.4 kB gzip; the exact size moves with what Tailwind scans).
 
 ---
 
@@ -42,12 +42,18 @@ stylesheet (11.3 kB gzip; the exact size moves with what Tailwind scans).
 │   ├── main.jsx
 │   ├── index.css
 │   ├── audio/
-│   │   └── EngineSound.js       # Web Audio: rotor hum, wind, laser, hit, explosion, thunder, impact
+│   │   ├── EngineSound.js       # Web Audio: rotor/wind, weapons, 10 ambience beds, thunder, warnings, mixer
+│   │   └── RadioAudio.js        # comms squelch: 880/1760 Hz open chirp + high-passed close pop
 │   ├── components/
 │   │   ├── GameSession.jsx      # owns world + flight loop + HUD; keyed remount per run
+│   │   ├── narrative/
+│   │   │   ├── CharacterEmblem.jsx # 32 px procedural faction SVGs (anvil/eye/falcon/laurel/hex)
+│   │   │   ├── RadioCommsBox.jsx   # in-flight strip: emblem, oscilloscope, typewriter, priority, timer
+│   │   │   ├── MissionBriefing.jsx # pre-sortie dossier portal: objective, hazards, handler, target
+│   │   │   └── IntelDossierTab.jsx # INTEL archive: op debriefs, personnel dossiers, intercepts
 │   │   ├── PauseMenu.jsx        # in-flight Resume / Restart / Abandon; only place Resume exists
-│   │   ├── HUD.jsx              # crosshair, compass tape, hull, telemetry, radar, map overlay, campaign + boss strip
-│   │   ├── HomeScreen.jsx       # launch, shop, garage, awards, settings, guest account card
+│   │   ├── HUD.jsx              # crosshair, compass tape, radio comms, hull, telemetry, radar, map overlay, campaign + boss strip
+│   │   ├── HomeScreen.jsx       # launch + briefing modal, shop, garage, intel, awards, settings
 │   │   ├── AuthModal.jsx        # callsign/password modal + guest upload-vs-fresh choice
 │   │   └── LevelResultScreen.jsx # debrief: outcome, time, kills, payout, next/retry/command
 │   ├── services/
@@ -58,7 +64,14 @@ stylesheet (11.3 kB gzip; the exact size moves with what Tailwind scans).
 │   │   ├── settings.js          # persisted settings, presets, key binding model
 │   │   ├── upgrades.js          # garage module data/costs, applyUpgrades, paint jobs
 │   │   ├── AbilityManager.js    # per-airframe special ability on F
-│   │   └── CampaignRun.js       # wave quota, difficulty curve, boss finale, extraction, win/fail
+│   │   ├── CampaignRun.js       # wave quota, difficulty curve, boss finale, extraction, win/fail
+│   │   └── narrative/
+│   │       ├── characters.js    # Tethered Sky cast: callsign tags, theme colours, emblem keys
+│   │       ├── campaignChapters.js # 10 mission dossiers + named level-5 Dreadnoughts
+│   │       ├── dialogueScripts.js # per-arena story triggers, wave-clear beats, contextual barks
+│   │       ├── lore.js          # bios + intercepted logs; unlock predicates over campaign progress
+│   │       ├── NarrativeDirector.js # event → script mapping, bark cooldowns and variant cycling
+│   │       └── TransmissionQueue.js # priority-FIFO radio queue, duration + typewriter timing
 │   ├── config/
 │   │   ├── dronesConfig.js      # 6 chassis: flight model + price/hull/weapon/bars for the shop
 │   │   └── mapsConfig.js        # 10 arena definitions: lighting, fog, particleType, gravityScale…
@@ -112,13 +125,14 @@ stylesheet (11.3 kB gzip; the exact size moves with what Tailwind scans).
 | Lighting | ✅ | Per-map sun angle/colour/intensity, hemisphere bounce, exposure, three cascaded shadow maps out to 500 m and a visible procedural sun disc |
 | Ground detail | ✅ | One instanced pool of tufts/pebbles/drifts/shards wrapped around the drone (72 m, 2 400 instances), snapped to `getHeightAt`, edge-faded, no colliders |
 | Post-processing | ✅ | EffectComposer: HDR render → half-res GTAO → camera motion smear → thresholded bloom → ACES/sRGB OutputPass → boost speed smear + fringing + split-tone + grain + vignette on a flat (undistorted) lens, on a 4× MSAA half-float target |
-| Audio | ❌ Removed | No AudioContext, no audio UI, no engine calls; `src/audio/EngineSound.js` kept for a later re-add |
+| Audio | ✅ | Procedural Web Audio: acceleration-reactive rotor, wind, lasers/hits/explosions/impacts, thunder, proximity warning, all 10 per-map ambience beds and a 5-bus mixer; contexts live only inside a sortie and are closed on teardown |
 | HUD | ✅ | Compass tape, hull percentage, telemetry, afterburner gauge, reticle ammo/active-reload bar, secondary selector with charge pips and lock bar, captionless colour pipper, radar with long-range threat arrows and the world-projected tactical map work |
 | Flight assists | ✅ | STAB/ACRO on `G` (auto-level default, ACRO holds attitude). Altitude hold was removed 2026-12-06: it fought the stick and duplicated a throttle skill |
 | Game loop | ✅ | Five-level campaign per arena (2–3 waves of 3–5, extraction at the (0,0) beacon, Dreadnought finale), endless survival, three-hull runs |
+| Narrative | ✅ Complete | Cast, chapter dossiers, dialogue scripts, the priority-FIFO `TransmissionQueue` and a per-sortie `NarrativeDirector`; the radio strip and synthesized squelch are live, mission triggers (launch, wave clear, boss spawn/enrage/defeat, extraction) and reactive barks fire, and the level-5 plate names the arena's Dreadnought. Campaign launches open a pre-sortie dossier with DEPLOY/ABORT, and the INTEL tab shows operation debriefs, personnel files and intercepts unlocked by persisted arena clears |
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
 | Accounts & sync | ✅ Optional | Username/password JWT auth on a companion Express/SQLite server; local-first profile, guest backup, 5 s debounced cloud saves plus run-end/beforeunload flushes |
-| Settings | ✅ | Persisted controls, graphics presets and post toggles, camera/FOV, HUD scale/opacity, aim assist/radar/pipper, profile export/import and diagnostics; gamepad, HUD color themes and the audio mixer runtime are deferred |
+| Settings | ✅ | Persisted controls, graphics presets and post toggles, camera/FOV, HUD scale/opacity, aim assist/radar/pipper, live 5-bus audio mixer with focus mute, profile export/import and diagnostics; gamepad and HUD color themes are deferred |
 
 **Playable today:** all ten arenas — verdant is the default. Every map fights a squad of 4 hostiles
 that spawn on a ring around the player and hunt by sight from 200 m out. All ten heightfields are procedurally textured and every map has a sky with
@@ -410,16 +424,36 @@ marks the shorelines. Water and foam are transparent, write no depth, and render
 (the geometry sphere must stay local), supports variant round-robin, and exposes an unused
 `updateInstancedCulling`.
 
-### 4.6 Audio — removed from runtime, module retained
+### 4.6 Audio — procedural Web Audio — `src/audio/`
 
-**As of 2026-11-30 the game is silent.** The hooks no longer construct `EngineSound`, pass no sound
-engine to `CombatManager`, and the HUD audio panel and volume/mute state are gone. Verified: load,
-keypress and click create zero `AudioContext`s.
+The sortie graph is built by `useWorld` with the world and owned by the live `GameSession`.
+`EngineSound` creates one `AudioContext`, a master gain and four buses (engine, weapons, atmosphere,
+avionics); the settings mixer drives all five levels live. No context exists on the menu. On world
+teardown `audio.dispose()` stops the oscillators and ambience timer and closes the context, and
+`disposeRadioAudio()` closes the comms context, so returning home leaves zero live contexts.
 
-`src/audio/EngineSound.js` is intentionally kept for the re-add. It already implements rotor hum
-(two detuned sawtooths, LFO chop, 70→230 Hz), wind noise, laser/hit/explosion/thunder/impact
-one-shots, master gain and mute. Known gaps for the re-add: `playAmbience` does not exist
-(`ambienceTrackId` is declared but unread) and rotor count is fixed at construction.
+- **Rotor/wind:** two detuned sawtooths (70→230 Hz) with an LFO blade chop and a throttle-driven
+  lowpass, plus speed-driven wind noise. `useFlightLoop` passes throttle, airspeed and a smoothed
+  acceleration load, so the note rises under acceleration and settles when the airframe unloads.
+- **Weapons:** player and enemy laser chirps, a hull-hit tone (45 ms retrigger guard), explosion
+  noise + sub-bass, and a surface-impact thump. `CombatManager` receives an optional `audio` sink and
+  still runs headlessly without one.
+- **Ambience:** `playAmbience(activeMapModule.ambienceTrackId)` implements all ten beds as filtered
+  looping noise with a gust LFO plus optional drones/accents; every arena's track id is consumed.
+- **Atmosphere/avionics:** a rising storm-lightning `flash` edge plays thunder (1.2 s cooldown), and
+  the proximity chevrons trigger a warning chirp on the avionics bus (450 ms). The radio squelch in
+  `RadioAudio.js` follows master × avionics via `setRadioLevel` and is disposed with the session.
+- **Lifecycle/autoplay:** the context is created only after a deploy, all cues early-return before
+  `init()`, and `resume()` plus one-shot pointer/key unlock listeners cover autoplay suspension.
+  `muteOnBlur` mutes both the engine and radio on window blur and restores them on focus.
+
+Verified 2026-12-06 with test audio muted: a stub-context Node harness covered the five bus levels,
+rotor/acceleration pitch, every one-shot and all ten ambience tracks. In headless Chrome, the menu
+had zero contexts/canvases; seeding master/engine/weapons/atmosphere/avionics at
+0.5/0.4/0.3/0.2/0.1 produced exactly those live bus gains (radio master 0.008 = 0.5 × 0.1 × 0.16);
+holding `W` raised the rotor from ~70 Hz to ~232 Hz; firing added a weapon oscillator; Abandon
+closed all three contexts (including the dev-StrictMode throwaway) and removed the canvas. No console
+errors. Audio was browser-muted for the test, so loudness/mix balance has not been judged by ear.
 
 ### 4.7 HUD — `src/components/HUD.jsx`
 
@@ -435,7 +469,27 @@ chrome). The centred crosshair, 220 px damage arc and full-screen overlays are v
 - **Compass tape:** ticks every 15°, cardinal labels every 45°, recentred on the live heading at
   `2.2 px/deg`. N is amber and the centre caret is fixed. This replaced a static eight-label strip
   whose hardcoded 320 px translate did not correspond to the rendered tick spacing.
-- **Command panel:** kills/score/live-hostile count plus campaign/wave quota and objectives. It is
+- **Radio comms:** `RadioCommsBox` sits 540 px wide at top 92 px, just under the 340 px compass
+  panel (which ends at ~84 px), with pointer events off and no reticle overlap. It renders the
+  speaker's procedural emblem and palette, an 8-bar CSS oscilloscope, a scanline sweep and a
+  remaining-time bar, and writes the 28 ms/char typewriter straight to the DOM from its own rAF.
+  The `TransmissionQueue` is created per `GameSession` and advanced by `useFlightLoop` (`delta`,
+  paused with the simulation). A `NarrativeDirector` per campaign sortie maps `SORTIE_START`,
+  wave clears, boss spawn/enrage/defeat and extraction to the scripts, and throttles the reactive
+  hull-low (18 s), collision (5 s), ability and hull-lost barks. The level-5 plate reads the arena's
+  named Dreadnought from `campaignChapters.js`.
+- **Pre-sortie dossier & INTEL (2026-12-06):** campaign launches (a level tile or the primary
+  `LAUNCH SORTIE`) open `MissionBriefing` instead of deploying immediately. It is portaled to
+  `document.body` so the home screen's scroll/blur container cannot clip it, renders the chapter's
+  operation, threat, objective, hazards, handler transcript and level-5 Dreadnought, and exposes
+  explicit `DEPLOY SORTIE` / `ABORT` (Escape or a backdrop click also aborts). It does not own a
+  run: Deploy calls the existing `handleDeploy`, so the world is still built by `GameSession` only.
+  The INTEL tab (`IntelDossierTab`) lists all ten operations with cleared/boss-down state, the five
+  personnel dossiers, and ten intercepts. There is no second save: `lore.js` derives unlocks from
+  `profile.campaign` (any clear opens the op debrief and intercept; 5/5 marks the Dreadnought down;
+  ECHO-9/Kestrel/Halcyon unlock at Dust/Canyon/Jungle respectively).
+- **Command panel:** kills/score/live-hostile count plus campaign/wave quota, objectives and a
+  level-5 boss bar labelled with the arena's Dreadnought callsign. It is
   tactical-only in flight; Drones/Arenas selection lives on `HomeScreen`. The header chip shows the
   selected arena's real name, and tactical map / cinematic-camera buttons sit at the bottom. The
   reticle carries the magazine + active-reload bar, the selected secondary's charge pips and its
@@ -780,8 +834,11 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   rate scale with `difficulty` (1.16 per level). Clear the quota → the (0,0) beacon arms and turns
   green → touch down inside 8 m under 9 m AGL → COMPLETE. Three hulls lost → FAILED. Wave logic stays
   here; `CombatManager` only gained `spawnWave`, `spawnBoss`, `clearEnemies`, `liveEnemyCount`,
-  `difficulty`, `autoRespawn` and `bossSnapshot` — it never decides when a wave starts. The same
-  class runs **Endless**
+  `difficulty`, `autoRespawn` and `bossSnapshot` — it never decides when a wave starts. It does
+  emit the narrative edges (`waveClear`, `bossSpawn`, `bossEnrage`, `bossDefeated`, `extract`): a
+  normal final squad emits its clear beats immediately before `extract`, while a boss level uses
+  `bossDefeated` instead. `AbilityManager.activations` is the monotonic counter the loop watches
+  for ability barks. The same class runs **Endless**
   survival with `endless: true`: waves never stop, size grows every other wave (cap 6), health +12 %
   and difficulty +0.08 per wave (speed cap 1.6), there is no extraction, and only the three-hull rule
   ends the run. Endless pays 20 coins per kill; campaign pays 20 + 10×level.
@@ -962,8 +1019,10 @@ Controls, Graphics, Camera, Audio, HUD & Access and Data.
 - **HUD & Access**: HUD scale/opacity, aim-assist cone, radar heading/north-up, lead-pipper style,
   low-hull warning mode, hit-glitch toggle and the diagnostics overlay. HUD color themes are not
   exposed yet because the cyan palette is still hardcoded across the component.
-- **Audio**: the mixer values persist, but the procedural Web Audio engine is currently unwired; the
-  screen says so rather than pretending the sliders make sound.
+- **Audio**: five live buses (master, engine, weapons, atmosphere, avionics) plus `muteOnBlur`.
+  Changes reach the running `EngineSound` instance through `useWorld.applySettings`; master ×
+  avionics also scales the radio squelch. The screen states that every voice is synthesized in the
+  browser and applies live during a sortie.
 - **Data**: export the profile as clipboard JSON (download fallback), import a JSON file through
   `normalizeProfile`, and wipe a career only after typing `RESET`. Settings survive a career wipe.
 
@@ -1011,7 +1070,8 @@ profiles and starter creation. No console errors.
 - **Sandbox removal:** the old free-flight mode, its home card and `startSandbox` API were removed.
   Home now offers Campaign and Endless; the primary action reads `LAUNCH SORTIE`.
 - **Home navigation:** the header has no Return/Resume button. The tabs are Launch, Shop, Garage,
-  Awards and Settings, with guest account onboarding directly below the header.
+  Intel, Awards and Settings, with guest account onboarding directly below the header. Campaign
+  launches open the pre-sortie dossier first; Endless still starts immediately.
 - **Achievements:** 14 one-time awards, adding Exterminator (100 kills), Veteran (25 sorties),
   Squadron Builder (4 airframes), Overclocked (module level 5), Arena Tour (clear 3 arenas), Boss
   Breaker (clear level 5) and Marathon (5-minute Endless run).
@@ -1025,6 +1085,15 @@ Restart disconnected the old canvas, mounted one new canvas and reset the clock 
 Abandon returned to a canvas-free home. Seeding level 2 and launching it created one new world, read
 `Level 2`, and reset the clock to `00:00.20`. No runtime exceptions or console errors. The pure
 achievement predicate test unlocked all seven new awards exactly once; build passes.
+
+Verified again 2026-12-06 (narrative Phase 4): the menu still had zero canvases and no
+Return/Resume text; the six tabs read Launch/Shop/Garage/Intel/Awards/Settings. The Launch button
+opened the dossier for OP: WAKE-UP CALL with objective, hazards, Anvil transcript and `AEGIS-01`
+Dreadnought target, still with zero canvases; Abort returned to the menu. Deploy Sortie mounted the
+canvas and removed the home screen. Seeding `campaign {verdant:1, canyon:5, dust:1, jungle:2}` and
+reloading showed `4/10` ops, ECHO-9/Kestrel/Halcyon dossiers, `COLOSSUS — DREADNOUGHT DOWN`, the
+four cleared intercepts and locked hints for the rest; the Canyon Desert level-5 dossier showed
+OP: REDLINE GORGE and `AEGIS-02 "COLOSSUS"`. Screenshots reviewed at 1280×900.
 
 ---
 
@@ -1563,7 +1632,7 @@ enemy is ever inside terrain or a prop; the tactical map matches world coordinat
 phase is visible in the HUD; `CombatManager.update` contains no wave cadence or win-condition logic
 (`spawnWave`/`spawnBoss`/`clearEnemies` are only called from `CampaignRun`).
 
-### Phase 4 — Flight feel & visual juice (M) — safe items complete 2026-12-06; audio/blur deferred
+### Phase 4 — Flight feel & visual juice (M) — ✅ completed 2026-12-06 except velocity blur
 
 Existing Milestone 1 leftovers, now with a real world to fly through:
 
@@ -1576,18 +1645,18 @@ Existing Milestone 1 leftovers, now with a real world to fly through:
 - Drone visuals: ✅ 2026-12-06 — arms/rotors tilt with acceleration and stick input (nacelle
   pitch/roll), world-space boost trail and speed lines; prop-wash dust/snow and camera hit shake were
   already in from Phase 6 C and the 2026-12-02 shake pass.
-- Audio is currently removed from the runtime. Re-wiring it is a separate, explicit task: restore
-  `EngineSound`, drive pitch from acceleration rate, implement `playAmbience(trackId)`, consume map
-  `ambienceTrackId`, and rebuild the rotor voice on drone change. **Still deferred** — this phase
-  close-out explicitly excluded it, so the ambience exit criterion is not claimed.
+- Audio: ✅ 2026-12-06 — `EngineSound` is wired through `useWorld`/`useFlightLoop`/`CombatManager`,
+  the rotor note follows acceleration load, `playAmbience` consumes every map's `ambienceTrackId`,
+  and the rotor voice is rebuilt per airframe because the graph lives in the keyed world. The
+  settings mixer and focus mute are live.
 - Proximity warning: ✅ chevrons (2026-12-06) for terrain/props within 2.4 s, side-aware and with
-  distance; the beep is deferred with audio.
+  distance; ✅ warning chirp on the avionics bus.
 - True velocity-buffer blur remains deferred: it needs a depth/velocity pipeline that the current
   MSAA composer does not provide, and a depth-reprojection attempt was already rejected (§4.11).
 
-**Exit criteria (partial):** assists are visible and toggleable ✅; camera never clips through props
-✅; ambience audibly differs per map ❌ — pending the audio re-enable. The phase header should not
-be marked ✅ until audio lands.
+**Exit criteria:** assists are visible and toggleable ✅; camera never clips through props ✅;
+ambience differs per map in the implementation and bus graph ✅. Mix balance/loudness was not judged
+by ear because automated audio testing is browser-muted; true velocity-buffer blur remains excluded.
 
 Phase 6 holds the larger presentation work from the 2026-12-02 review (hero drone model, combat
 VFX, surface reactions, visor HUD, lighting moods). It is deliberately not folded in here: it is
@@ -1742,8 +1811,9 @@ visible; C needs new hooks; E needs CSM and a light-budget answer.
 - No third-party physics engine; the hand-written model is a feature.
 - No state-management library, TypeScript migration, or hosted backend. The optional `server/`
   companion is local-only and must stay disposable.
-- No gamepad adapter, HUD color-theme tokenization or audio runtime until those systems are opened
-  deliberately; the settings UI already persists their values where applicable.
+- No gamepad adapter or HUD color-theme tokenization until those systems are opened deliberately;
+  the settings UI already persists their values where applicable. Audio is now opened and must stay
+  procedural (no samples).
 - No multiplayer/netcode until the single-player loop in Phase 3 is complete.
 
 ---

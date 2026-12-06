@@ -21,6 +21,9 @@ export class AbilityManager {
     this.cooldownLeft = 0;
     this.activeLeft = 0;
     this.shotMarker = 0;
+    // Monotonic count of successful triggers. The flight loop watches it to
+    // confirm an activation without duplicating the input handler's logic.
+    this.activations = 0;
   }
 
   get ready() {
@@ -69,6 +72,7 @@ export class AbilityManager {
         break;
     }
 
+    this.activations += 1;
     return true;
   }
 

@@ -773,6 +773,11 @@ function createImpactDecals(count) {
 export class CombatManager {
   constructor(scene, options = {}) {
     this.scene = scene;
+    // Audio sink owned by the world (EngineSound). Every call is guarded here
+    // and inside the sink, so combat works headlessly and before the context
+    // has finished starting.
+    this.audio = options.audio || null;
+    this._hitSoundCooldown = 0;
     this.hazardZones = options.hazardZones || [];
     this.getGroundHeight = options.getGroundHeight || (() => 0);
     // Interactive environment layer (turrets, biome traps, updrafts). Built
@@ -1183,6 +1188,7 @@ export class CombatManager {
     if (!enemy || enemy.isDead) return false;
     if (enemy.stunTimer > 0) enemy.stunTimer = Math.max(0, enemy.stunTimer - 0.15);
     enemy.health -= Math.max(1, Math.round(amount));
+    this._playHitSound();
     if (enemy.health > 0) {
       enemy.lastHazardSource = source;
       return false;
@@ -1600,6 +1606,7 @@ export class CombatManager {
     this.playerShotCount += 1;
     this.ammo = Math.max(0, this.ammo - 1);
     if (this.ammo === 0) this.startReload();
+    this.audio?.playLaserFire(false);
     return true;
   }
 
@@ -1712,6 +1719,7 @@ export class CombatManager {
         const dist = enemy.position.distanceTo(playerPos);
         if (dist > mode.radius + (enemy.hitRadius ?? ENEMY_HIT_RADIUS) * 0.5) continue;
         enemy.health -= mode.damage;
+        this._playHitSound();
         this.spawnExplosion(enemy.position);
         this._spawnShieldRipple(enemy.position, this.enemyLightColor, ENEMY_SHIELD_SIZE);
         if (enemy.health <= 0) {
@@ -1750,6 +1758,7 @@ export class CombatManager {
       if (enemy.position.distanceTo(point) > reach) continue;
 
       enemy.health -= missile.damage ?? 32;
+      this._playHitSound();
       damaged = true;
       this._spawnShieldRipple(point, this.enemyLightColor, ENEMY_SHIELD_SIZE);
       if (enemy.health <= 0) {
@@ -2352,6 +2361,7 @@ export class CombatManager {
       source: enemyPos.clone()
     });
 
+    this.audio?.playLaserFire(true);
   }
 
   // Hit direction is expressed relative to the drone's heading so the HUD can
@@ -2380,6 +2390,7 @@ export class CombatManager {
   // `point`/`normal` are optional and additive: the HUD contract stays
   // { kind, amount, angle }, while VFX can anchor to the actual hit surface.
   _recordDamage(kind, amount, worldDir, playerYaw, point = null, normal = null) {
+    this._playHitSound();
     this.pendingDamage.push({
       kind,
       amount,
@@ -2398,6 +2409,7 @@ export class CombatManager {
     // The surface normal points into the drone; damage came from the surface.
     const hitDir = impactNormal ? impactNormal.clone().multiplyScalar(-1) : null;
     this._recordDamage('collision', damage, hitDir, playerYaw);
+    this.audio?.playImpact(impactSpeed);
 
     this.playerHealth = Math.max(0, this.playerHealth - Math.max(1, Math.round(damage * this.playerDamageScale)));
     if (this.playerHealth <= 0) {
@@ -2441,11 +2453,19 @@ export class CombatManager {
     this.scene.add(points);
 
     this.explosions.push({ points, velocities, life: 0.9, maxLife: 0.9 });
+    this.audio?.playExplosion();
+  }
+
+  _playHitSound() {
+    if (this._hitSoundCooldown > 0) return;
+    this._hitSoundCooldown = 0.045;
+    this.audio?.playHitSound();
   }
 
   update(delta, playerPhysics) {
     // Waves spawn relative to where the player is now, not the spawn ring.
     this._playerPosition = playerPhysics.position;
+    if (this._hitSoundCooldown > 0) this._hitSoundCooldown = Math.max(0, this._hitSoundCooldown - delta);
     if (this.laserCooldown > 0) this.laserCooldown -= delta;
     if (this.secondaryCooldown > 0) this.secondaryCooldown -= delta;
     if (this.activeReloadFlash > 0) this.activeReloadFlash = Math.max(0, this.activeReloadFlash - delta);
@@ -2508,6 +2528,7 @@ export class CombatManager {
           const multiplier = component === 'core' ? 2.5
             : (component === 'optics' ? 1.15 : (component === 'rotor' ? 1.1 : 1));
           enemy.health -= Math.round(p.damage * multiplier);
+          this._playHitSound();
           hitRegistered = true;
           hit.component = component;
           if (component === 'core') this.spawnExplosion(hit.point);

@@ -10,8 +10,8 @@ this file is how to work on it and what to do next.
 
 1. **NO EXTERNAL ASSETS.** No `.gltf`, `.obj`, `.fbx`, `.png`, `.jpg`, `.mp3`, `.wav`, icon fonts or
    fetched textures/fonts in `src/`. Geometry is Three.js primitives and procedural deformation;
-   textures come from `src/utils/proceduralTextures.js`; audio, when re-enabled, from
-   `src/audio/EngineSound.js` via the Web Audio API (currently unwired).
+   textures come from `src/utils/proceduralTextures.js`; audio from `src/audio/EngineSound.js` and
+   `src/audio/RadioAudio.js` via the Web Audio API. No samples, ever.
 2. **READ BEFORE PATCHING.** Never produce a diff for a file whose current contents you have not
    seen in this session. If it is missing from context, open it (or ask for it) first. Do not guess
    line numbers, constants or function signatures.
@@ -193,13 +193,21 @@ Non-negotiable details:
 
 ### 2.5 Audio
 
-Audio is **disabled** as of 2026-11-30: no `AudioContext` is created, the HUD has no audio controls,
-and `CombatManager` receives no sound engine. `src/audio/EngineSound.js` is retained for a later
-re-add — do not wire it back without an explicit request.
+Audio is wired as of 2026-12-06. `useWorld` constructs one `EngineSound` per live world and passes
+it to `CombatManager`; `useFlightLoop` drives the rotor each frame and fires thunder/proximity, and
+the world teardown disposes it. Never construct the audio graph in `HomeScreen`, the shell or a
+module top level: the menu and debrief must not hold an `AudioContext`.
 
-When it returns: one `AudioContext` on first gesture, all one-shots through `masterGain`, methods
-safe to call before `init()` (they early-return on `!this.ready`), no per-frame node allocation, and
-`ambienceTrackId` must actually be consumed by every migrated module.
+`EngineSound` owns master + engine/weapons/atmosphere/avionics buses. Settings reach it through
+`useWorld.applySettings`; the radio squelch follows master × avionics via `setRadioLevel`. All cue
+methods must stay safe before `init()` (early-return on `!this.ready`) and all new voices must route
+through a bus, not straight to `destination`. Ambience is keyed by `ambienceTrackId` and must cover
+every arena; no per-frame node allocation.
+
+Lifecycle: `audio.dispose()` and `disposeRadioAudio()` run on world teardown (the radio context is
+session-scoped, not a module singleton). The dev StrictMode double-mount is expected to create and
+immediately close one throwaway context; production has one engine context plus the lazily created
+comms context. `muteOnBlur` mutes both graphs until focus returns.
 
 ### 2.6 Lighting & VFX
 
@@ -323,7 +331,7 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   values reach the flight loop through `settingsRef` so editing a slider never rebuilds the scene.
   Only the shadow preset is a build dependency. A new graphics toggle must update both the shader/
   pass and `applySettings`; a new flying action needs a `BINDING_ACTIONS` row and a key handler.
-  Gamepad, HUD color themes and the audio runtime are not wired yet — do not silently pretend they are.
+  Gamepad and HUD color themes are not wired yet; audio is wired and must be treated as live.
 - The top-level lifecycle lives in `useGameShell` (`MENU`, `HANGAR`, `PLAYING`, `PAUSED`,
   `GAME_OVER`) and every transition is checked against `APP_TRANSITIONS`. The Three.js world lives
   only inside `GameSession`, mounted for `PLAYING`/`PAUSED` and keyed by `run.id`. Entering
@@ -345,6 +353,12 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   (`isBoss`) and park the normal hostiles, and `spawnWave` must always skip boss entries. Boss
   materials are created with the world (parked, hidden) so CSM patches them — never create a boss
   mesh mid-run.
+- Narrative triggers are campaign events, not loop heuristics: `CampaignRun` emits `waveClear`,
+  `bossSpawn`, `bossEnrage` (50 % hull, once), `bossDefeated` and the existing `extract`; a normal
+  final squad emits its last clear beats immediately before `extract`, a boss level does not.
+  `NarrativeDirector` maps those to the scripts and owns bark cooldowns/cycling — do not put bark
+  throttling in `useFlightLoop` or detect boss phases from HUD snapshots. The level-5 plate must
+  name the arena's Dreadnought from `campaignChapters.js`, not say "Dreadnought".
 - A live campaign belongs to one map and one airframe. Map and airframe changes are menu-only; the
   equip action is ignored mid-run. A new selection always gets a newly generated world.
 - Pausing is not teardown. Esc transitions `PLAYING ↔ PAUSED`; the world stays mounted but the
@@ -368,7 +382,8 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   a hull restore and `combat.stunEnemies`. Do not branch physics or combat on ability ids, and always
   restore a timed effect when it expires, when the cloak breaks, and on world teardown (a new manager
   is built per world, so the hooks start neutral). Key is `F`; cooldown/duration live in
-  `dronesConfig.js`.
+  `dronesConfig.js`. `activations` is a monotonic successful-trigger counter for narrative
+  confirmations — do not enqueue comms from the input handler; watch the counter in the loop.
 - The night map's twin `SpotLight`s are children of the drone group and cast shadows, so they add two
   512 px depth maps on top of CSM's three cascades — that is the entire extra light budget. Do not add
   a third shadow-casting light, and do not give searchlights their own per-frame aim code: the local
@@ -419,6 +434,20 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
 - Damage UI keeps the `{ kind, amount, angle }` contract from §2.4: 220 px arc rotated by `angle`,
   `IMPACT` ring when `angle` is `null`, 900 ms linger. The hull bar is a percentage of
   `playerMaxHealth` (1000), not a fixed 100-point pool.
+- Narrative comms live in `NarrativeDirector` + `TransmissionQueue`: the queue is created per
+  `GameSession`, cleared and advanced by the flight loop, and read by `RadioCommsBox` at 92 px
+  (below the compass, above the reticle, `pointer-events-none`). Keep the strip out of the reticle
+  band and keep mission beats in `src/game/narrative/dialogueScripts.js`; bark cooldowns and variant
+  cycling belong to the director.
+- The pre-sortie dossier is menu-only and must not own deployment. `MissionBriefing` renders through
+  a `document.body` portal (the home container's scroll/backdrop-filter would clip a plain fixed
+  child), calls `onDeploy` → the existing `handleDeploy`, and never mounts a world. Keep both campaign
+  launch paths — level tiles and the primary button — going through the dossier; Abort/Escape only
+  close it. Endless still deploys directly.
+- INTEL unlocks are derived, never stored separately: `lore.js` reads `profile.campaign` (≥ 1 opens
+  the operation debrief and intercept, 5 marks its Dreadnought down; ECHO-9, Kestrel and Halcyon
+  unlock at Dust, Canyon and Jungle). Do not add a lore localStorage key, and do not render a locked
+  character's name or emblem in the archive.
 
 ---
 
@@ -552,7 +581,7 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       new keyed GameSession, restores hull/ammo/missiles/boost/ability/score/kills and starts its
       own timer; cruise hangar/menu has no live world at all
 
-### Phase 4 — Flight feel & juice — safe items complete 2026-12-06; audio/blur deferred
+### Phase 4 — Flight feel & juice — ✅ complete 2026-12-06 except velocity blur
 - [x] Auto-level/ACRO on `G` (2026-12-05): STAB is the default feel, ACRO holds attitude; HUD chip.
       Altitude hold on `H` shipped with it and was removed 2026-12-06 (it fought the throttle); the
       ALT chip, keybind and telemetry field are gone.
@@ -564,6 +593,9 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 - [x] Camera collision against props (done 2026-11-30)
 - [x] Post-processing pass (2026-12-02): HDR bloom on bolts/thrusters/beacon/lava, ACES OutputPass,
       boost speed vignette, 4× MSAA half-float composer target
+- [x] Audio restored (2026-12-06): `EngineSound` graph per world with five buses, acceleration-
+      reactive rotor, wind, weapon/hit/explosion/impact cues, thunder, proximity chirp, all ten map
+      ambience beds, live settings mixer and focus mute; contexts close with the session
 - [x] Rotor/arm tilt, boost trail, speed lines, prop wash, hit shake (2026-12-06): nacelle
       pitch/roll load tilt from local acceleration + stick input; 160-mote additive boost trail;
       48-slot speed lines in the `uBoost` grade branch. Prop wash (`utils/downwash.js`) and camera
@@ -581,11 +613,9 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 - [x] Camera bank roll (2026-12-06): up to 4° applied after the yaw-only look-at from the airframe
       roll (gain 0.16, 4/s smoothing); target and heading unchanged, FPV has no bank. Human feel was
       not judged; the cap keeps the horizon readable
-- [ ] Re-enable audio (explicit request only): rebuild the `EngineSound` wiring, acceleration-driven
-      pitch, `playAmbience` + `ambienceTrackId`, rotor rebuild on drone change
 - [x] Proximity warning chevrons (2026-12-06): velocity-path terrain march + grid prop test within
-      2.4 s, side-aware chevrons with `TERRAIN`/`OBSTACLE` and distance. The beep is deferred with
-      audio; do not create an `AudioContext` for it while audio is disabled
+      2.4 s, side-aware chevrons with `TERRAIN`/`OBSTACLE` and distance; the avionics warning chirp
+      ships with the audio graph (450 ms cadence).
 
 ### Phase 5 — Performance & structure
 - [x] Collider spatial hash (2026-12-06): `utils/colliderGrid.js`, built once per map and shared by
@@ -643,7 +673,7 @@ haze), D (visor optics, FLIR/NVG, damage glitch, lead pipper) shipped 2026-12-03
 
 ### Deferred / do not start
 - Multiplayer, hosted deployment, leaderboards (the `server/` auth companion is local-only)
-- Gamepad/flight-stick support, HUD color-theme tokenization, and audio mixer wiring
+- Gamepad/flight-stick support and HUD color-theme tokenization
 - TypeScript migration, state-management library, CSS framework change
 - Any asset pipeline
 

@@ -17,6 +17,7 @@ import {
   Paintbrush,
   Palette,
   Play,
+  Radio,
   RotateCcw,
   Settings,
   Shield,
@@ -40,11 +41,14 @@ import {
   UPGRADE_MODULES,
   upgradeCost,
 } from '../game/upgrades';
+import MissionBriefing from './narrative/MissionBriefing';
+import IntelDossierTab from './narrative/IntelDossierTab';
 
 const TABS = [
   { id: 'DEPLOY', label: 'Launch', icon: Play },
   { id: 'SHOP', label: 'Shop', icon: ShoppingCart },
   { id: 'GARAGE', label: 'Garage', icon: Wrench },
+  { id: 'INTEL', label: 'Intel', icon: Radio },
   { id: 'ACHIEVEMENTS', label: 'Awards', icon: Trophy },
   { id: 'SETTINGS', label: 'Settings', icon: Settings },
 ];
@@ -315,6 +319,7 @@ export default function HomeScreen({
   onTabChange,
 }) {
   const [mode, setMode] = useState(defaultMode);
+  const [briefingLevel, setBriefingLevel] = useState(null);
   const [settingsSection, setSettingsSection] = useState('CONTROLS');
   const [listening, setListening] = useState(null);
   const [resetText, setResetText] = useState('');
@@ -531,7 +536,7 @@ export default function HomeScreen({
                           type="button"
                           disabled={locked}
                           title={best ? `${best.kills} kills` : undefined}
-                          onClick={() => onDeploy('campaign', level)}
+                          onClick={() => setBriefingLevel(level)}
                           className={`flex flex-col items-center gap-0.5 rounded-lg border py-2 transition-colors ${
                             locked
                               ? 'cursor-not-allowed border-slate-800 bg-slate-900/40 text-slate-600'
@@ -564,7 +569,10 @@ export default function HomeScreen({
 
               <button
                 type="button"
-                onClick={() => onDeploy(mode, unlockedLevel)}
+                onClick={() => {
+                  if (mode === 'campaign') setBriefingLevel(unlockedLevel);
+                  else onDeploy('endless', unlockedLevel);
+                }}
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-cyan-500 py-3 font-mono text-xs font-black uppercase tracking-[0.2em] text-gray-950 transition-colors hover:bg-cyan-400"
               >
                 <Play className="h-4 w-4" />
@@ -833,6 +841,8 @@ export default function HomeScreen({
             </div>
           );
         })()}
+
+        {tab === 'INTEL' && <IntelDossierTab profile={profile} maps={maps} />}
 
         {tab === 'ACHIEVEMENTS' && (
           <div className="mt-5 space-y-2">
@@ -1179,11 +1189,11 @@ export default function HomeScreen({
               )}
 
               {settingsSection === 'AUDIO' && (
-                <SettingsSection title="Audio Mixer" subtitle="Procedural engine offline">
-                  <div className="rounded border border-amber-400/25 bg-amber-400/10 px-2.5 py-2 text-[9px] leading-relaxed text-amber-200/80">
-                    The procedural Web Audio engine is currently unwired in this build. These values
-                    are saved now and will drive the buses when the audio pass returns; no sound is
-                    produced yet.
+                <SettingsSection title="Audio Mixer" subtitle="Synthesized in-browser">
+                  <div className="rounded border border-cyan-500/20 bg-cyan-500/[0.06] px-2.5 py-2 text-[9px] leading-relaxed text-slate-400">
+                    Every voice is generated with Web Audio — no samples or audio files. The rotor,
+                    weapons, arena ambience and proximity warning each have their own bus under
+                    Master. Changes apply live during a sortie.
                   </div>
                   {[
                     ['Master volume', 'audioMaster'],
@@ -1363,6 +1373,19 @@ export default function HomeScreen({
           </div>
         )}
       </div>
+
+      {briefingLevel !== null && (
+        <MissionBriefing
+          map={selectedMap}
+          level={briefingLevel}
+          onDeploy={() => {
+            const level = briefingLevel;
+            setBriefingLevel(null);
+            onDeploy('campaign', level);
+          }}
+          onAbort={() => setBriefingLevel(null)}
+        />
+      )}
     </div>
   );
 }

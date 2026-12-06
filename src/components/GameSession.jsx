@@ -1,8 +1,9 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import HUD from './HUD';
 import PauseMenu from './PauseMenu';
 import { useWorld } from '../hooks/useWorld';
 import { useFlightLoop } from '../hooks/useFlightLoop';
+import { TransmissionQueue } from '../game/narrative/TransmissionQueue';
 
 /**
  * The entire live 3D session. It is mounted only for PLAYING/PAUSED and keyed by
@@ -10,6 +11,10 @@ import { useFlightLoop } from '../hooks/useFlightLoop';
  * resource, listener and render loop. Home and debrief never see a live canvas.
  */
 export default function GameSession({ shell, run }) {
+  // One radio log per live session: the queue is advanced by the flight loop
+  // and read by the HUD strip. Remounting (new run id) starts a fresh log.
+  const radio = useMemo(() => new TransmissionQueue(), []);
+
   const { world, worldRef } = useWorld({
     containerRef: shell.containerRef,
     selectedDrone: shell.selectedDrone,
@@ -41,6 +46,7 @@ export default function GameSession({ shell, run }) {
     setTelemetry: shell.setTelemetry,
     setCombatState: shell.setCombatState,
     settingsRef: shell.settingsRef,
+    radio,
   });
 
   return (
@@ -56,6 +62,7 @@ export default function GameSession({ shell, run }) {
         campaign={shell.campaignState}
         mode={shell.mode}
         coins={shell.profile.coins}
+        radio={radio}
         onPause={shell.handlePause}
       />
       {shell.appState === 'PAUSED' && (

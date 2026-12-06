@@ -4,6 +4,8 @@ import { DronePhysics } from '../physics/DronePhysics';
 import { CombatManager } from '../physics/CombatManager';
 import { EnvironmentManager } from '../physics/EnvironmentManager';
 import { AbilityManager } from '../game/AbilityManager';
+import EngineSound from '../audio/EngineSound';
+import { disposeRadioAudio, setRadioLevel, setRadioMuted } from '../audio/RadioAudio';
 import { skinColor } from '../game/upgrades';
 import mapModules from '../maps/registry.js';
 import { buildSkyDome } from '../utils/skyDome';
@@ -631,7 +633,54 @@ export function useWorld({
     physics.arenaRadius = activeMapModule.arenaRadius ?? 390;
     // One broadphase for the drone, camera and combat: built with the map.
     physics.setPropColliders(activeMapBuilt.colliders);
+
+    // Procedural audio graph for this sortie. Building it here (rather than in
+    // GameSession) ties the AudioContext to the world: it is created only when
+    // the session mounts after a deploy and is closed by this effect's cleanup.
+    // `init` is async only insofar as it resolves immediately; every cue guards
+    // on `ready`, so shots fired before the graph exists stay silent.
+    const audio = new EngineSound({
+      rotorCount: selectedDrone.rotorCount || airframe.rotorCount || 4,
+    });
+    let audioDisposed = false;
+    const applyAudioMix = (s) => {
+      if (!s) return;
+      audio.setMix({
+        master: s.audioMaster,
+        engine: s.audioEngine,
+        weapons: s.audioWeapons,
+        atmosphere: s.audioAtmosphere,
+        avionics: s.audioAvionics,
+      });
+      setRadioLevel((s.audioMaster ?? 1) * (s.audioAvionics ?? 1));
+      if (!s.muteOnBlur) {
+        audio.setMuted(false);
+        setRadioMuted(false);
+      }
+    };
+    const handleAudioBlur = () => {
+      if (!(settingsRef.current || settings)?.muteOnBlur) return;
+      audio.setMuted(true);
+      setRadioMuted(true);
+    };
+    const handleAudioFocus = () => {
+      audio.setMuted(false);
+      setRadioMuted(false);
+    };
+    const unlockAudio = () => audio.resume();
+    window.addEventListener('blur', handleAudioBlur);
+    window.addEventListener('focus', handleAudioFocus);
+    window.addEventListener('pointerdown', unlockAudio, true);
+    window.addEventListener('keydown', unlockAudio, true);
+    audio.init().then((ready) => {
+      if (!ready || audioDisposed) return;
+      applyAudioMix(settingsRef.current || settings);
+      audio.playAmbience(activeMapModule.ambienceTrackId);
+      audio.resume();
+    });
+
     const combatManager = new CombatManager(scene, {
+      audio,
       hazardZones,
       getGroundHeight: groundGetHeightAt,
       playerPosition: physics.position,
@@ -1184,6 +1233,7 @@ export function useWorld({
       }
 
       combatManager.aimAssistRad = THREE.MathUtils.degToRad(Math.max(0, Number(s.aimAssist) || 0));
+      applyAudioMix(s);
     };
 
     const built = {
@@ -1193,7 +1243,7 @@ export function useWorld({
       applySettings,
       activeMapModule, activeMapBuilt, hazardZones,
       groundGetHeightAt, particleField, cloudLayer, valleyMist, clutter, downwash,
-      physics, combatManager, environmentManager, abilityManager,
+      physics, combatManager, environmentManager, abilityManager, audio,
       droneGroup, rotors, blurMat, heatMeshes, nacelles, gimbal,
       thrusterMat, thrusters, boostTrail, strobeMat, muzzleArmMat, beaconMat,
       rotorCount, heatEnabled, heatSources, heatVectors,
@@ -1220,11 +1270,18 @@ export function useWorld({
       for (const entry of hotSwaps) entry.object.material = entry.material;
       hotSwaps.length = 0;
       visionHotMaterial.dispose();
+      audioDisposed = true;
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
       window.removeEventListener('mousedown', handleMouseDown);
       window.removeEventListener('contextmenu', handleContextMenu);
       window.removeEventListener('resize', handleResize);
+      window.removeEventListener('blur', handleAudioBlur);
+      window.removeEventListener('focus', handleAudioFocus);
+      window.removeEventListener('pointerdown', unlockAudio, true);
+      window.removeEventListener('keydown', unlockAudio, true);
+      audio.dispose();
+      disposeRadioAudio();
 
       // Dispose everything still attached to the graph (particles, clouds,
       // beacons, drone, probes), then anything the systems own.

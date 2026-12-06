@@ -106,8 +106,8 @@ export const DEFAULT_SETTINGS = {
   hitGlitch: true,
   diagnostics: false,
 
-  // The procedural audio engine is currently unwired. These persist now so a
-  // future audio pass can consume them without a settings migration.
+  // Procedural audio mixer. Each bus is live in EngineSound; master also
+  // scales the radio squelch (master × avionics).
   audioMaster: 0.8,
   audioEngine: 0.8,
   audioWeapons: 0.8,

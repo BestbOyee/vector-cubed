@@ -63,6 +63,10 @@ export class CampaignRun {
     // profile's best-run records read it.
     this.elapsed = 0;
     this.startKills = combat.kills;
+    // Boss phase flags: `bossSnapshot()` cannot tell "not spawned yet" from
+    // "destroyed", so the narrative events are edge-detected here.
+    this.bossAlive = false;
+    this.bossEnraged = false;
   }
 
   start() {
@@ -75,6 +79,8 @@ export class CampaignRun {
     this.waveAge = 0;
     this.elapsed = 0;
     this.startKills = combat.kills;
+    this.bossAlive = false;
+    this.bossEnraged = false;
     this._spawnWave();
   }
 
@@ -111,6 +117,9 @@ export class CampaignRun {
         health: this.plan.bossHealth,
         speed: this.plan.speed,
       });
+      this.bossAlive = true;
+      this.bossEnraged = false;
+      this.onEvent?.({ type: 'bossSpawn', plan: this.plan });
     } else {
       this.combat.spawnWave(stats.size, {
         health: stats.health,
@@ -124,17 +133,41 @@ export class CampaignRun {
     this.elapsed += delta;
     if (this.phase === PHASE.ACTIVE) {
       this.waveAge += delta;
+      // Boss edges: enrage at 50 % hull, defeat when its snapshot clears.
+      if (this.bossAlive) {
+        const boss = this.combat.bossSnapshot();
+        if (!boss) {
+          this.bossAlive = false;
+          this.onEvent?.({ type: 'bossDefeated', plan: this.plan });
+        } else if (boss.enraged && !this.bossEnraged) {
+          this.bossEnraged = true;
+          this.onEvent?.({ type: 'bossEnrage', plan: this.plan });
+        }
+      }
       // Grace window so a spawn-in-progress frame is not read as a clear.
       if (this.waveAge > 0.8 && this.combat.liveEnemyCount() === 0) {
-        if (this.endless) {
-          this.phase = PHASE.WAVE_CLEAR;
-          this.timer = 1.6;
-        } else if (this.wave >= this.plan.waves) {
+        if (!this.endless && this.wave >= this.plan.waves) {
           this.phase = PHASE.EXTRACT;
+          // A normal final squad still gets its breather beats before the
+          // beacon lines; a boss level uses the boss-defeated script instead.
+          if (!this.plan.boss) {
+            this.onEvent?.({
+              type: 'waveClear',
+              wave: this.wave,
+              waveCount: this.plan.waves,
+              plan: this.plan,
+            });
+          }
           this.onEvent?.({ type: 'extract', plan: this.plan });
         } else {
           this.phase = PHASE.WAVE_CLEAR;
-          this.timer = 1.8;
+          this.timer = this.endless ? 1.6 : 1.8;
+          this.onEvent?.({
+            type: 'waveClear',
+            wave: this.wave,
+            waveCount: this.endless ? 0 : this.plan.waves,
+            plan: this.plan,
+          });
         }
       }
       return;

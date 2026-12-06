@@ -1,6 +1,8 @@
 import { useEffect } from 'react';
 import * as THREE from 'three';
 import { CampaignRun, LEVELS_PER_MAP } from '../game/CampaignRun';
+import { NarrativeDirector } from '../game/narrative/NarrativeDirector';
+import { BARK_TRIGGERS, TRIGGERS } from '../game/narrative/dialogueScripts';
 import { bestRun, recordKills, recordRun } from '../game/profile';
 import { flushProfileSync } from '../services/auth';
 import { updateTerrainShaders } from '../utils/terrainMaterial';
@@ -119,6 +121,7 @@ export function useFlightLoop({
   setTelemetry,
   setCombatState,
   settingsRef,
+  radio = null,
 }) {
   useEffect(() => {
     if (!world) return undefined;
@@ -127,7 +130,7 @@ export function useFlightLoop({
       scene, camera, renderer, composer, motionBlurPass, gradePass, visionPass,
       skyDome, csm, baseExposure, activeMapBuilt, groundGetHeightAt,
       particleField, cloudLayer, valleyMist, clutter, downwash,
-      physics, combatManager, abilityManager,
+      physics, combatManager, abilityManager, audio,
       droneGroup, rotors, blurMat, heatMeshes, nacelles, gimbal,
       thrusterMat, thrusters, boostTrail, strobeMat, muzzleArmMat, beaconMat,
       heatEnabled, heatSources, heatVectors,
@@ -143,6 +146,10 @@ export function useFlightLoop({
         // deaths are edge-detected here so a level never re-awards coins.
         let campaignRun = null;
         let campaignHud = null;
+        // Narrative runs with the sortie: one director per campaign level, and
+        // the ability counter it watches to confirm an F activation.
+        let narrative = null;
+        let abilityActivations = 0;
         let lastKills = 0;
         let playerDeaths = 0;
         let wasDead = false;
@@ -195,9 +202,12 @@ export function useFlightLoop({
         gameRef.current = {
           startCampaign(level, options = {}) {
             // A new level on the same map must not inherit the previous
-            // level's hull, ammo, cooldowns or tally.
+            // level's hull, ammo, cooldowns, radio log or tally.
             abilityManager.reset();
             combatManager.resetForRun(physics);
+            radio?.clear();
+            narrative =
+              !options.endless && radio ? new NarrativeDirector(radio, selectedMap.id) : null;
             physics.autoLevel = settingsRef.current?.flightAssistDefault !== 'ACRO';
             campaignRun = new CampaignRun(combatManager, {
               level,
@@ -205,6 +215,11 @@ export function useFlightLoop({
               onEvent: (event) => {
                 if (event.type === 'complete') endRun('COMPLETE', event);
                 else if (event.type === 'failed') endRun('FAILED', event);
+                else if (event.type === 'extract') narrative?.play(TRIGGERS.EXTRACT);
+                else if (event.type === 'waveClear') narrative?.playWaveClear(event.wave);
+                else if (event.type === 'bossSpawn') narrative?.play(TRIGGERS.BOSS_SPAWN);
+                else if (event.type === 'bossEnrage') narrative?.play(TRIGGERS.BOSS_ENRAGE);
+                else if (event.type === 'bossDefeated') narrative?.play(TRIGGERS.BOSS_DEFEATED);
               },
             });
             playerDeaths = 0;
@@ -212,6 +227,8 @@ export function useFlightLoop({
             lastKills = combatManager.kills;
             campaignHud = null;
             campaignRun.start();
+            narrative?.play(TRIGGERS.SORTIE_START);
+            abilityActivations = abilityManager.activations;
             const snapshot = campaignRun.snapshot();
             campaignHud = snapshot;
             setCampaignState(snapshot);
@@ -287,6 +304,13 @@ export function useFlightLoop({
     const leadFrame = { visible: false, x: 50, y: 50, locked: false };
     const proximityNear = [];
     const proximityDir = new THREE.Vector3();
+    // Audio smoothing state: acceleration load, lightning edge and the
+    // proximity-warning cadence all live outside React.
+    let engineLoad = 0;
+    let lastAirspeed = 0;
+    let lastFlash = 0;
+    let thunderCooldown = 0;
+    let proximityBeepTimer = 0;
     const animate = () => {
       // A world rebuild tears the scene down before the next effect starts;
       // stop the old loop instead of stepping a disposed graph.
@@ -309,6 +333,19 @@ export function useFlightLoop({
         collisionImpact = physicsFrame.collisionImpact;
         collisionImpactNormal = physicsFrame.collisionImpactNormal;
       }
+      // Rotor note follows throttle, airspeed and acceleration load. The load
+      // term is smoothed so a single collision frame does not chirp the note.
+      const airspeed = physics.velocity.length();
+      const rawLoad = (airspeed - lastAirspeed) / Math.max(delta, 1 / 240) / 18;
+      engineLoad += (Math.max(-1, Math.min(1, rawLoad)) - engineLoad) * Math.min(1, delta * 6);
+      lastAirspeed = airspeed;
+      audio?.update(
+        combatManager.isPlayerDead ? 0 : physics.throttle,
+        combatManager.isPlayerDead ? 0 : airspeed,
+        combatManager.isPlayerDead ? 0 : engineLoad
+      );
+      thunderCooldown = Math.max(0, thunderCooldown - delta);
+      proximityBeepTimer = Math.max(0, proximityBeepTimer - delta);
       const collisionHit = combatManager.applyCollisionImpact(
         collisionImpact,
         physics.position,
@@ -316,6 +353,10 @@ export function useFlightLoop({
         physics.rotation.y
       );
       abilityManager.update(delta);
+      if (narrative && abilityManager.activations !== abilityActivations) {
+        abilityActivations = abilityManager.activations;
+        narrative.bark(BARK_TRIGGERS.ABILITY, { variant: abilityManager.ability?.id });
+      }
       const combatEvents = combatManager.update(delta, physics);
 
       // Kills pay out on the frame they happen; campaign pays more per hull the
@@ -342,6 +383,7 @@ export function useFlightLoop({
       // Three hulls per campaign run, then the run is over.
       if (combatManager.isPlayerDead && !wasDead) {
         wasDead = true;
+        narrative?.bark(BARK_TRIGGERS.HULL_LOST);
         if (campaignRun) {
           playerDeaths += 1;
           if (playerDeaths >= 3) campaignRun.fail();
@@ -367,6 +409,23 @@ export function useFlightLoop({
           }
         }
       }
+
+      // Reactive barks. The director owns the cooldowns; the loop only reports
+      // what happened this frame so the same bark cannot churn the queue.
+      if (narrative) {
+        if (collisionHit) narrative.bark(BARK_TRIGGERS.COLLISION, { cooldown: 5 });
+        if (
+          !combatManager.isPlayerDead &&
+          combatManager.playerHealth <= combatManager.playerMaxHealth * 0.25
+        ) {
+          narrative.bark(BARK_TRIGGERS.HULL_LOW, { cooldown: 18 });
+        }
+      }
+      narrative?.update(delta);
+
+      // Comms share the simulation clock: the queue freezes with the pause
+      // overlay and never runs behind the main menu (the session is unmounted).
+      radio?.update(delta);
 
       if (collisionHit) addShake(0.7);
       if (combatEvents.playerHitRegistered) addShake(0.45);
@@ -484,7 +543,14 @@ export function useFlightLoop({
       // Modules that own lightning expose a 0..1 flash value; apply the same
       // brief exposure kick the global weather used to provide.
       if (typeof activeMapBuilt.atmosphere.flash === 'number') {
-        renderer.toneMappingExposure = baseExposure + activeMapBuilt.atmosphere.flash * 0.65;
+        const flash = activeMapBuilt.atmosphere.flash;
+        renderer.toneMappingExposure = baseExposure + flash * 0.65;
+        // Rising edge only: a decaying flash must not retrigger the rumble.
+        if (flash > 0.5 && flash > lastFlash + 0.12 && thunderCooldown <= 0) {
+          audio?.playThunder();
+          thunderCooldown = 1.2;
+        }
+        lastFlash = flash;
       }
       cloudLayer?.update(delta, elapsed, physics.position);
       particleField?.update(delta, elapsed, physics.position);
@@ -777,6 +843,10 @@ export function useFlightLoop({
           proximityNear,
           proximityDir
         );
+        if (proximity && proximity.level > 0.55 && proximityBeepTimer <= 0) {
+          audio?.playWarning(proximity.level);
+          proximityBeepTimer = 0.45;
+        }
 
         setTelemetry({
           leadFrame,
@@ -907,5 +977,6 @@ export function useFlightLoop({
     setTelemetry,
     setCombatState,
     settingsRef,
+    radio,
   ]);
 }

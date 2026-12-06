@@ -6,6 +6,8 @@ import {
   Coins, Pause,
 } from 'lucide-react';
 import { BINDING_ACTIONS, DEFAULT_BINDINGS, formatBinding } from '../game/settings';
+import { chapterFor } from '../game/narrative/campaignChapters';
+import RadioCommsBox from './narrative/RadioCommsBox';
 
 const RADAR_RADIUS = 70;
 const RADAR_SIZE = RADAR_RADIUS * 2;
@@ -125,6 +127,7 @@ export default function HUD({
   campaign = null,
   mode = 'campaign',
   coins = 0,
+  radio = null,
   onPause,
 }) {
   const bindings = settings?.bindings ?? DEFAULT_BINDINGS;
@@ -274,6 +277,10 @@ export default function HUD({
   const hullText =
     hullPercent > 55 ? 'text-cyan-300' : hullPercent > 25 ? 'text-amber-300' : 'text-red-400';
   const hostiles = combatState.radarEnemies?.length ?? 0;
+  // The level-5 plate names the arena's own Dreadnought instead of a generic
+  // label; endless has no campaign chapter and keeps the fallback.
+  const bossLabel =
+    mode === 'campaign' ? chapterFor(selectedMap.id)?.boss?.label ?? 'Dreadnought' : 'Dreadnought';
   const proximity = telemetry.proximity;
   const proximityTone = proximity?.level > 0.65 ? 'text-red-400' : 'text-amber-300';
 
@@ -642,6 +649,9 @@ export default function HUD({
             </div>
           </div>
 
+          {/* Radio comms: directly below the compass tape, above the reticle. */}
+          <RadioCommsBox queue={radio} />
+
           {/* Left: command / loadout */}
           <div className="hud-panel hud-cut absolute left-4 top-4 z-10 w-[300px] overflow-hidden">
             <div className="flex items-center justify-between px-3.5 pt-3">
@@ -706,10 +716,17 @@ export default function HUD({
               {campaign?.boss && (
                 <div className="space-y-0.5 border-t border-amber-500/25 pt-1">
                   <div className="flex items-center justify-between gap-2 font-mono text-[9px] uppercase tracking-wider">
-                    <span className="flex items-center gap-1 font-bold text-amber-300">
-                      <Skull className="h-2.5 w-2.5" /> Dreadnought
+                    <span className="flex min-w-0 items-center gap-1 font-bold text-amber-300">
+                      <Skull className="h-2.5 w-2.5 shrink-0" />
+                      <span className="truncate" title={bossLabel}>
+                        {bossLabel}
+                      </span>
                     </span>
-                    <span className={campaign.boss.enraged ? 'font-bold text-red-400' : 'text-slate-400'}>
+                    <span
+                      className={`shrink-0 ${
+                        campaign.boss.enraged ? 'font-bold text-red-400' : 'text-slate-400'
+                      }`}
+                    >
                       {campaign.boss.enraged
                         ? 'Enraged'
                         : `${Math.round((campaign.boss.health / Math.max(1, campaign.boss.maxHealth)) * 100)}%`}
