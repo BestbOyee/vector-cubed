@@ -77,6 +77,44 @@ const AI_PITCH_LIMIT = 0.35;
 const AI_ROLL_LIMIT = 0.5;
 const AI_BANK_GAIN = 0.9;
 const AI_PITCH_GAIN = 0.05;
+
+// Four hostile archetypes. Stats are relative to the wave's base health/speed,
+// so campaign scaling still applies on top. `role` is the default squad slot;
+// `_assignSquadRoles` guarantees a mixed anvil/hammer formation per wave.
+const ENEMY_ARCHETYPES = {
+  gunship: {
+    id: 'gunship', label: 'GUNSHIP',
+    health: 1.45, speed: 0.82, preferred: 68, fireRange: 122,
+    burst: 4, burstGap: 0.11, spread: 0.05, damage: 1.15, cooldown: 1.0,
+    scale: 1.16, role: 'anvil',
+    body: '#1e293b', accent: '#ef4444', emissive: '#b91c1c',
+  },
+  interceptor: {
+    id: 'interceptor', label: 'INTERCEPTOR',
+    health: 0.8, speed: 1.22, preferred: 52, fireRange: 126,
+    burst: 3, burstGap: 0.075, spread: 0.045, damage: 0.85, cooldown: 0.9,
+    scale: 0.86, role: 'hammer',
+    body: '#1f2937', accent: '#fb923c', emissive: '#c2410c',
+  },
+  sniper: {
+    id: 'sniper', label: 'SNIPER',
+    health: 0.7, speed: 0.8, preferred: 148, fireRange: 180,
+    burst: 1, burstGap: 0, spread: 0.012, damage: 1.7, cooldown: 1.55,
+    scale: 0.95, role: 'anvil',
+    body: '#1e1b2e', accent: '#c084fc', emissive: '#7e22ce',
+  },
+  brawler: {
+    id: 'brawler', label: 'BRAWLER',
+    health: 1.05, speed: 1.06, preferred: 38, fireRange: 106,
+    burst: 3, burstGap: 0.08, spread: 0.055, damage: 1.0, cooldown: 1.0,
+    scale: 1.0, role: 'hammer',
+    body: '#1e293b', accent: '#f87171', emissive: '#b91c1c',
+  },
+};
+const ARCHETYPE_ORDER = ['gunship', 'interceptor', 'sniper', 'brawler'];
+const PLAYER_LOW_HULL = 0.25;
+const AI_MASK_HEALTH = 0.4;
+const AI_MASK_COVER_RADIUS = 90;
 const AI_HULL_RADIUS = 3.0;
 const AI_AVOID_RADIUS = 16;
 const AI_AVOID_VERTICAL = 8;
@@ -102,13 +140,6 @@ const LEAD_RETAIN_CONE_RAD = THREE.MathUtils.degToRad(36);
 const LEAD_RETAIN_RANGE = 135;
 const TARGET_LOS_INTERVAL = 0.1;
 const TARGET_LOS_GRACE = 0.6;
-// Every hostile primes the player for 1.2 s before a burst. The cue is a
-// pulsing glow at the hostile's nose, not a line to the player: no connector
-// mesh is drawn between the two drones. The timer still drives the HUD
-// incoming chevron.
-const AIM_TELEGRAPH_TIME = 1.2;
-const AIM_CHARGE_SIZE = 2.4;
-const AIM_CHARGE_OPACITY = 0.8;
 // Death spiral: the stabiliser is killed, gravity takes over and the hull
 // burns until it hits terrain/props or the timeout. The explosion happens on
 // impact, not at the moment health reaches zero.
@@ -118,17 +149,28 @@ const DEATH_SMOKE_INTERVAL = 0.1;
 const DEATH_MIN_SPIN = 4.5;
 const DEATH_MAX_SPIN = 11.0;
 
-// Secondary ordnance: four homing missiles per life, fired only with a sticky
-// lock. They reuse the bolt sweep (terrain, props, enemies) and the pooled
-// smoke/explosion effects, so there is no second collision path or new light.
-const MISSILE_COUNT = 4;
-const MISSILE_SPEED = 90;
-const MISSILE_TURN_RATE = 2.6; // rad/s
-const MISSILE_LIFE = 7.0;
-const MISSILE_COOLDOWN = 1.6;
-const MISSILE_DAMAGE = 70;
-const MISSILE_SPLASH_RADIUS = 9;
+// Secondary hardpoints. Q or right-click fires the selected mode; 1/2/3 swap
+// modes. Micro missiles reuse the pooled cone/sweep path, while EMP and flak
+// are short radial effects so they need no projectile or new light.
+const SECONDARY_MODES = [
+  {
+    id: 'micro', name: 'MICRO', ammo: 3, cooldown: 1.3, lockTime: 1.2,
+    missiles: 2, speed: 135, turnRate: 6.0, damage: 32, splash: 4, life: 4.5,
+  },
+  {
+    id: 'emp', name: 'EMP', ammo: 2, cooldown: 4.5,
+    radius: 30, stun: 3.0,
+  },
+  {
+    id: 'flak', name: 'FLAK', ammo: 2, cooldown: 3.0,
+    radius: 26, damage: 55,
+  },
+];
+const MISSILE_POOL_SIZE = 8;
 const MISSILE_SMOKE_INTERVAL = 0.08;
+const ACTIVE_RELOAD_START = 0.55;
+const ACTIVE_RELOAD_END = 0.72;
+const ACTIVE_RELOAD_BONUS = 1.15;
 
 // Impact reactions are pooled: one world-space quad per slot, aged in the
 // shader from a spawn timestamp, so a hit only writes a few vertices and the
@@ -820,10 +862,14 @@ export class CombatManager {
     });
     this.missilePool = [];
     this.missiles = [];
-    this.missileAmmo = MISSILE_COUNT;
-    this.missileMax = MISSILE_COUNT;
-    this.missileCooldown = 0;
-    for (let i = 0; i < MISSILE_COUNT; i++) {
+    this.secondaryModes = SECONDARY_MODES;
+    this.secondaryIndex = 0;
+    this.secondaryAmmo = SECONDARY_MODES.map((mode) => mode.ammo);
+    this.secondaryCooldown = 0;
+    this.lockTime = 0;
+    this.muzzleVelocityBonus = 1;
+    this.activeReloadFlash = 0;
+    for (let i = 0; i < MISSILE_POOL_SIZE; i++) {
       const mesh = new THREE.Mesh(this.missileGeometry, this.missileMaterial);
       mesh.visible = false;
       this.scene.add(mesh);
@@ -928,17 +974,6 @@ export class CombatManager {
       });
     }
 
-    // Aim telegraph: a red charge glow at the hostile's nose, not a beam. One
-    // shared SpriteMaterial is fine because every telegraph pulses together.
-    this.aimChargeMat = new THREE.SpriteMaterial({
-      map: this.explosionSprite,
-      color: new THREE.Color('#ef4444').multiplyScalar(2.2),
-      transparent: true,
-      opacity: AIM_CHARGE_OPACITY,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-
     // Sticky acquisition state. The same target survives a cluster of closer
     // hostiles until it leaves the retention cone or LOS is lost too long.
     this.lockedEnemy = null;
@@ -994,17 +1029,12 @@ export class CombatManager {
     return positions;
   }
 
-  _createEnemy(index, pos, isBoss = false) {
-    const droneGroup = this._createEnemyDroneMesh(isBoss);
-    if (isBoss) droneGroup.scale.setScalar(BOSS_MESH_SCALE);
+  _createEnemy(index, pos, isBoss = false, archetypeId = null) {
+    const archetype = isBoss ? null : (ENEMY_ARCHETYPES[archetypeId] ?? ENEMY_ARCHETYPES.brawler);
+    const droneGroup = this._createEnemyDroneMesh(isBoss, archetype);
+    droneGroup.scale.setScalar(isBoss ? BOSS_MESH_SCALE : archetype.scale);
     droneGroup.position.copy(pos);
     this.scene.add(droneGroup);
-
-    const aimCharge = new THREE.Sprite(this.aimChargeMat);
-    aimCharge.visible = false;
-    aimCharge.scale.setScalar(AIM_CHARGE_SIZE);
-    aimCharge.renderOrder = 5;
-    this.scene.add(aimCharge);
 
     // Death fire is parented to the hull so it follows the tumble for free.
     // One material per hostile keeps the flicker independent; five drones is a
@@ -1038,16 +1068,24 @@ export class CombatManager {
       patrolAngle: Math.random() * Math.PI * 2,
       patrolRadius: 35 + Math.random() * 20,
       isBoss,
-      hitRadius: isBoss ? BOSS_HIT_RADIUS : ENEMY_HIT_RADIUS,
-      health: isBoss ? BOSS_HEALTH : 60,
-      maxHealth: isBoss ? BOSS_HEALTH : 60,
+      archetype,
+      archetypeId: archetype?.id ?? null,
+      fireRange: archetype?.fireRange ?? AI_FIRE_RANGE,
+      preferredDistance: archetype?.preferred ?? 40,
+      burstRemaining: 0,
+      burstTimer: 0,
+      squadRole: 'anvil',
+      flankSide: index % 2 === 0 ? 1 : -1,
+      aiCoverPoint: null,
+      aiOpticsDamage: 0,
+      aiRotorDamage: 0,
+      hitRadius: isBoss ? BOSS_HIT_RADIUS : ENEMY_HIT_RADIUS * (archetype?.scale ?? 1),
+      health: isBoss ? BOSS_HEALTH : 60 * (archetype?.health ?? 1),
+      maxHealth: isBoss ? BOSS_HEALTH : 60 * (archetype?.health ?? 1),
       // Measured each frame from actual displacement; the lead solver uses it
       // directly instead of inventing a dt at the moment of firing.
       _prevPos: pos.clone(),
-      // Aim telegraph and death-spiral state. Both are reset on revive.
-      aimCharge,
       deathFire,
-      telegraphTimer: 0,
       dying: false,
       deathTimer: 0,
       deathSmokeTimer: 0,
@@ -1091,7 +1129,8 @@ export class CombatManager {
     const starts = this._ringSpawnPositions(this.initialPlayerPosition, SANDBOX_HOSTILES + 1);
     starts.forEach((pos, index) => {
       const isBoss = index === SANDBOX_HOSTILES;
-      const enemy = this._createEnemy(index + 1, pos, isBoss);
+      const archetypeId = isBoss ? null : ARCHETYPE_ORDER[index % ARCHETYPE_ORDER.length];
+      const enemy = this._createEnemy(index + 1, pos, isBoss, archetypeId);
       if (isBoss) {
         // Parked from the first frame: the mesh exists so CSM has patched its
         // materials, but a sandbox wave never sees it on radar.
@@ -1117,7 +1156,6 @@ export class CombatManager {
       enemy.isDead = true;
       enemy.dying = false;
       enemy.deathFire.visible = false;
-      this._cancelTelegraph(enemy);
       enemy.respawnTimer = Infinity;
       enemy.mesh.visible = false;
     }
@@ -1142,8 +1180,11 @@ export class CombatManager {
     this.isReloading = false;
     this.reloadTimer = 0;
     this.laserCooldown = 0;
-    this.missileAmmo = this.missileMax;
-    this.missileCooldown = 0;
+    this.secondaryAmmo = this.secondaryModes.map((mode) => mode.ammo);
+    this.secondaryCooldown = 0;
+    this.lockTime = 0;
+    this.muzzleVelocityBonus = 1;
+    this.activeReloadFlash = 0;
     this._clearMissiles();
     this.lockedEnemy = null;
 
@@ -1195,7 +1236,8 @@ export class CombatManager {
     const hostiles = this.enemies.filter((enemy) => !enemy.isBoss);
     while (hostiles.length < count) {
       const pos = spawns[hostiles.length] ?? spawns[0] ?? origin;
-      const created = this._createEnemy(this.enemies.length + 1, pos);
+      const archetypeId = ARCHETYPE_ORDER[hostiles.length % ARCHETYPE_ORDER.length];
+      const created = this._createEnemy(this.enemies.length + 1, pos, false, archetypeId);
       this.enemies.push(created);
       hostiles.push(created);
     }
@@ -1206,7 +1248,6 @@ export class CombatManager {
       enemy.isDead = true;
       enemy.dying = false;
       enemy.deathFire.visible = false;
-      this._cancelTelegraph(enemy);
       enemy.respawnTimer = Infinity;
       enemy.mesh.visible = false;
     }
@@ -1217,40 +1258,59 @@ export class CombatManager {
         enemy.isDead = true;
         enemy.dying = false;
         enemy.deathFire.visible = false;
-        this._cancelTelegraph(enemy);
         enemy.respawnTimer = Infinity;
         enemy.mesh.visible = false;
         return;
       }
       const pos = spawns[index] ?? spawns[0] ?? origin;
+      const archetype = enemy.archetype ?? ENEMY_ARCHETYPES.brawler;
       if (enemy.dying) this._detonateEnemy(enemy);
       enemy.isDead = false;
-      enemy.health = health;
-      enemy.maxHealth = health;
+      enemy.health = Math.max(20, Math.round(health * archetype.health));
+      enemy.maxHealth = enemy.health;
+      enemy.hitRadius = ENEMY_HIT_RADIUS * archetype.scale;
+      enemy.mesh.scale.setScalar(archetype.scale);
       enemy.position.copy(pos);
       enemy.velocity.set(0, 0, 0);
       enemy.patrolCenter.copy(pos);
       enemy.patrolAngle = Math.random() * Math.PI * 2;
       enemy.patrolRadius = 35 + Math.random() * 20;
-      enemy.speedScale = speed;
+      enemy.speedScale = speed * archetype.speed;
       enemy.stunTimer = 0;
-      enemy.fireCooldown = 1.2 + Math.random() * 1.5;
+      enemy.burstRemaining = 0;
+      enemy.burstTimer = 0;
+      enemy.aiOpticsDamage = 0;
+      enemy.aiRotorDamage = 0;
+      enemy.aiCoverPoint = null;
+      enemy.fireRange = archetype.fireRange;
+      enemy.preferredDistance = archetype.preferred;
+      enemy.fireCooldown = (1.2 + index * 0.55 + Math.random() * 0.7) / this.difficulty;
+      this._assignSquadRoles(enemy, index, count);
       this._resetEnemyAI(enemy, pos);
       enemy.mesh.position.copy(pos);
       enemy.mesh.visible = true;
     });
   }
 
-  _createEnemyDroneMesh(isBoss = false) {
+  // A wave alternates anvil and hammer slots. The archetype order is arranged
+  // so the interceptor and brawler land on hammer slots while the gunship and
+  // sniper hold the front.
+  _assignSquadRoles(enemy, index, count) {
+    const hammer = index === 1 || (count >= 4 && index === 3);
+    enemy.squadRole = hammer ? 'hammer' : 'anvil';
+    enemy.flankSide = index % 2 === 0 ? 1 : -1;
+  }
+
+  _createEnemyDroneMesh(isBoss = false, archetype = null) {
     const group = new THREE.Group();
     const darkMat = new THREE.MeshStandardMaterial({
-      color: isBoss ? '#2a1d3d' : '#1e293b',
+      color: isBoss ? '#2a1d3d' : (archetype?.body ?? '#1e293b'),
       metalness: 0.85,
       roughness: 0.25,
     });
     const redMat = new THREE.MeshStandardMaterial({
-      color: isBoss ? '#f59e0b' : '#ef4444',
-      emissive: isBoss ? '#b45309' : '#b91c1c',
+      color: isBoss ? '#f59e0b' : (archetype?.accent ?? '#ef4444'),
+      emissive: isBoss ? '#b45309' : (archetype?.emissive ?? '#b91c1c'),
       emissiveIntensity: isBoss ? 1.1 : 0.7,
     });
 
@@ -1290,6 +1350,24 @@ export class CombatManager {
       group.add(rotor);
       rotors.push(rotor);
     });
+
+    if (!isBoss && archetype?.id === 'sniper') {
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 1.9, 6), redMat);
+      barrel.rotation.x = Math.PI / 2;
+      barrel.position.set(0, 0.08, 1.15);
+      group.add(barrel);
+    } else if (!isBoss && archetype?.id === 'interceptor') {
+      const nose = new THREE.Mesh(new THREE.ConeGeometry(0.3, 1.1, 4), redMat);
+      nose.rotation.x = Math.PI / 2;
+      nose.position.set(0, 0.02, 0.9);
+      group.add(nose);
+    } else if (!isBoss && archetype?.id === 'gunship') {
+      for (const side of [-1, 1]) {
+        const pod = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.3, 1.3), darkMat);
+        pod.position.set(side * 0.95, 0.08, -0.15);
+        group.add(pod);
+      }
+    }
 
     if (isBoss) {
       // Armour pods and a dorsal spine: at 2.4x scale this is what makes the
@@ -1338,7 +1416,6 @@ export class CombatManager {
     for (const enemy of this.enemies) {
       if (enemy === boss) continue;
       if (enemy.dying) this._detonateEnemy(enemy);
-      this._cancelTelegraph(enemy);
       enemy.isDead = true;
       enemy.dying = false;
       enemy.deathFire.visible = false;
@@ -1351,7 +1428,6 @@ export class CombatManager {
     boss.deathTimer = 0;
     boss.deathSmokeTimer = 0;
     boss.deathFire.visible = false;
-    this._cancelTelegraph(boss);
     boss.health = health;
     boss.maxHealth = health;
     boss.hitRadius = BOSS_HIT_RADIUS;
@@ -1433,7 +1509,9 @@ export class CombatManager {
     // on their orbit routine.
     if (solution?.locked && solution.enemy) this._triggerEvasion(solution.enemy);
 
-    const boltVel = fireDir.multiplyScalar(this.playerWeapon.speed).add(playerVel.clone().multiplyScalar(0.3));
+    const boltVel = fireDir
+      .multiplyScalar(this.playerWeapon.speed * this.muzzleVelocityBonus)
+      .add(playerVel.clone().multiplyScalar(0.3));
 
     const mesh = this._acquireBoltMesh(false);
     mesh.position.copy(spawnPos);
@@ -1461,7 +1539,27 @@ export class CombatManager {
     if (this.isReloading || this.isPlayerDead || this.ammo >= this.magSize) return false;
     this.isReloading = true;
     this.reloadTimer = this.reloadDuration;
+    // The velocity bonus belongs to the magazine being loaded now; a new
+    // reload ends any carry-over from the previous perfect reload.
+    this.muzzleVelocityBonus = 1;
     return true;
+  }
+
+  /** Gears-style active reload: hit R inside the highlighted bar segment. */
+  tryActiveReload() {
+    if (!this.isReloading || this.activeReloadFlash > 0) return false;
+    const progress = 1 - this.reloadTimer / Math.max(0.001, this.reloadDuration);
+    if (progress < ACTIVE_RELOAD_START || progress > ACTIVE_RELOAD_END) return false;
+    this.reloadTimer *= 0.5;
+    this.muzzleVelocityBonus = ACTIVE_RELOAD_BONUS;
+    this.activeReloadFlash = 1.2;
+    return true;
+  }
+
+  get activeReloadReady() {
+    if (!this.isReloading) return false;
+    const progress = 1 - this.reloadTimer / Math.max(0.001, this.reloadDuration);
+    return progress >= ACTIVE_RELOAD_START && progress <= ACTIVE_RELOAD_END;
   }
 
   _triggerEvasion(enemy) {
@@ -1469,30 +1567,41 @@ export class CombatManager {
     enemy.aiEvadeCooldown = AI_EVADE_COOLDOWN;
     enemy.aiEvadeLimit = 1.2;
     enemy.aiStrafeDir = Math.random() < 0.5 ? -1 : 1;
+    if (enemy.health <= enemy.maxHealth * AI_MASK_HEALTH && this._playerPosition) {
+      enemy.aiCoverPoint = this._findCoverPoint(enemy, this._playerPosition);
+    }
     this._setAIState(enemy, 'EVADE');
   }
 
-  // Secondary weapon: a homing missile that only leaves the rail with a
-  // sticky lock. It steers at a limited turn rate and uses the same segment
-  // sweep as the guns, so terrain and props stop it. Ammo is per-life; a
-  // respawn refills the rack.
-  fireMissile(playerPos, playerRot) {
-    if (this.isPlayerDead || this.missileCooldown > 0 || this.missileAmmo <= 0) return false;
-    const target = this.lockedEnemy;
-    if (!target || target.isDead) return false;
+  selectSecondary(index) {
+    if (!Number.isInteger(index) || index < 0 || index >= this.secondaryModes.length) return false;
+    if (index === this.secondaryIndex) return false;
+    this.secondaryIndex = index;
+    return true;
+  }
 
+  get secondaryMode() {
+    return this.secondaryModes[this.secondaryIndex];
+  }
+
+  get secondaryReady() {
+    return this.secondaryCooldown <= 0 && this.secondaryAmmo[this.secondaryIndex] > 0;
+  }
+
+  _launchMicroMissile(playerPos, playerRot, target, slot) {
     const forward = FORWARD_AXIS.clone().applyEuler(playerRot).normalize();
     const right = new THREE.Vector3(1, 0, 0).applyEuler(playerRot);
-    const side = this.missileAmmo % 2 === 0 ? 1 : -1;
     const spawnPos = playerPos.clone()
-      .addScaledVector(forward, 1.5)
-      .addScaledVector(right, side * 0.85);
-    spawnPos.y -= 0.1;
+      .addScaledVector(forward, 1.4)
+      .addScaledVector(right, slot === 0 ? -0.9 : 0.9);
+    spawnPos.y -= 0.08;
 
     const mesh = this.missilePool.pop();
+    if (!mesh) return false;
     mesh.visible = true;
     mesh.position.copy(spawnPos);
     mesh.quaternion.setFromUnitVectors(FORWARD_AXIS, forward);
+    const mode = this.secondaryMode;
 
     this.missiles.push({
       mesh,
@@ -1501,13 +1610,51 @@ export class CombatManager {
       direction: forward.clone(),
       desired: new THREE.Vector3(),
       target,
-      life: MISSILE_LIFE,
+      speed: mode.speed,
+      turnRate: mode.turnRate,
+      damage: mode.damage,
+      splash: mode.splash,
+      life: mode.life,
       smokeTimer: 0,
     });
+    return true;
+  }
 
-    this.missileAmmo -= 1;
-    this.missileCooldown = MISSILE_COOLDOWN;
-    this._triggerEvasion(target);
+  // Q / right-click. Micro missiles need the sticky lock held for 1.2 s; EMP
+  // and flak are instant radial effects with no lock requirement.
+  fireSecondary(playerPos, playerRot) {
+    if (this.isPlayerDead || this.secondaryCooldown > 0) return false;
+    const mode = this.secondaryMode;
+    if (this.secondaryAmmo[this.secondaryIndex] <= 0) return false;
+
+    if (mode.id === 'micro') {
+      const target = this.lockedEnemy;
+      if (!target || target.isDead || this.lockTime < mode.lockTime) return false;
+      for (let i = 0; i < mode.missiles; i++) {
+        this._launchMicroMissile(playerPos, playerRot, target, i);
+      }
+      this._triggerEvasion(target);
+    } else if (mode.id === 'emp') {
+      this.stunEnemies(mode.stun, mode.radius);
+      this._spawnShieldRipple(playerPos, this.playerShieldColor, mode.radius * 0.9);
+    } else if (mode.id === 'flak') {
+      for (const enemy of this.enemies) {
+        if (enemy.isDead) continue;
+        const dist = enemy.position.distanceTo(playerPos);
+        if (dist > mode.radius + (enemy.hitRadius ?? ENEMY_HIT_RADIUS) * 0.5) continue;
+        enemy.health -= mode.damage;
+        this.spawnExplosion(enemy.position);
+        this._spawnShieldRipple(enemy.position, this.enemyLightColor, ENEMY_SHIELD_SIZE);
+        if (enemy.health <= 0) {
+          this.kills += 1;
+          this.score += enemy.isBoss ? 1500 : 250;
+          this._beginEnemyDeath(enemy);
+        }
+      }
+    }
+
+    this.secondaryAmmo[this.secondaryIndex] -= 1;
+    this.secondaryCooldown = mode.cooldown;
     return true;
   }
 
@@ -1530,10 +1677,10 @@ export class CombatManager {
     let damaged = false;
     for (const enemy of this.enemies) {
       if (enemy.isDead) continue;
-      const reach = MISSILE_SPLASH_RADIUS + (enemy.hitRadius ?? ENEMY_HIT_RADIUS) * 0.5;
+      const reach = (missile.splash ?? 4) + (enemy.hitRadius ?? ENEMY_HIT_RADIUS) * 0.5;
       if (enemy.position.distanceTo(point) > reach) continue;
 
-      enemy.health -= MISSILE_DAMAGE;
+      enemy.health -= missile.damage ?? 32;
       damaged = true;
       this._spawnShieldRipple(point, this.enemyLightColor, ENEMY_SHIELD_SIZE);
       if (enemy.health <= 0) {
@@ -1552,7 +1699,9 @@ export class CombatManager {
   // 0.6 s LOS grace, so clustered hostiles cannot make the pipper flicker.
   _updateTargetLock(playerPos, playerRot, delta) {
     const forwardDir = new THREE.Vector3(0, 0, 1).applyEuler(playerRot).normalize();
+    const previousTarget = this.lockedEnemy;
     let target = this.lockedEnemy;
+    let retainedLock = false;
 
     if (target) {
       const toTarget = new THREE.Vector3().subVectors(target.position, playerPos);
@@ -1574,6 +1723,7 @@ export class CombatManager {
         }
         if (target._targetHasLos) {
           target._targetLosLost = 0;
+          retainedLock = true;
         } else {
           target._targetLosLost += delta;
           if (target._targetLosLost > TARGET_LOS_GRACE) target = null;
@@ -1603,6 +1753,8 @@ export class CombatManager {
       }
     }
 
+    if (retainedLock && target === previousTarget) this.lockTime += delta;
+    else this.lockTime = 0;
     this.lockedEnemy = target;
   }
 
@@ -1624,7 +1776,7 @@ export class CombatManager {
 
     const rel = best.position.clone().sub(playerPos);
     const relVel = best.velocity.clone().sub(inherit);
-    const speed = this.playerLaserSpeed;
+    const speed = this.playerWeapon.speed * this.muzzleVelocityBonus;
     const a = relVel.lengthSq() - speed * speed;
     const b = 2 * rel.dot(relVel);
     const c = rel.lengthSq();
@@ -1735,6 +1887,26 @@ export class CombatManager {
   // Sweep one frame of travel against terrain, prop spheres, enemies and the
   // player, returning the earliest contact: a hill therefore always blocks a
   // bolt that would otherwise reach a target behind it.
+  // Local-space hit classification for the three component zones. The rear
+  // engine core is the high-value shot, the front optics break the hostile's
+  // lead solver, and a lateral rotor hit cuts its control authority.
+  _classifyEnemyHit(enemy, point) {
+    const yaw = enemy.mesh.rotation.y;
+    const fx = Math.sin(yaw);
+    const fz = Math.cos(yaw);
+    const rx = Math.cos(yaw);
+    const rz = -Math.sin(yaw);
+    const dx = point.x - enemy.position.x;
+    const dz = point.z - enemy.position.z;
+    const along = dx * fx + dz * fz;
+    const side = dx * rx + dz * rz;
+    const scale = enemy.archetype?.scale ?? 1;
+    if (along < -1.0 * scale) return 'core';
+    if (along > 1.0 * scale) return 'optics';
+    if (Math.abs(side) > 1.15 * scale) return 'rotor';
+    return 'hull';
+  }
+
   _sweepProjectile(p, from, to, playerPos) {
     const dx = to.x - from.x;
     const dy = to.y - from.y;
@@ -2178,7 +2350,8 @@ export class CombatManager {
     // Waves spawn relative to where the player is now, not the spawn ring.
     this._playerPosition = playerPhysics.position;
     if (this.laserCooldown > 0) this.laserCooldown -= delta;
-    if (this.missileCooldown > 0) this.missileCooldown -= delta;
+    if (this.secondaryCooldown > 0) this.secondaryCooldown -= delta;
+    if (this.activeReloadFlash > 0) this.activeReloadFlash = Math.max(0, this.activeReloadFlash - delta);
 
     if (this.isReloading) {
       this.reloadTimer = Math.max(0, this.reloadTimer - delta);
@@ -2234,8 +2407,15 @@ export class CombatManager {
 
         if (hit.kind === 'enemy') {
           const enemy = hit.target;
-          enemy.health -= p.damage;
+          const component = enemy.isBoss ? 'hull' : this._classifyEnemyHit(enemy, hit.point);
+          const multiplier = component === 'core' ? 2.5
+            : (component === 'optics' ? 1.15 : (component === 'rotor' ? 1.1 : 1));
+          enemy.health -= Math.round(p.damage * multiplier);
           hitRegistered = true;
+          hit.component = component;
+          if (component === 'core') this.spawnExplosion(hit.point);
+          else if (component === 'optics') enemy.aiOpticsDamage = 8;
+          else if (component === 'rotor') enemy.aiRotorDamage = 8;
           this._spawnShieldRipple(hit.point, this.enemyLightColor, ENEMY_SHIELD_SIZE);
 
           if (enemy.health <= 0) {
@@ -2296,14 +2476,14 @@ export class CombatManager {
           missile.desired.divideScalar(distance);
           const angle = missile.direction.angleTo(missile.desired);
           if (angle > 1e-5) {
-            const turn = Math.min(1, (MISSILE_TURN_RATE * delta) / angle);
+            const turn = Math.min(1, ((missile.turnRate ?? 6) * delta) / angle);
             missile.direction.lerp(missile.desired, turn).normalize();
           }
         }
       }
 
       missile.previous.copy(missile.position);
-      missile.position.addScaledVector(missile.direction, MISSILE_SPEED * delta);
+      missile.position.addScaledVector(missile.direction, (missile.speed ?? 135) * delta);
       missile.mesh.position.copy(missile.position);
       missile.mesh.quaternion.setFromUnitVectors(FORWARD_AXIS, missile.direction);
 
@@ -2386,7 +2566,11 @@ export class CombatManager {
           enemy.position.copy(spawn);
           enemy.patrolCenter.copy(spawn);
           enemy.patrolAngle = Math.random() * Math.PI * 2;
-          enemy.fireCooldown = 1.5 + Math.random() * 1.5;
+          enemy.fireCooldown = 1.4 + (enemy.id % 4) * 0.4 + Math.random() * 0.9;
+          enemy.burstRemaining = 0;
+          enemy.burstTimer = 0;
+          enemy.aiOpticsDamage = 0;
+          enemy.aiRotorDamage = 0;
           this._resetEnemyAI(enemy, spawn);
           enemy.mesh.position.copy(enemy.position);
           enemy.mesh.visible = true;
@@ -2402,7 +2586,11 @@ export class CombatManager {
       // reads as a disabled machine rather than a paused object.
       if (enemy.stunTimer > 0) {
         enemy.stunTimer -= delta;
-        this._cancelTelegraph(enemy);
+        // Rotor stabilisation is offline: the hull tumbles and sags while the
+        // EMP is active instead of hanging perfectly still.
+        enemy.mesh.rotation.x += delta * 2.4;
+        enemy.mesh.rotation.z += delta * 1.7;
+        enemy.position.y -= delta * 2.2;
         enemy.mesh.position.copy(enemy.position);
         continue;
       }
@@ -2472,8 +2660,11 @@ export class CombatManager {
         this.ammo = this.magSize;
         this.isReloading = false;
         this.reloadTimer = 0;
-        this.missileAmmo = this.missileMax;
-        this.missileCooldown = 0;
+        this.secondaryAmmo = this.secondaryModes.map((mode) => mode.ammo);
+        this.secondaryCooldown = 0;
+        this.lockTime = 0;
+        this.muzzleVelocityBonus = 1;
+        this.activeReloadFlash = 0;
         this._clearMissiles();
         this.lockedEnemy = null;
         playerPhysics.position.set(0, 2, 0);
@@ -2501,46 +2692,143 @@ export class CombatManager {
     };
   }
 
-  // ------------------------------------------------------------
-  // Aim telegraph: a red beam from the hostile's nose to the player for 1.2 s
-  // before the burst. It is hidden on any state change, stun or death.
-  // ------------------------------------------------------------
-  _hideAimCharge(enemy) {
-    if (enemy.aimCharge) enemy.aimCharge.visible = false;
-  }
+  // Predictive intercept for hostile guns. The bolt does not inherit player
+  // velocity, so solve against the player's absolute velocity. If the solution
+  // is unreachable inside the 2.4 s bolt life, fall back to the current point
+  // instead of firing into empty sky.
+  _solveEnemyLead(enemy, playerPos, playerVel) {
+    const speed = this.enemyLaserSpeed;
+    const rx = playerPos.x - enemy.position.x;
+    const ry = playerPos.y - enemy.position.y;
+    const rz = playerPos.z - enemy.position.z;
+    const vx = playerVel.x;
+    const vy = playerVel.y;
+    const vz = playerVel.z;
+    const a = vx * vx + vy * vy + vz * vz - speed * speed;
+    const b = 2 * (rx * vx + ry * vy + rz * vz);
+    const c = rx * rx + ry * ry + rz * rz;
+    let time = -1;
 
-  _cancelTelegraph(enemy) {
-    enemy.telegraphTimer = 0;
-    this._hideAimCharge(enemy);
-  }
-
-  _showAimCharge(enemy) {
-    const forward = new THREE.Vector3(0, 0, 1).applyEuler(enemy.mesh.rotation).normalize();
-    const charge = enemy.aimCharge;
-    charge.position.copy(enemy.position).addScaledVector(forward, enemy.isBoss ? 5.2 : 2.2);
-    const pulse = 0.82 + 0.28 * Math.sin(this.boltTime * 22);
-    charge.scale.setScalar((enemy.isBoss ? 6.4 : AIM_CHARGE_SIZE) * pulse);
-    charge.visible = true;
-  }
-
-  /** HUD-facing incoming-lock direction; null when no hostile is telegraphing. */
-  getIncomingWarning(playerPos, playerYaw) {
-    let nearest = null;
-    let nearestDist = Infinity;
-    for (const enemy of this.enemies) {
-      if (enemy.isDead || enemy.telegraphTimer <= 0) continue;
-      const dist = enemy.position.distanceTo(playerPos);
-      if (dist < nearestDist) {
-        nearestDist = dist;
-        nearest = enemy;
+    if (Math.abs(a) < 1e-4) {
+      if (Math.abs(b) > 1e-6) time = -c / b;
+    } else {
+      const disc = b * b - 4 * a * c;
+      if (disc >= 0) {
+        const root = Math.sqrt(disc);
+        const t1 = (-b - root) / (2 * a);
+        const t2 = (-b + root) / (2 * a);
+        const positive = [t1, t2].filter((t) => t > 0.02 && t < 2.4).sort((x, y) => x - y);
+        time = positive.length ? positive[0] : -1;
       }
     }
-    if (!nearest) return null;
-    const dir = nearest.position.clone().sub(playerPos);
-    return {
-      angle: this._damageAngle(dir, playerYaw),
-      distance: Math.round(nearestDist),
-    };
+
+    if (!(time > 0) || !Number.isFinite(time)) return playerPos.clone();
+    return playerPos.clone().addScaledVector(playerVel, time);
+  }
+
+  // Laterally displaced low point on the far side of a nearby solid, used by
+  // a damaged hostile to break the player's line of sight instead of running
+  // in the open. Falls back to a low rear-quarter point when the arena has no
+  // usable cover.
+  _findCoverPoint(enemy, playerPos) {
+    const near = this._nearColliders;
+    const count = this.colliderGrid.queryNear(
+      enemy.position.x,
+      enemy.position.z,
+      AI_MASK_COVER_RADIUS,
+      near
+    );
+    let best = null;
+    let bestScore = Infinity;
+
+    for (let i = 0; i < count; i++) {
+      const c = this.propColliders[near[i]];
+      if (c.radius < 2.5) continue;
+      const ax = c.x - playerPos.x;
+      const az = c.z - playerPos.z;
+      const away = Math.hypot(ax, az);
+      if (away < 8) continue;
+      const x = c.x + (ax / away) * (c.radius + 10);
+      const z = c.z + (az / away) * (c.radius + 10);
+      const y = this.getGroundHeight(x, z) + 6;
+      const travel = Math.hypot(x - enemy.position.x, z - enemy.position.z);
+      const score = travel - Math.min(c.radius, 12) * 2;
+      if (score < bestScore) {
+        bestScore = score;
+        best = new THREE.Vector3(x, y, z);
+      }
+    }
+
+    if (best) return best;
+
+    const ax = enemy.position.x - playerPos.x;
+    const az = enemy.position.z - playerPos.z;
+    const away = Math.hypot(ax, az) || 1;
+    const x = enemy.position.x + (ax / away) * 24;
+    const z = enemy.position.z + (az / away) * 24;
+    return new THREE.Vector3(x, this.getGroundHeight(x, z) + 6, z);
+  }
+
+  _playerVulnerable() {
+    return !this.isPlayerDead && (
+      this.isReloading
+      || this.ammo <= 0
+      || this.playerHealth <= this.playerMaxHealth * PLAYER_LOW_HULL
+    );
+  }
+
+  _playerLowHull() {
+    return !this.isPlayerDead && this.playerHealth <= this.playerMaxHealth * PLAYER_LOW_HULL;
+  }
+
+  // Burst fire: an aligned hostile starts a 1-4 bolt group and re-solves the
+  // intercept for every bolt. Reloading, an empty gun or a low player hull
+  // tightens its cooldown and spread; damaged optics force it back to aiming at
+  // the current position instead of leading.
+  _updateEnemyFire(enemy, playerPhysics, delta, vulnerable) {
+    const archetype = enemy.archetype ?? ENEMY_ARCHETYPES.brawler;
+    const player = playerPhysics.position;
+    const forward = new THREE.Vector3(0, 0, 1).applyEuler(enemy.mesh.rotation);
+    const aimPoint = enemy.aiOpticsDamage > 0
+      ? player.clone()
+      : this._solveEnemyLead(enemy, player, playerPhysics.velocity);
+    const aimDir = aimPoint.clone().sub(enemy.position).normalize();
+    if (forward.dot(aimDir) <= 0.93) {
+      enemy.burstRemaining = 0;
+      return;
+    }
+
+    if (enemy.burstRemaining > 0) {
+      enemy.burstTimer -= delta;
+      if (enemy.burstTimer > 0) return;
+
+      const shotPoint = enemy.aiOpticsDamage > 0
+        ? player.clone()
+        : this._solveEnemyLead(enemy, player, playerPhysics.velocity);
+      const spread = archetype.spread
+        * (vulnerable ? 0.85 : 1)
+        * (enemy.aiOpticsDamage > 0 ? 2.4 : 1);
+      this._fireEnemyLaser(enemy.position, shotPoint, {
+        spread,
+        damageScale: archetype.damage,
+      });
+      enemy.burstRemaining -= 1;
+      enemy.burstTimer = archetype.burstGap;
+
+      if (enemy.burstRemaining <= 0) {
+        const base = 2.1 + Math.random() * 1.3;
+        enemy.fireCooldown = Math.max(
+          0.8,
+          (base / this.difficulty) * archetype.cooldown * (vulnerable ? 0.7 : 1)
+        );
+      }
+      return;
+    }
+
+    enemy.fireCooldown -= delta;
+    if (enemy.fireCooldown > 0) return;
+    enemy.burstRemaining = archetype.burst + (vulnerable ? 1 : 0);
+    enemy.burstTimer = 0;
   }
 
   // ------------------------------------------------------------
@@ -2548,7 +2836,6 @@ export class CombatManager {
   // ------------------------------------------------------------
   _beginEnemyDeath(enemy) {
     if (enemy.dying) return;
-    this._cancelTelegraph(enemy);
 
     if (this.lockedEnemy === enemy) this.lockedEnemy = null;
     enemy.isDead = true;
@@ -2655,7 +2942,6 @@ export class CombatManager {
     enemy._velocityInit = false;
     if (!enemy._prevPos) enemy._prevPos = pos.clone();
     else enemy._prevPos.copy(pos);
-    this._cancelTelegraph(enemy);
     if (this.lockedEnemy === enemy) this.lockedEnemy = null;
     enemy.aiState = 'PATROL';
     enemy.aiStateTime = 0;
@@ -2669,6 +2955,9 @@ export class CombatManager {
     enemy.aiJinkTimer = 1 + Math.random() * 2;
     enemy.aiPitch = 0;
     enemy.aiRoll = 0;
+    enemy.burstRemaining = 0;
+    enemy.burstTimer = 0;
+    enemy.aiCoverPoint = null;
     enemy._targetHasLos = true;
     enemy._targetLosTimer = 0;
     enemy._targetLosLost = 0;
@@ -2677,7 +2966,7 @@ export class CombatManager {
   }
 
   _setAIState(enemy, state) {
-    if (state !== 'ATTACK') this._cancelTelegraph(enemy);
+    if (state !== 'ATTACK') enemy.burstRemaining = 0;
     enemy.aiState = state;
     enemy.aiStateTime = 0;
   }
@@ -2763,8 +3052,10 @@ export class CombatManager {
     if (steer.lengthSq() < 1e-6) steer.copy(dir);
     steer.normalize();
 
-    enemy.position.x += steer.x * speed * delta;
-    enemy.position.z += steer.z * speed * delta;
+    // A hit rotor destabilises the frame: less authority and a visible wobble.
+    const controlLoss = enemy.aiRotorDamage > 0 ? 0.55 : 1;
+    enemy.position.x += steer.x * speed * controlLoss * delta;
+    enemy.position.z += steer.z * speed * controlLoss * delta;
 
     const climb = THREE.MathUtils.clamp(
       desiredY - py,
@@ -2839,8 +3130,12 @@ export class CombatManager {
     const turn = shortestAngle(targetYaw, enemy.rotation.y);
     enemy.rotation.y += turn * Math.min(1, delta * AI_TURN_RATE);
 
-    const targetPitch = THREE.MathUtils.clamp(-climbRate * AI_PITCH_GAIN, -AI_PITCH_LIMIT, AI_PITCH_LIMIT);
-    const targetRoll = THREE.MathUtils.clamp(-turn * AI_BANK_GAIN, -AI_ROLL_LIMIT, AI_ROLL_LIMIT);
+    let targetPitch = THREE.MathUtils.clamp(-climbRate * AI_PITCH_GAIN, -AI_PITCH_LIMIT, AI_PITCH_LIMIT);
+    let targetRoll = THREE.MathUtils.clamp(-turn * AI_BANK_GAIN, -AI_ROLL_LIMIT, AI_ROLL_LIMIT);
+    if (enemy.aiRotorDamage > 0) {
+      targetPitch += Math.sin(this.boltTime * 9 + enemy.id) * 0.16;
+      targetRoll += Math.cos(this.boltTime * 7 + enemy.id * 1.7) * 0.28;
+    }
     enemy.aiPitch = THREE.MathUtils.lerp(enemy.aiPitch, targetPitch, delta * 4);
     enemy.aiRoll = THREE.MathUtils.lerp(enemy.aiRoll, targetRoll, delta * 4);
     enemy.mesh.rotation.set(enemy.aiPitch, enemy.rotation.y, enemy.aiRoll);
@@ -2856,6 +3151,8 @@ export class CombatManager {
 
     enemy.aiStateTime += delta;
     enemy.aiEvadeCooldown = Math.max(0, enemy.aiEvadeCooldown - delta);
+    enemy.aiOpticsDamage = Math.max(0, enemy.aiOpticsDamage - delta);
+    enemy.aiRotorDamage = Math.max(0, enemy.aiRotorDamage - delta);
 
     // Sight is sampled at ~5 Hz: the march itself is cheap, but it does not
     // change meaningfully between frames and this keeps the collider sweep off
@@ -2870,11 +3167,19 @@ export class CombatManager {
     }
 
     const seesTarget = targetable && dist <= AI_DETECT_RANGE && enemy.aiHasLos;
+    const archetype = enemy.archetype ?? ENEMY_ARCHETYPES.brawler;
+    const fireRange = archetype.fireRange;
+    const vulnerable = this._playerVulnerable();
+    const lowHull = this._playerLowHull();
 
     if ((enemy.aiState === 'CHASE' || enemy.aiState === 'ATTACK')
       && enemy.health <= enemy.maxHealth * AI_EVADE_HEALTH
       && enemy.aiEvadeCooldown <= 0) {
-      enemy.aiEvadeLimit = AI_EVADE_TIME;
+      // Damaged hulls break contact toward real cover and hug the deck; their
+      // pursuer has to follow them out of the open or lose the lock.
+      enemy.aiEvadeLimit = enemy.health <= enemy.maxHealth * AI_MASK_HEALTH ? 4.0 : AI_EVADE_TIME;
+      enemy.aiCoverPoint = this._findCoverPoint(enemy, player);
+      enemy.aiStrafeDir = Math.random() < 0.5 ? -1 : 1;
       this._setAIState(enemy, 'EVADE');
       enemy.aiEvadeCooldown = AI_EVADE_COOLDOWN;
     }
@@ -2901,7 +3206,7 @@ export class CombatManager {
 
       case 'SEARCH': {
         if (seesTarget) {
-          this._setAIState(enemy, dist <= AI_FIRE_RANGE ? 'ATTACK' : 'CHASE');
+          this._setAIState(enemy, dist <= fireRange ? 'ATTACK' : 'CHASE');
           break;
         }
 
@@ -2941,21 +3246,48 @@ export class CombatManager {
           this._setAIState(enemy, 'SEARCH');
           break;
         }
-        if (dist <= AI_FIRE_RANGE) {
+        const playerIsHigh = player.y > 28;
+        const playerForward = new THREE.Vector3(
+          Math.sin(playerPhysics.rotation.y), 0, Math.cos(playerPhysics.rotation.y)
+        );
+        const behindDot =
+          (enemy.position.x - player.x) * playerForward.x
+          + (enemy.position.z - player.z) * playerForward.z;
+        const isHammer = enemy.squadRole === 'hammer';
+        const flankReady = !isHammer || behindDot < -8 || dist < 46 || enemy.aiStateTime > 8;
+
+        if (dist <= fireRange && flankReady) {
           this._setAIState(enemy, 'ATTACK');
           break;
         }
 
-        const playerIsHigh = player.y > 28;
-        const dir = new THREE.Vector3(player.x - enemy.position.x, 0, player.z - enemy.position.z).normalize();
-        const desiredY = playerIsHigh ? player.y - 3 : player.y + 1.5;
-        const climb = this._moveEnemy(
-          enemy,
-          dir,
-          (playerIsHigh ? 13 : 11) * (enemy.speedScale ?? 1),
-          delta,
-          desiredY
-        );
+        let dir;
+        let desiredY;
+        let speed;
+        if (isHammer) {
+          // Swing around the player's six rather than joining the front scrum.
+          const rightX = playerForward.z;
+          const rightZ = -playerForward.x;
+          const rearDistance = Math.max(55, archetype.preferred + 28);
+          const targetX = player.x
+            - playerForward.x * rearDistance
+            + rightX * enemy.flankSide * (22 + enemy.id * 3);
+          const targetZ = player.z
+            - playerForward.z * rearDistance
+            + rightZ * enemy.flankSide * (22 + enemy.id * 3);
+          dir = new THREE.Vector3(targetX - enemy.position.x, 0, targetZ - enemy.position.z);
+          desiredY = player.y + (archetype.id === 'interceptor' ? 38 : 26);
+          speed = (playerIsHigh ? 14 : 12) * (enemy.speedScale ?? 1);
+        } else {
+          dir = new THREE.Vector3(player.x - enemy.position.x, 0, player.z - enemy.position.z);
+          desiredY = archetype.id === 'sniper'
+            ? player.y + 28
+            : (playerIsHigh ? player.y - 3 : player.y + 1.5);
+          speed = (playerIsHigh ? 13 : 11) * (enemy.speedScale ?? 1);
+        }
+        if (dir.lengthSq() < 1e-6) dir.set(0, 0, 1);
+        dir.normalize();
+        const climb = this._moveEnemy(enemy, dir, speed, delta, desiredY);
         this._faceEnemy(enemy, Math.atan2(dir.x, dir.z), delta, climb);
         break;
       }
@@ -2965,15 +3297,23 @@ export class CombatManager {
           this._setAIState(enemy, 'SEARCH');
           break;
         }
-        if (dist > AI_ATTACK_EXIT_RANGE) {
+        if (dist > fireRange * 1.25) {
           this._setAIState(enemy, 'CHASE');
           break;
         }
 
         const toPlayer = new THREE.Vector3().subVectors(player, enemy.position);
         const dir = toPlayer.clone().normalize();
-        const playerIsHigh = player.y > 28;
-        const desiredDistance = playerIsHigh ? 26 : 30;
+
+        // Role bands: anvils trade from the front and keep their archetype
+        // range (the sniper stays far out), hammers close to the rear. A
+        // reloading or low-hull player pulls the whole squad in.
+        let desiredDistance = archetype.preferred;
+        if (enemy.squadRole === 'anvil') desiredDistance = Math.max(desiredDistance, 62);
+        else desiredDistance = Math.min(desiredDistance, 48);
+        if (vulnerable) desiredDistance *= 0.7;
+        if (lowHull) desiredDistance = Math.min(desiredDistance, 34);
+        desiredDistance = Math.max(20, desiredDistance);
 
         // Hold the firing band and slide sideways around the player, so an
         // attack pass is a moving target rather than a hovering one. The
@@ -2986,41 +3326,36 @@ export class CombatManager {
         }
 
         const radial = dist > desiredDistance + 8 ? 1 : (dist < desiredDistance - 8 ? -0.6 : 0);
-        const strafe = new THREE.Vector3(-dir.z, 0, dir.x).multiplyScalar(enemy.aiStrafeDir * 0.9);
+        const strafeScale = archetype.id === 'sniper' ? 0.42 : (archetype.id === 'gunship' ? 0.72 : 0.9);
+        const strafe = new THREE.Vector3(-dir.z, 0, dir.x).multiplyScalar(enemy.aiStrafeDir * strafeScale);
         const move = new THREE.Vector3(dir.x * radial + strafe.x, 0, dir.z * radial + strafe.z);
         if (move.lengthSq() < 1e-6) move.copy(strafe);
         move.normalize();
 
-        const bob = Math.sin(this.boltTime * 1.9 + enemy.id * 1.7) * AI_ATTACK_BOB;
-        const desiredY = (playerIsHigh ? player.y - 3 : player.y + 1.5) + bob;
+        const bob = Math.sin(this.boltTime * 1.9 + enemy.id * 1.7) * (archetype.id === 'sniper' ? 1.1 : AI_ATTACK_BOB);
+        // Boom-and-zoom: interceptors trade altitude for speed on the attack
+        // pass, then climb back above the fight instead of orbiting flat.
+        const energyWave = archetype.id === 'interceptor'
+          ? Math.sin(this.boltTime * 0.65 + enemy.id * 1.9)
+          : 0;
+        const baseY = archetype.id === 'sniper'
+          ? player.y + 24
+          : (archetype.id === 'interceptor'
+            ? player.y + 10 + energyWave * 22
+            : player.y + 1.5);
         const climb = this._moveEnemy(
           enemy,
           move,
-          AI_STRAFE_SPEED * (enemy.speedScale ?? 1),
+          AI_STRAFE_SPEED * (enemy.speedScale ?? 1) * (vulnerable ? 1.18 : 1),
           delta,
-          desiredY
+          baseY + bob
         );
-        this._faceEnemy(enemy, Math.atan2(dir.x, dir.z), delta, climb);
-
-        enemy.fireCooldown -= delta;
-        const forward = new THREE.Vector3(0, 0, 1).applyEuler(enemy.mesh.rotation);
-        const facing = forward.dot(dir) > 0.93;
-
-        if (enemy.telegraphTimer > 0) {
-          // Already priming: keep the charge on the hostile's nose, then fire
-          // when the 1.2 s warning expires.
-          enemy.telegraphTimer -= delta;
-          this._showAimCharge(enemy);
-          if (enemy.telegraphTimer <= 0) {
-            this._hideAimCharge(enemy);
-            this._fireEnemyLaser(enemy.position, player);
-            // Difficulty also tightens the trigger: 2.2 s baseline, floored at 1.1 s.
-            enemy.fireCooldown = Math.max(1.1, (2.2 + Math.random() * 1.4) / this.difficulty);
-          }
-        } else if (enemy.fireCooldown <= 0 && facing) {
-          enemy.telegraphTimer = AIM_TELEGRAPH_TIME;
-          this._showAimCharge(enemy);
-        }
+        const aimPoint = enemy.aiOpticsDamage > 0
+          ? player
+          : this._solveEnemyLead(enemy, player, playerPhysics.velocity);
+        const aimYaw = Math.atan2(aimPoint.x - enemy.position.x, aimPoint.z - enemy.position.z);
+        this._faceEnemy(enemy, aimYaw, delta, climb);
+        this._updateEnemyFire(enemy, playerPhysics, delta, vulnerable);
         break;
       }
 
@@ -3033,14 +3368,37 @@ export class CombatManager {
         const away = new THREE.Vector3(enemy.position.x - player.x, 0, enemy.position.z - player.z);
         if (away.lengthSq() < 1e-6) away.set(1, 0, 0);
         away.normalize();
-        // Jink across the escape line so the break is not a straight run.
-        const dir = away.add(new THREE.Vector3(-away.z, 0, away.x).multiplyScalar(enemy.aiStrafeDir * 0.55)).normalize();
+
+        // A damaged hull runs to cover and hugs the deck; a healthy one jinks
+        // across the escape line in the open.
+        let dir;
+        let desiredY;
+        if (enemy.aiCoverPoint && enemy.health <= enemy.maxHealth * AI_MASK_HEALTH) {
+          const toCover = new THREE.Vector3(
+            enemy.aiCoverPoint.x - enemy.position.x,
+            0,
+            enemy.aiCoverPoint.z - enemy.position.z
+          );
+          if (toCover.lengthSq() > 36) {
+            dir = toCover.normalize();
+          } else {
+            dir = new THREE.Vector3(-away.z, 0, away.x)
+              .multiplyScalar(enemy.aiStrafeDir)
+              .addScaledVector(away, 0.25)
+              .normalize();
+          }
+          desiredY = enemy.aiCoverPoint.y;
+        } else {
+          dir = away.add(new THREE.Vector3(-away.z, 0, away.x).multiplyScalar(enemy.aiStrafeDir * 0.55)).normalize();
+          desiredY = enemy.position.y;
+        }
+
         const climb = this._moveEnemy(
           enemy,
           dir,
-          AI_EVADE_SPEED * (enemy.speedScale ?? 1),
+          AI_EVADE_SPEED * (enemy.speedScale ?? 1) * (enemy.aiCoverPoint ? 1.1 : 1),
           delta,
-          enemy.position.y
+          desiredY
         );
         this._faceEnemy(enemy, Math.atan2(dir.x, dir.z), delta, climb);
         break;
@@ -3067,7 +3425,6 @@ export class CombatManager {
     const dir = dist > 1e-4 ? toPlayer.clone().divideScalar(dist) : new THREE.Vector3(0, 0, 1);
 
     if (this.isPlayerDead || this.playerCloaked || dist > 240) {
-      this._cancelTelegraph(enemy);
       // No target: drift back toward the patrol circle slowly.
       enemy.patrolAngle += delta * 0.35;
       const targetX = enemy.patrolCenter.x + Math.cos(enemy.patrolAngle) * enemy.patrolRadius;
@@ -3115,27 +3472,22 @@ export class CombatManager {
     if (enemy.position.y < minY) enemy.position.y = minY;
 
     enemy.fireCooldown -= delta;
+    const aimPoint = this._solveEnemyLead(enemy, player, playerPhysics.velocity);
+    const aimDir = new THREE.Vector3().subVectors(aimPoint, enemy.position).normalize();
     const forward = new THREE.Vector3(0, 0, 1).applyEuler(enemy.mesh.rotation);
-    const facing = forward.dot(dir) > 0.95 && dist < 150;
+    const facing = forward.dot(aimDir) > 0.95 && dist < 170;
 
-    if (enemy.telegraphTimer > 0) {
-      enemy.telegraphTimer -= delta;
-      this._showAimCharge(enemy);
-      if (enemy.telegraphTimer <= 0) {
-        this._hideAimCharge(enemy);
-        const volley = enemy.bossEnraged ? 4 : 3;
-        for (let i = 0; i < volley; i++) {
-          this._fireEnemyLaser(enemy.position, player, {
-            spread: 0.04,
-            damageScale: enemy.damageScale ?? BOSS_DAMAGE_SCALE,
-          });
-        }
-        const base = enemy.bossEnraged ? 2.0 : 2.8;
-        enemy.fireCooldown = Math.max(1.1, (base + Math.random() * 0.9) / this.difficulty);
+    if (enemy.fireCooldown <= 0 && facing) {
+      const volley = enemy.bossEnraged ? 4 : 3;
+      for (let i = 0; i < volley; i++) {
+        const shotPoint = this._solveEnemyLead(enemy, player, playerPhysics.velocity);
+        this._fireEnemyLaser(enemy.position, shotPoint, {
+          spread: 0.04,
+          damageScale: enemy.damageScale ?? BOSS_DAMAGE_SCALE,
+        });
       }
-    } else if (enemy.fireCooldown <= 0 && facing) {
-      enemy.telegraphTimer = AIM_TELEGRAPH_TIME;
-      this._showAimCharge(enemy);
+      const base = enemy.bossEnraged ? 2.0 : 2.8;
+      enemy.fireCooldown = Math.max(1.1, (base + Math.random() * 0.9) / this.difficulty);
     }
   }
 
@@ -3156,12 +3508,9 @@ export class CombatManager {
     this.missiles = [];
     this.missilePool = [];
     this.enemies.forEach((e) => {
-      this._cancelTelegraph(e);
       this.scene.remove(e.mesh);
-      this.scene.remove(e.aimCharge);
       e.deathFire.material.dispose();
     });
-    this.aimChargeMat.dispose();
     this.explosions.forEach((e) => this.scene.remove(e.points));
     this.boltLights.forEach((light) => this.scene.remove(light));
     this.scene.remove(this.muzzleMesh);

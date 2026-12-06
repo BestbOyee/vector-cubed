@@ -27,7 +27,7 @@ const KEYBINDS = [
   ['V', 'VISOR'],
   ['G', 'ASSIST'],
   ['R', 'RELOAD'],
-  ['Q', 'MISSILE'],
+  ['Q', 'SECONDARY'],
 ];
 
 const TONE_ALT = { icon: 'text-cyan-400', value: 'text-cyan-200', bar: 'bg-cyan-400' };
@@ -444,46 +444,51 @@ export default function HUD({
               </div>
               {combatState.isReloading ? (
                 <div className="mt-1 w-20">
-                  <div className="font-mono text-[8px] font-black tracking-[0.16em] text-amber-300">
-                    RELOADING
+                  <div className={`font-mono text-[8px] font-black tracking-[0.16em] ${
+                    combatState.activeReloadReady ? 'text-emerald-300 animate-pulse' : 'text-amber-300'
+                  }`}>
+                    {combatState.activeReloadReady ? 'R · ACTIVE +15%' : 'RELOADING'}
                   </div>
-                  <div className="mt-0.5 h-1 overflow-hidden rounded-full bg-slate-800">
+                  <div className="relative mt-0.5 h-1 overflow-hidden rounded-full bg-slate-800">
                     <div
                       className="h-full bg-amber-400"
                       style={{ width: `${Math.round((combatState.reloadProgress ?? 0) * 100)}%` }}
                     />
+                    <div className="absolute inset-y-0 left-[55%] w-[17%] border-x border-emerald-300/70 bg-emerald-300/15" />
                   </div>
                 </div>
               ) : (
-                <div className="mt-1 font-mono text-[8px] tracking-[0.16em] text-slate-600">R · RELOAD</div>
+                <div className="mt-1 flex items-center gap-2 font-mono text-[8px] tracking-[0.16em] text-slate-600">
+                  <span>R · RELOAD</span>
+                  {(combatState.muzzleBonus ?? 1) > 1 && (
+                    <span className="text-emerald-300">{Math.round(((combatState.muzzleBonus ?? 1) - 1) * 100)}% VEL</span>
+                  )}
+                </div>
               )}
               <div className="mt-1 flex items-center gap-1 font-mono text-[8px] tracking-[0.16em] text-slate-500">
-                <span className={combatState.missiles > 0 ? 'text-orange-300' : 'text-slate-600'}>Q · MSL</span>
+                <span className={combatState.secondaryReady ? 'text-emerald-300' : 'text-slate-500'}>
+                  Q · {combatState.secondaryMode ?? 'MICRO'}
+                </span>
                 <span className="flex gap-0.5">
-                  {Array.from({ length: combatState.maxMissiles ?? 4 }).map((_, i) => (
+                  {Array.from({ length: combatState.secondaryMax ?? 3 }).map((_, i) => (
                     <span
                       key={i}
                       className={`h-1.5 w-3 rounded-sm ${
-                        i < (combatState.missiles ?? 0) ? 'bg-orange-400' : 'bg-slate-700'
+                        i < (combatState.secondaryAmmo ?? 0) ? 'bg-orange-400' : 'bg-slate-700'
                       }`}
                     />
                   ))}
                 </span>
+                <span className="text-[7px] text-slate-600">1·2·3</span>
               </div>
-            </div>
-          )}
-
-          {/* Incoming-lock chevron: tracks the hostile currently painting the
-              player with a red aim beam. Direction is relative to the nose. */}
-          {telemetry.incoming && !combatState.isDead && (
-            <div className="pointer-events-none absolute left-1/2 top-1/2 z-30 h-[240px] w-[240px] -translate-x-1/2 -translate-y-1/2">
-              <div
-                className="absolute inset-0 animate-pulse"
-                style={{ transform: `rotate(${telemetry.incoming.angle}deg)` }}
-              >
-                <div className="absolute left-1/2 top-0 h-0 w-0 -translate-x-1/2 border-x-[7px] border-t-[11px] border-x-transparent border-t-red-500 drop-shadow-[0_0_7px_#ef4444]" />
-              </div>
-              <div className="absolute inset-3 rounded-full border border-red-500/10" />
+              {combatState.secondaryId === 'micro' && (combatState.lockProgress ?? 1) < 1 && (
+                <div className="mt-0.5 h-0.5 w-20 overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className="h-full bg-emerald-400"
+                    style={{ width: `${Math.round((combatState.lockProgress ?? 0) * 100)}%` }}
+                  />
+                </div>
+              )}
             </div>
           )}
 

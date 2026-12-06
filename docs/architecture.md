@@ -91,8 +91,8 @@ stylesheet (10.1 kB gzip; the exact size moves with what Tailwind scans).
 |---|---|---|
 | Flight model | ✅ Working | Lift/cruise decoupled, 3 s boost burst + 12 s recharge, airbrake, slope-aware collision, prop spheres, arena wall |
 | Chase/FPV camera | ✅ Working | Spring-damper, FOV-on-speed, terrain + prop pull-in |
-| Combat | ✅ Working | 4 sandbox hostiles, 200 m sight / 110 m fire, traveling bolts, sticky aim assist, magazines + reloads, four lock-gated homing missiles per life, damage, respawn, explosions |
-| AI | ✅ FSM | Explicit `PATROL → SEARCH → CHASE → ATTACK → EVADE` with terrain/prop line of sight, throttled sight tests, obstacle steering, 22 m flocking separation, attack jinking and reactive evasion; the boss keeps its own orbit/strafe/volley routine |
+| Combat | ✅ Working | 4 sandbox hostiles, 200 m sight, archetype fire ranges 106–180 m, traveling bolts, sticky aim assist, magazines + reloads, three swappable secondaries, active reload, weak-point damage, respawn, explosions |
+| AI | ✅ FSM | Explicit `PATROL → SEARCH → CHASE → ATTACK → EVADE` with four archetypes, anvil/hammer roles, predictive bursts, vulnerability aggression, cover masking, 22 m flocking separation, attack jinking, reactive evasion and interceptor boom-and-zoom; the boss keeps its own orbit/strafe/volley routine |
 | Map modules | ✅ 10 of 10 | all arenas are registered modules: eight 800² heightfields plus a flooded heightfield and a 390 m station deck |
 | Prop collision | ✅ | Every solid prop in all 10 modules has a world-space collider; no legacy generation branch remains |
 | Terrain materials | ✅ | Every heightfield uses the slope-splat shader (two procedural textures, macro noise, optional strata, drifting cloud shadows) and projects detail triplanar so cliffs do not smear; orbital uses a generated deck atlas |
@@ -101,7 +101,7 @@ stylesheet (10.1 kB gzip; the exact size moves with what Tailwind scans).
 | Ground detail | ✅ | One instanced pool of tufts/pebbles/drifts/shards wrapped around the drone (72 m, 2 400 instances), snapped to `getHeightAt`, edge-faded, no colliders |
 | Post-processing | ✅ | EffectComposer: HDR render → half-res GTAO → camera motion smear → thresholded bloom → ACES/sRGB OutputPass → boost speed smear + fringing + split-tone + grain + vignette on a flat (undistorted) lens, on a 4× MSAA half-float target |
 | Audio | ❌ Removed | No AudioContext, no audio UI, no engine calls; `src/audio/EngineSound.js` kept for a later re-add |
-| HUD | ✅ | Compass tape, hull percentage, telemetry, afterburner gauge, reticle ammo/reload and `Q · MSL` rack readouts, captionless colour pipper, radar with long-range threat arrows and the world-projected tactical map work |
+| HUD | ✅ | Compass tape, hull percentage, telemetry, afterburner gauge, reticle ammo/active-reload bar, secondary selector with charge pips and lock bar, captionless colour pipper, radar with long-range threat arrows and the world-projected tactical map work |
 | Flight assists | ✅ | STAB/ACRO on `G` (auto-level default, ACRO holds attitude). Altitude hold was removed 2026-12-06: it fought the stick and duplicated a throttle skill |
 | Game loop | ✅ | Five-level campaign per arena (2–3 waves of 3–5, extraction at the (0,0) beacon, Dreadnought finale), endless survival, three-hull runs |
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
@@ -162,7 +162,7 @@ Frame update, in order: inputs → boost gauge → throttle ramp → control ine
   "fixing" top speed by raising the boost multiplier.
 
 Controls: `W/S` throttle, `↑/↓` pitch, `←/→` roll, `A/D` yaw, `Shift` boost, `X`/`Ctrl` airbrake,
-`Space`/LMB fire, `Q` missile, `R` reload, `C` camera, `V` visor, `F` ability, `G` assist mode.
+`Space`/LMB fire, `Q`/RMB secondary, `1`/`2`/`3` select secondary, `R` reload/active reload, `C` camera, `V` visor, `F` ability, `G` assist mode.
 Pitching down and adding throttle now redirects the nose thruster into a dive. The old
 `E` probe was removed on 2026-12-06: it had no impact event, HUD feedback or cooldown, so the key
 only dropped a bouncing sphere. `H` altitude hold was removed in the same pass.
@@ -204,62 +204,72 @@ only dropped a bouncing sphere. `H` altitude hold was removed in the same pass.
 - Player: **1000 HP**, 20 damage per enemy bolt, collision damage from surface-normal impacts
   > 8 m/s (`round((speed − 8) × 6)`), 3 s respawn at origin. The HUD renders this as a percentage
   of the max (0–100 %).
-- Enemies: 4 in the sandbox, 60 HP each, 20 damage per player bolt (3 hits), 6 s respawn. Initial placement and
-  every respawn use a 120–220 m ring around the player at `getGroundHeight(x,z) + 15`, biased inward
-  near the arena edge and clamped inside `arenaRadius − 40`. The patrol center is the spawn point, so
-  there are no hardcoded arena positions.
+- Enemies: 4 in the sandbox, 60 HP base scaled by archetype (0.7–1.45×), 20 damage per player bolt,
+  6 s respawn. Initial placement and every respawn use a 120–220 m ring around the player at
+  `getGroundHeight(x,z) + 15`, biased inward near the arena edge and clamped inside
+  `arenaRadius − 40`. The patrol center is the spawn point, so there are no hardcoded arena positions.
 - Player bolt speed comes from the equipped airframe (120–160 m/s; the starter X-Ray is 135),
-  with cooldown and damage from the same weapon, 2.2 s life; enemy bolt 95 m/s, 2.2–3.6 s cooldown,
-  ±0.06 rad spread. `playerLaserSpeed` mirrors `playerWeapon.speed` so the pipper and the bolt agree.
+  with cooldown and damage from the same weapon, 2.2 s life; enemy bolt 95 m/s, with
+  archetype-specific fire cooldown, burst count and spread. `playerLaserSpeed` is
+  `playerWeapon.speed × muzzleVelocityBonus` so the pipper and the bolt agree.
 - Magazines: every airframe weapon declares `magSize` and `reloadTime` in `dronesConfig.js`. Firing
   consumes one round; an empty magazine blocks the trigger and starts an automatic reload, and `R`
   starts one manually whenever the magazine is not full. `CombatManager` exposes `ammo`, `magSize`,
   `isReloading` and the 0–1 reload progress; the HUD puts the counter beside the reticle with a
   `RELOADING` bar underneath. Respawning refills the magazine.
-- Secondary ordnance: `Q` launches a homing missile only while `lockedEnemy` is valid. Four per
-  life, 1.6 s cooldown, 90 m/s, a 2.6 rad/s turn limit, 70 damage in a 9 m splash and a 7 s life;
-  the target is jinked once on launch. Four pooled cone meshes and one shared standard material are
-  built before `applyCsmToScene`, and the missile reuses `_sweepProjectile`, the smoke pool,
-  explosion pool and impact decals, so there is no second collision path and no new light. The
-  HUD reads the rack as four orange pips beside `Q · MSL`. Respawn and `resetForRun` refill it.
+- Secondary hardpoints: `SECONDARY_MODES` holds `MICRO` (3 charges, 1.2 s lock hold, twin
+  135 m/s missiles, 32 damage in a 4 m splash), `EMP` (2 charges, 30 m radial 3 s stun) and `FLAK`
+  (2 charges, 26 m radial 55 damage). `Q`/RMB fires the selected mode, `1`/`2`/`3` select it, and a
+  brief cooldown blocks repeat fire. Micro missiles reuse eight pooled cone meshes (one shared
+  material, built before `applyCsmToScene`), `_sweepProjectile`, the smoke/explosion pools and
+  impact decals; EMP and flak are direct radial queries, so there is no second collision path or
+  new light. The HUD shows mode, charge pips, the 1.2 s lock bar and the active-reload window.
+  Respawn and `resetForRun` refill every charge.
+- Active reload: pressing `R` inside the 55–72 % reload bar halves the remaining timer and sets
+  `muzzleVelocityBonus` to 1.15 for the next magazine. `startReload()` resets the bonus, and both
+  the pipper solver and the fired bolt read it.
+- Weak points: `_classifyEnemyHit` projects the hit point onto the hostile's local forward/right
+  axes. Rear core (`< −1 m`) deals 2.5× and spawns a secondary explosion, front optics (`> +1 m`)
+  deals 1.15× and disables lead for 8 s, lateral rotor (`|side| > 1.15 m`) deals 1.1× and degrades
+  agility for 8 s; everything else is hull. Bosses are hull-only.
 - Aiming: acquisition is a **24°** cone and **115 m**, but the target is **sticky**. Once locked, a
   hostile is retained through a wider **36°** cone and up to **135 m**, and is only dropped when
   line of sight has been broken for more than **0.6 s** (checked at 10 Hz). This prevents the
   reticle from flipping between clustered hostiles while a closer one drifts into the cone.
-  `getLeadSolution` solves the quadratic intercept with the current gun speed against the target's
+  `getLeadSolution` solves the quadratic intercept with the current gun speed (including the active
+  reload bonus) against the target's
   velocity, which is an **EMA** of frame displacement (`α ≈ 0.15` at 60 fps, framerate-corrected)
   rather than a raw single-frame delta; it also subtracts the bolt's 30 % player-velocity carry.
   `locked` is true only when the resulting lead point is inside **6°**, and only then does
   `firePlayerLaser` bend the bolt toward it. Outside 6° the shot is nose-fixed — there is no body
   snap or 24° auto-aim.
 - Engagement: hostility is an explicit state machine in `_updateEnemyAI` —
-  `PATROL → SEARCH → CHASE → ATTACK → EVADE`. `PATROL` orbits the spawn point at
+  `PATROL → SEARCH → CHASE → ATTACK → EVADE`. Four archetypes populate it: slow armoured
+  `gunship`, fast `interceptor`, long-range `sniper` and close `brawler`; waves alternate
+  `anvil` (front) and `hammer` (rear flank) roles. `PATROL` orbits the spawn point at
   `getHeightAt + 15` (10 m/s). A sight test at ~5.5 Hz (≤64 terrain samples plus collider-sphere
   segment tests, capped at 200 m) promotes it to `CHASE`, which closes at 11 m/s (13 m/s above
-  28 m) and holds the player's altitude band. At 110 m it enters `ATTACK`, holding a 26–30 m band,
-  sliding sideways and firing on > `0.93` nose alignment after a 1.2 s telegraph; it falls back to
-  `CHASE` past 135 m (hysteresis, so an orbit cannot flip states every frame). The `ATTACK` strafe
-  reverses every 2.2–4.2 s and its altitude bobs ±2.5 m, so an attack pass is a jinking gun run
-  rather than a static line. Losing sight sends it to `SEARCH`: fly to the last seen point, sweep
-  the nose for 6 s, then `PATROL` from there. At ≤ 35 % health, once every 7 s, it breaks into
-  `EVADE` for 2.2 s (16 m/s jinking away) before re-engaging. Reactive evasion also fires when the
-  player is locked and pulls the trigger: the target jinks for 1.2 s if its 7 s evade cooldown is
-  ready. Every state moves through `_moveEnemy`, which steers away from colliders ahead, adds 22 m
-  flocking separation from every other live hostile (hard push apart under 7 m), pushes the hull
-  out of any penetrated sphere, clamps to `arenaRadius − 20` and never lets it drop below
+  28 m) and holds the player's altitude band; hammers swing toward the player's six and
+  interceptors climb high before diving in. At its archetype fire range it enters `ATTACK`,
+  holding the role band, sliding sideways and firing a lead-solved burst once the nose is within
+  `0.93` of the intercept point; a damaged optic aims at the current position instead. It falls
+  back to `CHASE` past 1.25× fire range (hysteresis, so an orbit cannot flip states every frame).
+  The `ATTACK` strafe reverses every 2.2–4.2 s, its altitude bobs, and an interceptor's
+  boom-and-zoom oscillation swings it roughly 40 m through the fight. Reloading, an empty gun or a
+  player hull under 25 % tightens cooldowns and spread. Losing sight sends it to `SEARCH`: fly to
+  the last seen point, sweep the nose for 6 s, then `PATROL` from there. At ≤ 35 % health, once
+  every 7 s, it breaks into `EVADE` for 2.2 s; under 25 % it runs to a real cover point at ground
+  height +6 for 4 s, hugging the deck to break the player's lock. Reactive evasion also fires when
+  the player is locked and pulls the trigger: the target jinks for 1.2 s if its 7 s evade cooldown
+  is ready. Every state moves through `_moveEnemy`, which steers away from colliders ahead, adds
+  22 m flocking separation from every other live hostile (hard push apart under 7 m), pushes the
+  hull out of any penetrated sphere, clamps to `arenaRadius − 20` and never lets it drop below
   `getHeightAt + 5`; climb is rate-limited to 8 m/s and the airframe pitches/banks with the
-  manoeuvre (pitch ± 0.35 rad, roll ± 0.5). Detection (**200 m**) and fire range (**110 m**) were
-  tuned for the 800 m fields on 2026-12-05: sight reaches past the 127 m radar disc (the threat
-  arrows cover the gap) and fire range sits just under the player's 115 m assist cone, so anything
-  that can shoot back can also be locked. The Dreadnought keeps its own `_updateBoss`
+  manoeuvre (pitch ± 0.35 rad, roll ± 0.5). The Dreadnought keeps its own `_updateBoss`
   orbit/strafe/volley routine and is not on this FSM.
-- Attack telegraph: a hostile in `ATTACK`, with line of sight and its cooldown ready, primes a
-  pulsing red **charge glow at its nose** for **1.2 s** before the burst. There is deliberately no
-  connector line or beam between the two drones (removed 2026-12-06); the cue reads at the shooter
-  and the HUD chevron carries the direction. Leaving `ATTACK`, losing sight, being stunned or dying
-  hides it immediately. `getIncomingWarning` returns the nearest priming hostile as
-  `{ angle, distance }`; the HUD turns that into a pulsing red chevron around the reticle. This is
-  the dodge window — the cue tracks the player's live position, the shot does not.
+- No pre-fire telegraph: hostiles fire their lead-solved burst without a nose charge, connector
+  beam, tracer or HUD chevron. `getIncomingWarning` and the red pulse were removed 2026-12-06;
+  do not add a warning cue back.
 - Bolts are one mesh and one `ShaderMaterial` each (two materials total, one per team). The
   geometry merges three stages tagged by `aStage`: a thin white-hot core cylinder (radius 0.045
   player / 0.05 enemy, `mix(colour, white, 0.3) × uIntensity`), a wider open plasma shell at 4×
@@ -414,7 +424,8 @@ chrome). The centred crosshair, 220 px damage arc and full-screen overlays are v
 - **Command panel:** kills/score/live-hostile count plus campaign/wave quota and objectives. It is
   tactical-only in flight; Drones/Arenas selection lives on `HomeScreen`. The header chip shows the
   selected arena's real name, and tactical map / cinematic-camera buttons sit at the bottom. The
-  reticle carries the magazine + reload bar and the four-pip `Q · MSL` rack.
+  reticle carries the magazine + active-reload bar, the selected secondary's charge pips and its
+  1.2 s lock bar.
 - **Flight systems:** hull percentage plus raw points (`1000 / 1000`), a 10-segment bar that shifts
   cyan → amber → red at 55 %/25 %, and NOMINAL/DAMAGED/CRITICAL status. Altitude, speed and throttle
   are three compact cells with 150 m / 45 m/s / 100 % reference bars, and the camera chip shows the
@@ -762,9 +773,10 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   ends the run. Endless pays 20 coins per kill; campaign pays 20 + 10×level.
 - **Fresh sortie:** both `startCampaign` and `startSandbox` call `AbilityManager.reset()` and
   `CombatManager.resetForRun(physics)` before constructing `CampaignRun`. This restores hull, gun
-  magazine, missile rack, laser/missile cooldowns, score/kills, pending damage, hazard timer, boost
-  gauge/cooldown, ability effects/cooldown and the drone's pose at the pad; enemies and in-flight
-  missiles are cleared. Because the reset precedes the run constructor, `startKills` begins at zero
+  magazine, secondary charges/selection, laser/secondary cooldowns, active-reload bonus,
+  score/kills, pending damage, hazard timer, boost gauge/cooldown, ability effects/cooldown and the
+  drone's pose at the pad; enemies and in-flight missiles are cleared. Because the reset precedes
+  the run constructor, `startKills` begins at zero
   and a new level on the same map cannot inherit the previous level's health or stats.
 - **Run records**: `CampaignRun` accumulates `elapsed` in `update` and reports the run's own
   `kills` (`combat.kills − startKills`) with its COMPLETE/FAILED event. `recordRun` writes a
@@ -1188,6 +1200,18 @@ closed-in states.
   from 974 to 1,034. Verified in headless Chrome on Canyon: four 16-sphere columns, no uncovered
   vertical sample, and a drone placed 0.6 m inside each column was pushed clear (0.0 m remaining
   penetration) at 12 %, 50 % and 85 % of the column height. Zero console errors.
+
+- Tactical AI + weapons depth (2026-12-06): four archetypes (gunship/interceptor/sniper/brawler),
+  anvil/hammer roles, lead-solved bursts, vulnerability aggression, low-health cover masking and
+  interceptor boom-and-zoom; removed the red pre-fire nose charge and incoming HUD chevron. The
+  single missile rack became three swappable secondaries (`MICRO` lock-gated twin missiles, `EMP`
+  30 m stun, `FLAK` 26 m radial damage), plus active reload (55–72 % window, half time, +15 %
+  muzzle velocity) and local-space weak points (2.5× core, optics lead break, rotor agility cut).
+  Verified in headless Chrome with fixed-step checks: 4 archetypes and 2/2 anvil/hammer roles,
+  predictive burst direction, 4-bolt burst, vulnerability burst +1, cover evade, 63.5 m interceptor
+  altitude swing, all secondary modes/refills, lock gate, EMP stun, flak damage, active-reload
+  timing and 1.15× bolt speed, and weak-point damage/effects. Build passes at 1,259.02 kB /
+  343.99 kB gzip. HUD text was checked; no screenshot review was done for this pass.
 
 - Ordnance, run reset and arena identity (2026-12-06): added the lock-gated missile rack, reset all
   player/run stats at each level start, removed the pipper caption, replaced Storm Front's

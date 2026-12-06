@@ -80,9 +80,14 @@ export function useGameShell() {
     maxAmmo: 24,
     isReloading: false,
     reloadProgress: 0,
-    missiles: 4,
-    maxMissiles: 4,
-    missileReady: true,
+    secondaryMode: 'MICRO',
+    secondaryId: 'micro',
+    secondaryAmmo: 3,
+    secondaryMax: 3,
+    secondaryReady: true,
+    lockProgress: 0,
+    activeReloadReady: false,
+    muzzleBonus: 1,
   });
   const [visionMode, setVisionMode] = useState(0);
   const [cameraMode, setCameraMode] = useState('CHASE');

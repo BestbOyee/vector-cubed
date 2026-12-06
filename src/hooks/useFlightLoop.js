@@ -208,7 +208,7 @@ export function useFlightLoop({
             setCampaignState(null);
             combatManager.autoRespawn = true;
             combatManager.setDifficulty(1);
-            combatManager.spawnWave(3);
+            combatManager.spawnWave(4);
           },
         };
 
@@ -757,7 +757,6 @@ export function useFlightLoop({
 
         setTelemetry({
           leadFrame,
-          incoming: combatManager.getIncomingWarning(physics.position, physics.rotation.y),
           proximity,
           altitude: physics.position.y.toFixed(1),
           speed: physics.velocity.length().toFixed(1),
@@ -788,9 +787,14 @@ export function useFlightLoop({
           reloadProgress: combatManager.reloadDuration > 0
             ? 1 - combatManager.reloadTimer / combatManager.reloadDuration
             : 0,
-          missiles: combatManager.missileAmmo,
-          maxMissiles: combatManager.missileMax,
-          missileReady: combatManager.missileCooldown <= 0,
+          secondaryMode: combatManager.secondaryMode.name,
+          secondaryId: combatManager.secondaryMode.id,
+          secondaryAmmo: combatManager.secondaryAmmo[combatManager.secondaryIndex],
+          secondaryMax: combatManager.secondaryMode.ammo,
+          secondaryReady: combatManager.secondaryReady,
+          lockProgress: Math.min(1, combatManager.lockTime / Math.max(0.01, combatManager.secondaryModes[0].lockTime)),
+          activeReloadReady: combatManager.activeReloadReady,
+          muzzleBonus: combatManager.muzzleVelocityBonus,
           ability: abilityManager.snapshot()
         });
 

@@ -138,14 +138,20 @@ Non-negotiable details:
   horizon (2.4 s, 2.4 m hull margin) are constants at the top of `useFlightLoop.js`, next to the
   effects they drive.
 - The hostile AI FSM lives in `CombatManager` (`_updateEnemyAI`, `_moveEnemy`, `_hasLineOfSight`), with
-  its constants at the top of that file. Detection (200 m), fire range (110 m) and the 135 m attack
-  exit were tuned for the 800 m fields on 2026-12-05, together with a 4-hostile sandbox squad
-  (`SANDBOX_HOSTILES`); the campaign wave size stays in `CampaignRun`. `playerLaserSpeed` is derived
-  from `playerWeapon.speed` so the lead pipper cannot drift from the gun. The Dreadnought keeps its
-  own `_updateBoss` routine and is not on the FSM. Squads steer off one another inside
-  `AI_SEPARATION_RADIUS` (22 m) with a hard push under 7 m; `ATTACK` reverses its strafe every
-  2.2–4.2 s and bobs altitude; a locked target jinks for 1.2 s on the player's shot if its evade
-  cooldown is ready. Keep those in `_moveEnemy` / `_updateEnemyAI`, not in the render loop.
+  its constants and `ENEMY_ARCHETYPES` at the top of that file. Detection (200 m), fire range
+  (archetype 106–180 m) and the attack exit (1.25× fire range) were tuned for the 800 m fields;
+  the campaign wave size stays in `CampaignRun`. Four archetypes share the FSM: slow armoured
+  `gunship`, fast `interceptor`, long-range `sniper` and close `brawler`. Wave roles alternate
+  `anvil` (front band) / `hammer` (rear flank), with `flankSide`; hammers swing around the player's
+  six and interceptors trade altitude for speed in a boom-and-zoom pass. Fire is predictive: every
+  burst re-solves the player's future position, holds until the nose is within 0.93 of the
+  intercept, and uses archetype-specific burst counts/spreads. Damage, reloading or a player hull
+  under 25 % tightens cooldowns and spread; a damaged hull breaks to cover below 35 % (`EVADE`,
+  ground-hugging cover point), while optics/rotor hits degrade lead and agility. Squads steer off
+  one another inside `AI_SEPARATION_RADIUS` (22 m) with a hard push under 7 m. `playerLaserSpeed`
+  is derived from `playerWeapon.speed` times `muzzleVelocityBonus` so the pipper cannot drift from
+  the gun. The Dreadnought keeps its own `_updateBoss` routine and is not on the FSM. Keep this
+  behavior in `_moveEnemy` / `_updateEnemyAI`, not in the render loop.
 - Aiming contract: 24°/115 m acquisition and a sticky **36°/135 m** retention cone with a 0.6 s LOS
   grace. `enemy.velocity` is an EMA of frame displacement (α ≈ 0.15 at 60 fps), measured once per
   update; `getLeadSolution(playerPos, playerRot, playerVel)` subtracts the bolt's 30 % player carry,
@@ -154,18 +160,29 @@ Non-negotiable details:
   `firePlayerLaser` consumes a round, an empty magazine blocks the trigger and starts a reload, and
   `startReload()` backs `R`. Expose `ammo`/`maxAmmo`/`isReloading`/`reloadProgress` through combat
   telemetry; do not put ammo in `dronesConfig` UI state.
-- The missile rack is the secondary weapon (`Q`): four per life, fired only with a sticky lock,
-  1.6 s cooldown, 90 m/s, 2.6 rad/s turn, 70 damage in a 9 m splash, 7 s life. Pool exactly four
-  cone meshes and one shared material in the `CombatManager` constructor (before CSM); reuse
-  `_sweepProjectile`, the smoke pool, explosion pool and impact decals rather than adding a second
-  collision path or a light. Refill it on respawn and `resetForRun`, and publish
-  `missiles`/`maxMissiles`/`missileReady` in combat telemetry; the HUD draws four pips by `Q · MSL`.
-- Attack telegraphs prime a red **nose charge** for 1.2 s before an enemy burst; there must be no
-  beam, tracer or connector mesh drawn between the hostile and the player. `_cancelTelegraph`
-  belongs on every state exit, stun, LOS loss and death. Death spirals keep the hull alive until
-  terrain/prop impact or the 6 s fallback, then detonate; dying hulls must stay out of targeting,
-  radar and bolt collision, and sandbox respawns 6 s after detonation. Do not restore the old
-  instant kill pop.
+- Secondary hardpoints (`Q`, right-click, or `1`/`2`/`3` to select) are data in
+  `SECONDARY_MODES`: `MICRO` (3 charges, 1.2 s sticky-lock hold, twin 135 m/s missiles, 32 damage
+  in a 4 m splash), `EMP` (2 charges, 30 m radial 3 s stun) and `FLAK` (2 charges, 26 m radial
+  55 damage). Micro missiles reuse eight pooled cone meshes, `_sweepProjectile`, the smoke pool,
+  explosion pool and impact decals — no second collision path or new light. EMP/flak are radial
+  queries, not projectiles. Refill all charges on respawn and `resetForRun`; publish
+  `secondaryMode`/`secondaryAmmo`/`secondaryMax`/`secondaryReady` plus `lockProgress`,
+  `activeReloadReady` and `muzzleBonus`. The HUD shows the selected mode, charge pips and the
+  1.2 s lock bar.
+- Active reload: `R` during a reload calls `tryActiveReload()`; the 55–72 % window halves the
+  remaining timer and sets `muzzleVelocityBonus = 1.15` for the next magazine. `startReload()`
+  clears the bonus so it cannot stack, and `firePlayerLaser`/`getLeadSolution` both multiply the
+  base bolt speed by it. The HUD reload bar marks the window and prints `R · ACTIVE +15%`.
+- Weak points are classified from the projectile hit point in enemy-local yaw space, not separate
+  colliders: rear core `< −1 m` takes **2.5×** and a secondary explosion, front optics `> +1 m`
+  takes **1.15×** and disables lead for 8 s, lateral rotor `|side| > 1.15 m` takes **1.1×** and
+  degrades agility for 8 s; everything else is hull. Bosses stay hull-only. Keep this in
+  `_classifyEnemyHit` / the projectile-hit path.
+- There is **no pre-fire telegraph**: no nose charge, connector beam, tracer or incoming HUD
+  chevron. Hostiles fire straight from their predictive burst; do not reintroduce a warning mesh
+  or `getIncomingWarning`. Death spirals keep the hull alive until terrain/prop impact or the 6 s
+  fallback, then detonate; dying hulls must stay out of targeting, radar and bolt collision, and
+  sandbox respawns 6 s after detonation. Do not restore the old instant kill pop.
 - Prop colliders are broadphased by `src/utils/colliderGrid.js`. Build it once per world with
   `physics.setPropColliders(colliders)` and hand `physics.colliderGrid` to `CombatManager`; query
   with a reused array (`queryNear` / `querySegment`). Do not reintroduce full
@@ -279,7 +296,7 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   only `recordRun` writes them and only `bestRun` reads them for UI.
 - A level start is a fresh sortie. Both `startCampaign` and `startSandbox` must call
   `abilityManager.reset()` and `combatManager.resetForRun(physics)` **before** constructing the
-  `CampaignRun`; reset hull, magazine, missile rack, cooldowns, score/kills, pending damage, hazard
+  `CampaignRun`; reset hull, magazine, secondary rack, cooldowns, score/kills, pending damage, hazard
   timer, boost gauge/cooldown, ability hooks/cooldown, pose and enemy pool. The reset-before-constructor
   order is what makes `startKills` zero, so a new level on the same map never inherits the last one.
 - Campaign wave logic lives in `CampaignRun`, never in `CombatManager.update`. The manager only owns
@@ -345,7 +362,8 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
 - The lead pipper is render-rate: `useFlightLoop` writes a mutable `leadFrame` every frame and the
   HUD's `LeadPipper` reads it in its own rAF loop. Do not move that marker back onto the 24 Hz
   telemetry object or it will visibly step. The marker is colour-only — amber acquiring, emerald
-  locked — with no `LEAD`/`LOCK` caption. The missile rack sits under the magazine row as four pips.
+  locked — with no `LEAD`/`LOCK` caption. The secondary selector sits under the magazine row as
+  charge pips and a lock bar; the reload bar's highlighted segment is the active-reload window.
 - Shared HUD classes (`.hud-panel`, `.hud-label`, `.hud-num`, `.hud-scroll`, `.radar-sweep`) live in
   `src/index.css` under `@layer components`. **Keep them in a layer.** Unlayered CSS outranks every
   Tailwind utility, so an unlayered `.hud-panel { position: relative }` breaks `absolute` on any
@@ -457,8 +475,16 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       (2026-12-01)
 - [x] HUD lead indicator (2026-12-03) and long-range threat arrows (2026-12-05): contacts beyond
       the 127 m radar disc are pinned to the rim at their true bearing, with a `+N far` footer count
-- [x] Homing missile secondary (2026-12-06): four lock-gated missiles on `Q`, pooled meshes, 9 m
-      splash, HUD pips; verified in headless Chrome including no-lock block, kill, splash and refill
+- [x] Tactical AI pass (2026-12-06): four archetypes (gunship/interceptor/sniper/brawler),
+      anvil/hammer squad roles, predictive bursts, vulnerability aggression, low-health terrain
+      masking, reactive jinking and interceptor boom-and-zoom; the red pre-fire cue and HUD
+      chevron were removed. Verified with a fixed-step squad simulation (roles, lead direction,
+      4-bolt burst, cover, altitude swing) and a clean build.
+- [x] Secondary hardpoints (2026-12-06): swappable `MICRO` / `EMP` / `FLAK` on `Q`, right-click or
+      `1`/`2`/`3`, with pooled micro-missiles and radial EMP/flak; active reload (55–72 % window,
+      half time, +15 % muzzle velocity) and weak points (2.5× rear core, optics lead break, rotor
+      agility cut). Verified in headless Chrome: lock gate, twin launch, EMP stun, flak splash,
+      active-reload timing/bonus, weak-point damage and the HUD/input path.
 
 ### Phase 3 — Game loop — ✅ completed 2026-12-06
 - [x] `WaveManager` with quota and escalation (`src/game/CampaignRun.js`, 2026-12-04): five levels
@@ -558,8 +584,8 @@ haze), D (visor optics, FLIR/NVG, damage glitch, lead pipper) shipped 2026-12-03
       event); [x] FLIR/night vision on `V` (dedicated pass after the grade, FLIR swaps
       emissive/thermal meshes to unlit white); [x] in-world lead pipper (24°/115 m acquisition,
       6° micro-gimbal, EMA velocity, sticky 36° retention, render-rate pipper);
-      [x] red 1.2 s attack telegraphs as a nose charge + directional incoming chevron (2026-12-06;
-      the connector beam was removed the same day)
+      [x] no pre-fire telegraph (2026-12-06): the nose charge, connector beam and incoming HUD
+      chevron were all removed so hostile bursts arrive without a warning cue
 - **E. Lighting moods** — [x] golden hour for Canyon Desert (2026-12-02): ≈11° sun, contrast pass,
       long CSM shadows; [x] night + drone searchlights for Bioluminescent Jungle (2026-12-04):
       procedural star field, pale moon at 0.5, fill cut to 0.22, twin 512 px spot shadow maps on the

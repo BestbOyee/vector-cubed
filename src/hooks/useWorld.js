@@ -1057,11 +1057,15 @@ export function useWorld({
         physics.autoLevel = !physics.autoLevel;
       }
       if (e.code === 'KeyR' && !e.repeat) {
-        combatManager.startReload();
+        if (combatManager.isReloading) combatManager.tryActiveReload();
+        else combatManager.startReload();
       }
       if (e.code === 'KeyQ' && !e.repeat) {
-        if (combatManager.fireMissile(physics.position, physics.rotation)) addShake(0.16);
+        if (combatManager.fireSecondary(physics.position, physics.rotation)) addShake(0.16);
       }
+      if (e.code === 'Digit1') combatManager.selectSecondary(0);
+      if (e.code === 'Digit2') combatManager.selectSecondary(1);
+      if (e.code === 'Digit3') combatManager.selectSecondary(2);
       if (e.code === 'Space') {
         combatManager.firePlayerLaser(physics.position, physics.rotation, physics.velocity);
         addShake(0.12);
@@ -1075,12 +1079,16 @@ export function useWorld({
       if (e.button === 0) {
         combatManager.firePlayerLaser(physics.position, physics.rotation, physics.velocity);
         addShake(0.12);
+      } else if (e.button === 2) {
+        if (combatManager.fireSecondary(physics.position, physics.rotation)) addShake(0.16);
       }
     };
+    const handleContextMenu = (e) => e.preventDefault();
 
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
     window.addEventListener('mousedown', handleMouseDown);
+    window.addEventListener('contextmenu', handleContextMenu);
 
     const built = {
       scene, camera, renderer, composer,
@@ -1117,6 +1125,7 @@ export function useWorld({
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('keyup', handleKeyUp);
       window.removeEventListener('mousedown', handleMouseDown);
+      window.removeEventListener('contextmenu', handleContextMenu);
       window.removeEventListener('resize', handleResize);
 
       // Dispose everything still attached to the graph (particles, clouds,
