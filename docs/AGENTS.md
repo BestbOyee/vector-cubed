@@ -655,21 +655,41 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       boss and coin top-up, opened from the home header/banner and pause menu. Verified 2× timer,
       wave 1/3 → 2/3, AEGIS-01 summon, damage guards and top-up with no console errors.
 
+### Sky Collapse & campaign timeline — ✅ completed 2026-12-06
+- [x] Room-code Battle Royale relay (`server/battleRoyale.js`, `ws`): five-character rooms, host launch,
+      2–32 pilots, 20 Hz client transforms, 15 Hz snapshots, server-owned clock/ring/health/eliminations
+- [x] Sky Collapse run: 160 m drop spawn, one life, three-phase ion ring (4/9/15 % hull/s zone damage),
+      remote low-LOD pilot proxies, radar/target lock/PvP lasers and secondaries, kill feed, spectator
+      orbit, winner payout and dedicated result screen. LAN instructions are in `server/README.md`.
+- [x] Story-ordered campaign timeline on Launch: chapter order (Verdant → Canyon → Dust → Flooded →
+      Jungle → Arctic → Volcanic → Storm → Cyber → Orbital), act dividers, threat/progress pips. Each
+      later arena requires the previous operation at 5/5; DEV and existing own progress bypass the gate.
+      Both the disabled timeline node and `handleSelectMap` enforce it.
+
+Verified 2026-12-06: two muted headless Chrome clients created/joined a room, both mounted the world,
+showed `ALIVE 2/2`, relayed transforms and exchanged laser hits (1000 → 960, `IMPACT −20`). The relay
+harness covered create/join, transform relay, elimination, killer credit and `matchEnd`; the browser
+run reached the 750-coin winner payout. Timeline checks unlocked Canyon after `campaign.verdant = 5`
+and Dust after adding `campaign.canyon = 5`; no console errors. Build passes. Not covered: 32-pilot
+load, WAN/NAT traversal, reconnect-after-refresh, loot caches and manual spectator cycling.
+
 ### Next steps (start here)
-1. **Secondary tuning and upgrades (M).** The rack is real, but all five modes share the same
+1. **Sky Collapse polish (M).** Add reconnect/room rejoin, spectator cycling with Left/Right, nanite
+   loot caches and a server-side projectile validation pass before calling the mode competitive.
+2. **Secondary tuning and upgrades (M).** The rack is real, but all five modes share the same
    trigger path and there are no per-secondary upgrades. Tune Swarm/Torpedo against the Dreadnought,
    then add a secondary module ladder or alternate fire mode without growing `CombatManager` into a
    weapon framework.
-2. **DEV level jump and teleport (S).** The panel covers survivability, speed, wave/boss and coins;
+3. **DEV level jump and teleport (S).** The panel covers survivability, speed, wave/boss and coins;
    add start-at-level, beacon teleport and a free-camera toggle for faster map checks.
-3. **Gate the credential (S).** Before any public build, wrap the `DEV` branch, home banner and
+4. **Gate the credential (S).** Before any public build, wrap the `DEV` branch, home banner and
    `DevPanel` in `import.meta.env.DEV` (or a Vite flag) so a production bundle cannot be unlocked
    with a known password.
-4. **Responsive pass (S).** The 1440 layout is full-width; check 1920 ultrawide and 1024 tablet for
-   over-long settings rows and the garage's two-card row, then add breakpoints/tests only where the
-   screenshots show a problem.
-5. **Continue Phase 5 (M).** Code-split `three` and lazy-load the HUD before adding more content;
-   the single chunk is already ~1.42 MB (394 kB gzip).
+5. **Responsive pass (S).** The 1440 layout is full-width; check 1920 ultrawide and 1024 tablet for
+   over-long settings rows, the Royale lobby and the garage's two-card row, then add breakpoints/tests
+   only where the screenshots show a problem.
+6. **Continue Phase 5 (M).** Code-split `three` and lazy-load the HUD before adding more content;
+   the single chunk is already ~1.47 MB (406 kB gzip).
 
 ### Phase 5 — Performance & structure
 - [x] Collider spatial hash (2026-12-06): `utils/colliderGrid.js`, built once per map and shared by
@@ -726,7 +746,8 @@ haze), D (visor optics, FLIR/NVG, damage glitch, lead pipper) shipped 2026-12-03
       it no longer reads as holes in the ceiling
 
 ### Deferred / do not start
-- Multiplayer, hosted deployment, leaderboards (the `server/` auth companion is local-only)
+- Matchmaking, persistent/ranked rooms, hosted leaderboards and anti-cheat services. Sky Collapse is
+  an in-memory room-code relay (`server/` + Vite `/ws` proxy); it is not a competitive backend.
 - Gamepad/flight-stick support and HUD color-theme tokenization
 - TypeScript migration, state-management library, CSS framework change
 - Any asset pipeline

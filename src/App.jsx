@@ -4,6 +4,7 @@ import { MAPS } from './config/mapsConfig';
 import GameSession from './components/GameSession';
 import HomeScreen from './components/HomeScreen';
 import LevelResultScreen from './components/LevelResultScreen';
+import BattleRoyaleResultScreen from './components/BattleRoyaleResultScreen';
 import AuthModal from './components/AuthModal';
 import DevPanel from './components/DevPanel';
 import { APP_STATES, useGameShell } from './hooks/useGameShell';
@@ -49,6 +50,11 @@ export default function App() {
           defaultMode={shell.mode}
           tab={shell.homeTab}
           onTabChange={shell.handleHomeTab}
+          battleRoyale={shell.battleRoyale}
+          onBattleRoyaleCreate={shell.battleRoyale.createRoom}
+          onBattleRoyaleJoin={shell.battleRoyale.joinRoom}
+          onBattleRoyaleLeave={shell.battleRoyale.leaveRoom}
+          onBattleRoyaleStart={shell.battleRoyale.startMatch}
         />
       )}
 
@@ -78,15 +84,22 @@ export default function App() {
         />
       )}
 
-      {shell.appState === APP_STATES.GAME_OVER && (
-        <LevelResultScreen
-          result={shell.runResult}
-          mapName={shell.selectedMap.name}
-          onNext={shell.handleResultNext}
-          onRetry={shell.handleResultRetry}
-          onCommand={shell.handleResultCommand}
-        />
-      )}
+      {shell.appState === APP_STATES.GAME_OVER &&
+        (shell.runResult?.mode === 'battleRoyale' ? (
+          <BattleRoyaleResultScreen
+            result={shell.runResult}
+            mapName={shell.selectedMap.name}
+            onCommand={shell.handleResultCommand}
+          />
+        ) : (
+          <LevelResultScreen
+            result={shell.runResult}
+            mapName={shell.selectedMap.name}
+            onNext={shell.handleResultNext}
+            onRetry={shell.handleResultRetry}
+            onCommand={shell.handleResultCommand}
+          />
+        ))}
 
       {shell.toast && (
         <div className="pointer-events-none absolute left-1/2 top-24 z-[60] -translate-x-1/2 rounded-lg border border-amber-400/40 bg-amber-400/10 px-4 py-2 font-mono text-[11px] font-bold uppercase tracking-wider text-amber-200">

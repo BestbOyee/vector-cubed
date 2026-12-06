@@ -1,0 +1,116 @@
+import React, { useEffect } from 'react';
+import { Coins, Home, Radio, Skull, Trophy, Users } from 'lucide-react';
+
+function formatRunTime(seconds) {
+  const total = Math.max(0, Math.floor(seconds || 0));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function Stat({ icon: Icon, label, value, tone }) {
+  return (
+    <div className="rounded-lg border border-slate-800/70 bg-slate-950/50 px-3 py-2.5">
+      <div className="flex items-center gap-1.5">
+        <Icon className={`h-3 w-3 ${tone}`} />
+        <span className="font-mono text-[8px] font-bold uppercase tracking-[0.16em] text-slate-500">
+          {label}
+        </span>
+      </div>
+      <div className={`hud-num mt-1 font-mono text-lg font-black leading-none ${tone}`}>{value}</div>
+    </div>
+  );
+}
+
+export default function BattleRoyaleResultScreen({ result, mapName, onCommand }) {
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.code === 'Enter' || event.code === 'NumpadEnter' || event.code === 'Escape') {
+        event.preventDefault();
+        onCommand();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onCommand]);
+
+  if (!result) return null;
+  const won = Boolean(result.won);
+  const placement = Math.max(1, result.placement || result.total || 1);
+
+  return (
+    <div className="absolute inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/95 px-4 py-8 backdrop-blur-md">
+      <div className="pointer-events-none absolute inset-0 overflow-hidden">
+        <div
+          className={`absolute inset-0 opacity-40 ${
+            won
+              ? 'bg-[radial-gradient(ellipse_at_center,_rgba(16,185,129,0.2),_transparent_65%)]'
+              : 'bg-[radial-gradient(ellipse_at_center,_rgba(239,68,68,0.17),_transparent_65%)]'
+          }`}
+        />
+        <div
+          className="absolute inset-0 opacity-[0.18]"
+          style={{
+            backgroundImage:
+              'linear-gradient(to right, rgba(34,211,238,0.25) 1px, transparent 1px), linear-gradient(to bottom, rgba(34,211,238,0.25) 1px, transparent 1px)',
+            backgroundSize: '56px 56px',
+          }}
+        />
+      </div>
+
+      <div className="hud-panel hud-cut relative w-[min(560px,94vw)] overflow-hidden">
+        <div
+          className={`flex items-center justify-between border-b px-5 py-2.5 ${
+            won ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-red-500/30 bg-red-500/10'
+          }`}
+        >
+          <span className="font-mono text-[9px] font-bold uppercase tracking-[0.28em] text-slate-400">
+            <span className="mr-1 text-cyan-400/70">//</span>Sky Collapse
+          </span>
+          <span className="font-mono text-[9px] font-bold uppercase tracking-[0.18em] text-slate-400">
+            Room {result.roomCode || '—'}
+          </span>
+        </div>
+
+        <div className="px-6 pb-6 pt-7 text-center">
+          <div className="relative mx-auto mb-4 flex h-16 w-16 items-center justify-center">
+            <span className={`absolute inset-0 rounded-full border ${won ? 'border-emerald-400/40' : 'border-red-400/40'}`} />
+            <span className={`absolute inset-2 rounded-full ${won ? 'bg-emerald-500/10' : 'bg-red-500/10'}`} />
+            {won ? <Trophy className="h-7 w-7 text-emerald-300" /> : <Skull className="h-7 w-7 text-red-400" />}
+          </div>
+
+          <div className={`font-mono text-2xl font-black uppercase tracking-[0.2em] ${won ? 'text-emerald-300' : 'text-red-400'}`}>
+            {won ? 'Apex Predator' : 'Airframe Lost'}
+          </div>
+          <div className="mt-1 font-mono text-[10px] uppercase tracking-[0.2em] text-slate-400">
+            {mapName} · Placed #{placement} of {result.total || '—'}
+          </div>
+
+          <div className="mt-5 grid grid-cols-3 gap-2">
+            <Stat icon={Users} label="Placement" value={`#${placement}`} tone={won ? 'text-emerald-300' : 'text-cyan-300'} />
+            <Stat icon={Radio} label="Kills" value={result.kills ?? 0} tone="text-red-300" />
+            <Stat icon={Coins} label="Payout" value={`+${result.reward ?? 0}`} tone="text-amber-300" />
+          </div>
+
+          <div className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-slate-800/70 bg-slate-950/40 px-3 py-2 font-mono text-[9px] uppercase tracking-wider">
+            <span className="text-slate-500">Match time</span>
+            <span className="hud-num font-bold text-cyan-200">{formatRunTime(result.time)}</span>
+            <span className="text-slate-500">Winner</span>
+            <span className={`min-w-0 truncate font-bold ${won ? 'text-emerald-300' : 'text-slate-200'}`}>
+              {result.winnerCallsign}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            onClick={onCommand}
+            className="mt-6 flex w-full items-center justify-center gap-2 rounded-lg bg-cyan-500 py-3 font-mono text-xs font-black uppercase tracking-[0.2em] text-gray-950 transition-colors hover:bg-cyan-400"
+          >
+            <Home className="h-4 w-4" /> Return to command
+          </button>
+          <div className="mt-3 font-mono text-[8px] uppercase tracking-[0.18em] text-slate-600">
+            Enter or Esc · close room
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

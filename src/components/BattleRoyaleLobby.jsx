@@ -1,0 +1,358 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Check,
+  Copy,
+  Crown,
+  Globe2,
+  Loader2,
+  LogOut,
+  Play,
+  Radio,
+  Shield,
+  Users,
+} from 'lucide-react';
+
+const ERROR_COPY = {
+  CONNECT_FAILED: 'Relay offline — start `npm run server` and try again.',
+  CONNECT_TIMEOUT: 'Relay timed out. Check the server and network, then retry.',
+  CONNECTION_LOST: 'Relay connection lost. Rejoin with the room code.',
+  ROOM_NOT_FOUND: 'No room with that code. Check the five characters.',
+  ROOM_FULL: 'That room already has 32 pilots.',
+  MATCH_IN_PROGRESS: 'That match has already started.',
+  HOST_ONLY: 'Only the room host can launch.',
+  JOIN_FIRST: 'Join a room first.',
+  INVALID_MESSAGE: 'The relay rejected a malformed packet.',
+  UNKNOWN_MESSAGE: 'The relay did not recognise that request.',
+  SERVER_ERROR: 'Relay error. Try again.',
+};
+
+function errorCopy(code) {
+  if (!code) return null;
+  return ERROR_COPY[code] ?? String(code).replaceAll('_', ' ');
+}
+
+function PilotRow({ pilot, selfId }) {
+  return (
+    <div
+      className={`flex items-center gap-2 rounded-lg border px-3 py-2 ${
+        pilot.id === selfId
+          ? 'border-cyan-500/40 bg-cyan-500/10'
+          : 'border-slate-800 bg-slate-950/40'
+      }`}
+    >
+      <span
+        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border font-mono text-[10px] font-black ${
+          pilot.alive ? 'border-cyan-500/30 bg-cyan-500/10 text-cyan-300' : 'border-slate-800 text-slate-600'
+        }`}
+      >
+        {String(pilot.id).padStart(2, '0')}
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center gap-1.5">
+          <span className="truncate font-mono text-[11px] font-bold uppercase tracking-wider text-slate-200">
+            {pilot.callsign}
+          </span>
+          {pilot.id === selfId && (
+            <span className="rounded bg-cyan-500 px-1 py-px font-mono text-[7px] font-black uppercase tracking-wider text-gray-950">
+              You
+            </span>
+          )}
+          {pilot.isHost && <Crown className="h-3 w-3 shrink-0 text-amber-300" />}
+        </div>
+        <div className="font-mono text-[8px] uppercase tracking-wider text-slate-500">
+          {pilot.alive ? `${Math.round(pilot.health)} hull` : 'Eliminated'}
+          {pilot.kills > 0 ? ` · ${pilot.kills} kills` : ''}
+        </div>
+      </div>
+      {pilot.alive ? (
+        <Radio className="h-3.5 w-3.5 text-emerald-400" />
+      ) : (
+        <span className="h-1.5 w-1.5 rounded-full bg-slate-700" />
+      )}
+    </div>
+  );
+}
+
+/**
+ * Room-code lobby for Sky Collapse. No matchmaking service and no accounts:
+ * one pilot creates a room, the relay prints a five-character code, and every
+ * other device joins with it.
+ */
+export default function BattleRoyaleLobby({
+  profile,
+  selectedMap,
+  airframe,
+  authUser,
+  battleRoyale,
+  onCreate,
+  onJoin,
+  onLeave,
+  onStart,
+}) {
+  const defaultCallsign = useMemo(
+    () => (authUser?.username || 'PILOT').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 16),
+    [authUser?.username]
+  );
+  const [callsign, setCallsign] = useState(defaultCallsign);
+  const [code, setCode] = useState('');
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    setCallsign(defaultCallsign);
+  }, [defaultCallsign]);
+
+  useEffect(() => {
+    if (!copied) return undefined;
+    const timer = setTimeout(() => setCopied(false), 1800);
+    return () => clearTimeout(timer);
+  }, [copied]);
+
+  const room = battleRoyale.room;
+  const inRoom = Boolean(room && battleRoyale.status !== 'idle' && battleRoyale.status !== 'disconnected');
+  const connected = battleRoyale.status === 'connecting';
+  const error = errorCopy(battleRoyale.error);
+  const pilots = room?.players ?? [];
+  const canStart = battleRoyale.isHost && pilots.length >= 2;
+  const mapName = useMemo(() => {
+    const map = selectedMap;
+    return map?.name ?? 'Verdant Park';
+  }, [selectedMap]);
+
+  const create = () => {
+    const safe = callsign.trim().slice(0, 16) || defaultCallsign;
+    setCallsign(safe);
+    onCreate({
+      callsign: safe,
+      droneId: profile.equipped,
+      hull: airframe.hull,
+      mapId: selectedMap.id,
+      arenaRadius: selectedMap.arenaRadius ?? 390,
+    });
+  };
+
+  const join = () => {
+    if (code.length !== 5) return;
+    const safe = callsign.trim().slice(0, 16) || defaultCallsign;
+    setCallsign(safe);
+    onJoin({
+      callsign: safe,
+      droneId: profile.equipped,
+      hull: airframe.hull,
+      code,
+    });
+  };
+
+  const copyCode = async () => {
+    try {
+      await navigator.clipboard.writeText(room.code);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  };
+
+  return (
+    <div className="mt-5 grid flex-1 gap-5 lg:grid-cols-[1.1fr_1fr]">
+      <section className="space-y-3">
+        <div className="rounded-xl border border-cyan-500/30 bg-[radial-gradient(ellipse_at_top_left,_rgba(34,211,238,0.14),_rgba(2,6,23,0.2)_65%)] p-5">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <div className="font-mono text-[9px] font-black uppercase tracking-[0.3em] text-cyan-400">
+                Sky Collapse
+              </div>
+              <h2 className="mt-1 text-2xl font-black tracking-tight text-slate-100">
+                Battle Royale
+              </h2>
+            </div>
+            <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-cyan-500/30 bg-cyan-500/10">
+              <Globe2 className="h-5 w-5 text-cyan-300" />
+            </span>
+          </div>
+          <p className="mt-3 max-w-xl text-[12px] leading-relaxed text-slate-400">
+            Up to 32 pilots drop into the ion ring. One airframe, no respawns. The
+            electromagnetic wall collapses in three phases until only one pilot is
+            still transmitting.
+          </p>
+          <div className="mt-4 grid grid-cols-3 gap-2">
+            {[
+              ['FORMAT', '32 pilots'],
+              ['RING', '5:30 collapse'],
+              ['LIVES', 'One'],
+            ].map(([label, value]) => (
+              <div key={label} className="rounded-lg border border-slate-800 bg-slate-950/50 px-2.5 py-2">
+                <div className="font-mono text-[7px] font-bold uppercase tracking-wider text-slate-600">
+                  {label}
+                </div>
+                <div className="mt-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-cyan-200">
+                  {value}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="font-mono text-[10px] font-black uppercase tracking-[0.18em] text-cyan-300">
+              <span className="mr-1.5 text-cyan-500/50">//</span>Pilot Link
+            </h3>
+            <span className="flex items-center gap-1 font-mono text-[8px] uppercase tracking-wider text-slate-500">
+              <Shield className="h-3 w-3 text-emerald-400" /> {airframe.name}
+            </span>
+          </div>
+          <label className="mt-3 block font-mono text-[8px] uppercase tracking-wider text-slate-500">
+            Callsign
+            <input
+              value={callsign}
+              maxLength={16}
+              onChange={(event) => setCallsign(event.target.value)}
+              disabled={inRoom || connected}
+              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs font-bold uppercase tracking-wider text-slate-200 outline-none transition-colors focus:border-cyan-500/60 disabled:opacity-60"
+            />
+          </label>
+          <div className="mt-2 flex items-center justify-between gap-2 font-mono text-[8px] uppercase tracking-wider text-slate-500">
+            <span>Arena · <span className="text-slate-300">{mapName}</span></span>
+            <span>{selectedMap.arenaRadius ?? 390} m radius</span>
+          </div>
+        </div>
+
+        {error && (
+          <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 font-mono text-[9px] uppercase tracking-wider text-red-300">
+            {error}
+          </div>
+        )}
+
+        {!inRoom && (
+          <div className="grid gap-2 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={create}
+              disabled={connected || callsign.trim().length < 3}
+              className="flex items-center justify-center gap-2 rounded-xl bg-cyan-500 py-3 font-mono text-[10px] font-black uppercase tracking-[0.18em] text-gray-950 transition-colors hover:bg-cyan-400 disabled:cursor-not-allowed disabled:bg-slate-700 disabled:text-slate-500"
+            >
+              {connected ? <Loader2 className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4" />}
+              Create room
+            </button>
+            <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-2">
+              <div className="flex gap-1.5">
+                <input
+                  value={code}
+                  maxLength={5}
+                  placeholder="CODE"
+                  onChange={(event) =>
+                    setCode(event.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))
+                  }
+                  className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2 py-2 text-center font-mono text-sm font-black tracking-[0.35em] text-cyan-200 outline-none transition-colors placeholder:text-slate-700 focus:border-cyan-500/60"
+                />
+                <button
+                  type="button"
+                  onClick={join}
+                  disabled={connected || code.length !== 5 || callsign.trim().length < 3}
+                  className="shrink-0 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-2 font-mono text-[9px] font-black uppercase tracking-wider text-cyan-200 transition-colors hover:bg-cyan-500/20 disabled:cursor-not-allowed disabled:border-slate-800 disabled:text-slate-600"
+                >
+                  Join
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+
+      <section className="space-y-3">
+        {!inRoom ? (
+          <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-5">
+            <h3 className="font-mono text-[10px] font-black uppercase tracking-[0.18em] text-slate-300">
+              <span className="mr-1.5 text-cyan-500/50">//</span>How to fly together
+            </h3>
+            <ol className="mt-3 space-y-3 text-[11px] leading-relaxed text-slate-400">
+              <li className="flex gap-2">
+                <span className="font-mono text-[9px] font-black text-cyan-400">01</span>
+                <span>One pilot selects an arena and presses <strong className="text-slate-200">Create room</strong>.</span>
+              </li>
+              <li className="flex gap-2">
+                <span className="font-mono text-[9px] font-black text-cyan-400">02</span>
+                <span>Share the five-character code. Friends open this site on their own device and press <strong className="text-slate-200">Join</strong>.</span>
+              </li>
+              <li className="flex gap-2">
+                <span className="font-mono text-[9px] font-black text-cyan-400">03</span>
+                <span>The host launches when everyone is in. All pilots spawn at altitude and dive into the ring.</span>
+              </li>
+            </ol>
+            <div className="mt-4 flex items-start gap-2 rounded-lg border border-amber-400/20 bg-amber-400/5 px-3 py-2 font-mono text-[8px] uppercase leading-relaxed tracking-wider text-amber-200/80">
+              <Users className="mt-0.5 h-3 w-3 shrink-0" />
+              On a home network, run the relay and open the Vite address shown on the host machine. The room code is the only invite needed.
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="rounded-xl border border-cyan-500/30 bg-cyan-500/[0.06] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="font-mono text-[8px] font-bold uppercase tracking-[0.2em] text-slate-500">
+                    Room code
+                  </div>
+                  <div className="mt-1 font-mono text-3xl font-black tracking-[0.24em] text-cyan-200">
+                    {room.code}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={copyCode}
+                  className="flex items-center gap-1.5 rounded-lg border border-cyan-500/30 bg-slate-950/50 px-2.5 py-2 font-mono text-[8px] font-bold uppercase tracking-wider text-cyan-200 transition-colors hover:bg-cyan-500/10"
+                >
+                  {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                  {copied ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+              <div className="mt-3 flex items-center justify-between gap-2 border-t border-cyan-500/15 pt-2 font-mono text-[8px] uppercase tracking-wider text-slate-400">
+                <span>{mapName} · {room.arenaRadius} m</span>
+                <span className="flex items-center gap-1 text-cyan-300">
+                  <Users className="h-3 w-3" /> {pilots.length}/{room.maxPilots} linked
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-950/50 p-3">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <h3 className="font-mono text-[9px] font-black uppercase tracking-[0.18em] text-slate-300">
+                  Roster
+                </h3>
+                <span className="font-mono text-[8px] uppercase tracking-wider text-slate-600">
+                  {battleRoyale.isHost ? 'You are host' : 'Waiting for host'}
+                </span>
+              </div>
+              <div className="max-h-52 space-y-1.5 overflow-y-auto pr-1">
+                {pilots.map((pilot) => (
+                  <PilotRow key={pilot.id} pilot={pilot} selfId={battleRoyale.selfId} />
+                ))}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-[1fr_auto] gap-2">
+              <button
+                type="button"
+                onClick={onStart}
+                disabled={!canStart}
+                className="flex items-center justify-center gap-2 rounded-xl bg-cyan-500 py-3 font-mono text-[10px] font-black uppercase tracking-[0.18em] text-gray-950 transition-colors hover:bg-cyan-400 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
+              >
+                <Play className="h-4 w-4" />
+                {battleRoyale.isHost
+                  ? pilots.length < 2
+                    ? 'Need one more pilot'
+                    : `Launch ${pilots.length} pilots`
+                  : 'Host launches the match'}
+              </button>
+              <button
+                type="button"
+                onClick={onLeave}
+                className="flex items-center justify-center gap-1.5 rounded-xl border border-slate-800 px-3 font-mono text-[9px] font-bold uppercase tracking-wider text-slate-500 transition-colors hover:border-red-500/30 hover:text-red-300"
+              >
+                <LogOut className="h-3.5 w-3.5" /> Leave
+              </button>
+            </div>
+          </>
+        )}
+      </section>
+    </div>
+  );
+}

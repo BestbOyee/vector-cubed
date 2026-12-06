@@ -1,19 +1,45 @@
 # Vector³ companion server
 
-Optional username/password accounts for Vector³. The game still boots and saves locally without it;
-the server only adds cloud profile sync between devices.
+Optional username/password accounts plus the **Sky Collapse** room relay. The game still boots and
+saves locally without it; the server adds cloud profile sync and multiplayer rooms.
 
 ```bash
 npm run server       # one-shot
 npm run server:dev   # restart on file changes
 ```
 
-The Vite dev and preview configs proxy `/api` to `127.0.0.1:8787`, so start both:
+The Vite dev and preview configs proxy `/api` and `/ws` to `127.0.0.1:8787`, so start both:
 
 ```bash
 npm run server
 npm run dev
 ```
+
+## Playing on separate devices (LAN)
+
+1. Start the relay and expose Vite on the network:
+
+   ```bash
+   npm run server
+   npm run dev -- --host 0.0.0.0
+   ```
+
+2. On the host machine's browser, open the `Network` URL Vite prints (for example
+   `http://192.168.1.20:5173`). Create a room in the **Royale** tab.
+3. On each other device connected to the same network, open that same Vite URL, enter the five-
+   character room code, and press **Join**. The host launches when everyone is in the lobby.
+
+For a single-port production host, build first and bind the companion server to the LAN:
+
+```bash
+npm run build
+HOST=0.0.0.0 npm run server
+# players open http://<host-ip>:8787
+```
+
+The production server serves `dist/` and the WebSocket relay at `/ws` on the same origin. The
+WebSocket has no authentication; anyone with the room code can join a lobby. Room state lives in
+memory, so restarting the relay closes active rooms.
 
 ## Configuration
 
@@ -54,3 +80,31 @@ curl http://127.0.0.1:8787/api/profile \
 Profile JSON is limited to 200 kB and request bodies to 256 kB. CORS is limited to localhost origins;
 normal development goes through the Vite proxy. JWT claims carry the numeric user id in `sub` and the
 callsign in `username`.
+
+## Sky Collapse relay
+
+`server/battleRoyale.js` attaches a `ws` server at `/ws`. It owns room membership, the match clock,
+the ion-ring timeline, per-pilot health and eliminations; it does **not** run flight physics. Each
+browser flies its own drone, sends transforms at 20 Hz, and receives a 15 Hz room snapshot.
+
+| Client → relay | Purpose |
+| --- | --- |
+| `create` / `join` | Create a room or join a lobby by code |
+| `start` | Host launches a lobby with 2–32 pilots |
+| `state` | Position, attitude and velocity at 20 Hz |
+| `hit` | A locally resolved projectile hit; target and damage are relayed |
+| `selfHit` | Collision or map-hazard damage resolved locally |
+| `leave` | Leave the room / eliminate the pilot mid-match |
+
+| Relay → clients | Purpose |
+| --- | --- |
+| `roomJoined` / `lobby` | Room code and roster updates |
+| `matchStart` | Spawn point, map, roster, ring seed and server clock |
+| `snapshot` | All pilot transforms, health, kills and current ring at 15 Hz |
+| `damage` / `eliminated` | Hull changes and kill feed events |
+| `matchEnd` | Winner, standings and final elapsed time |
+
+The relay caps one hit at 120 damage and validates room/roster/alive state, but hit claims are
+client-detected. This is a casual room-code mode, not a competitive anti-cheat service. The ring
+damage is server-owned and scales with each pilot's joined hull (4 %/s in phase 1 up to 15 %/s in the
+final vortex).

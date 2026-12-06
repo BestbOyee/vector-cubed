@@ -8,6 +8,8 @@ import EngineSound from '../audio/EngineSound';
 import { disposeRadioAudio, setRadioLevel, setRadioMuted } from '../audio/RadioAudio';
 import { skinColor } from '../game/upgrades';
 import { secondaryModesFor } from '../game/secondaryWeapons';
+import { createRingZone } from '../game/RingZone';
+import { createRemotePilotLayer } from '../utils/remoteDrone';
 import mapModules from '../maps/registry.js';
 import { buildSkyDome } from '../utils/skyDome';
 import {
@@ -391,6 +393,9 @@ export function useWorld({
   devRef,
   setVisionMode,
   onToggleCamera,
+  run = null,
+  battleRoyale = null,
+  brClient = null,
 }) {
   const worldRef = useRef(null);
   const [world, setWorld] = useState(null);
@@ -681,8 +686,13 @@ export function useWorld({
       audio.resume();
     });
 
+    const isBattleRoyale = run?.mode === 'battleRoyale';
     const combatManager = new CombatManager(scene, {
       audio,
+      networkControlled: Boolean(isBattleRoyale),
+      allowPlayerRespawn: !isBattleRoyale,
+      onRemoteHit: (target, amount, source) => brClient?.sendHit(target.remoteId, amount, source),
+      onSelfDamage: (amount, source) => brClient?.sendSelfHit(amount, source),
       hazardZones,
       getGroundHeight: groundGetHeightAt,
       playerPosition: physics.position,
@@ -719,6 +729,31 @@ export function useWorld({
     // Airframe special ability (F): the manager mutates the existing physics and
     // combat hooks, so no subsystem needs its own ability branches.
     const abilityManager = new AbilityManager(physics, combatManager, airframe.ability);
+
+    // Battle Royale world layer: no AI squad, a visible ion ring, and a proxy
+    // for every other pilot in the room. Build before `applyCsmToScene` so the
+    // proxy materials opt into the same shadow graph.
+    let ringZone = null;
+    let remotePilotLayer = null;
+    if (isBattleRoyale) {
+      combatManager.clearEnemies();
+      const match = battleRoyale?.match;
+      const arenaRadius = physics.arenaRadius;
+      const startZone = match?.zone ?? { radius: arenaRadius * 0.9, cx: 0, cz: 0 };
+      ringZone = createRingZone(scene, { arenaRadius, ...startZone });
+      const roster = match?.room?.players ?? [];
+      const selfId = battleRoyale?.selfId ?? match?.selfId;
+      const remotePilots = roster.filter((pilot) => pilot.id !== selfId);
+      remotePilotLayer = createRemotePilotLayer(scene, remotePilots);
+      for (const entry of remotePilotLayer.entries) {
+        const rosterEntry = remotePilots.find((pilot) => pilot.id === entry.id);
+        combatManager.addRemotePilot({
+          ...entry,
+          health: rosterEntry?.health ?? rosterEntry?.maxHealth ?? 1000,
+          maxHealth: rosterEntry?.maxHealth ?? 1000,
+        });
+      }
+    }
 
     // 7. Dynamic Drone Mesh Construction
     const droneGroup = new THREE.Group();
@@ -1249,6 +1284,7 @@ export function useWorld({
       activeMapModule, activeMapBuilt, hazardZones,
       groundGetHeightAt, particleField, cloudLayer, valleyMist, clutter, downwash,
       physics, combatManager, environmentManager, abilityManager, audio,
+      ringZone, remotePilotLayer,
       droneGroup, rotors, blurMat, heatMeshes, nacelles, gimbal,
       thrusterMat, thrusters, boostTrail, strobeMat, muzzleArmMat, beaconMat,
       rotorCount, heatEnabled, heatSources, heatVectors,
@@ -1304,6 +1340,8 @@ export function useWorld({
         scene.remove(downwash.points);
         downwash.dispose();
       }
+      ringZone?.dispose();
+      remotePilotLayer?.dispose();
       scene.remove(boostTrail.points);
       boostTrail.dispose();
       environment.dispose();
@@ -1340,7 +1378,7 @@ export function useWorld({
       renderer.domElement.remove();
       setWorld(null);
     };
-  }, [airframe, skin, selectedDrone, selectedMap, settings?.shadows, devRef, setVisionMode, onToggleCamera]);
+  }, [airframe, skin, selectedDrone, selectedMap, settings?.shadows, devRef, setVisionMode, onToggleCamera, run?.mode, brClient]);
 
   // Apply runtime settings after the world exists and whenever a toggle/slider
   // changes. The build effect above deliberately ignores the rest of `settings`

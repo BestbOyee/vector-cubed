@@ -832,6 +832,13 @@ export class CombatManager {
     this.score = 0;
     this.isPlayerDead = false;
     this.respawnTimer = 0;
+    // Battle Royale: the relay owns hull and eliminations, and one life means
+    // the local manager must never rebuild the airframe on its own.
+    this.networkControlled = Boolean(options.networkControlled);
+    this.allowPlayerRespawn = options.allowPlayerRespawn !== false;
+    this.onRemoteHit = options.onRemoteHit || null;
+    this.onSelfDamage = options.onSelfDamage || null;
+    this.remotePilots = [];
 
     this.projectiles = [];
     // The lead pipper solves for `playerLaserSpeed`; derive it from the gun so
@@ -1180,6 +1187,10 @@ export class CombatManager {
   // through the normal HUD damage event.
   damageEnemy(enemy, amount, source = 'hazard') {
     if (!enemy || enemy.isDead) return false;
+    if (enemy.isRemote) {
+      this.onRemoteHit?.(enemy, amount, source);
+      return true;
+    }
     if (enemy.stunTimer > 0) enemy.stunTimer = Math.max(0, enemy.stunTimer - 0.15);
     enemy.health -= Math.max(1, Math.round(amount));
     this._playHitSound();
@@ -1195,6 +1206,10 @@ export class CombatManager {
 
   applyHazardDamage(amount, playerYaw, kind = 'hazard') {
     if (this.isPlayerDead || amount <= 0 || this.devInvulnerable) return false;
+    if (this.networkControlled) {
+      this.onSelfDamage?.(amount, kind);
+      return true;
+    }
     this.playerHealth = Math.max(
       0,
       this.playerHealth - Math.max(1, Math.round(amount * this.playerDamageScale))
@@ -1213,11 +1228,15 @@ export class CombatManager {
   }
 
   liveEnemyCount() {
-    return this.enemies.reduce((count, enemy) => count + (enemy.isDead ? 0 : 1), 0);
+    return this.enemies.reduce(
+      (count, enemy) => count + (!enemy.isDead && !enemy.isRemote ? 1 : 0),
+      0
+    );
   }
 
   clearEnemies() {
     for (const enemy of this.enemies) {
+      if (enemy.isRemote) continue;
       if (enemy.dying) this._detonateEnemy(enemy);
       enemy.isDead = true;
       enemy.dying = false;
@@ -1278,6 +1297,116 @@ export class CombatManager {
     this.clearEnemies();
   }
 
+  /**
+   * Attach a networked opponent to the same target/radar/projectile path the
+   * AI uses. Its transform and health are overwritten from relay snapshots; it
+   * never enters the FSM or respawn loop.
+   */
+  addRemotePilot(pilot) {
+    const source = pilot.mesh.position;
+    const target = {
+      id: `remote-${pilot.id}`,
+      remoteId: pilot.id,
+      callsign: pilot.callsign,
+      isRemote: true,
+      mesh: pilot.mesh,
+      position: source,
+      velocity: new THREE.Vector3(),
+      rotation: pilot.mesh.rotation,
+      patrolCenter: source.clone(),
+      patrolAngle: 0,
+      patrolRadius: 0,
+      isBoss: false,
+      archetype: { id: 'pilot', scale: 1 },
+      archetypeId: 'pilot',
+      fireRange: 0,
+      preferredDistance: 0,
+      burstRemaining: 0,
+      burstTimer: 0,
+      aiOpticsDamage: 0,
+      aiRotorDamage: 0,
+      hitRadius: 1.9,
+      health: pilot.health ?? 1000,
+      maxHealth: pilot.maxHealth ?? 1000,
+      _prevPos: source.clone(),
+      _rawVelocity: new THREE.Vector3(),
+      _velocityInit: true,
+      _targetLosTimer: 0,
+      _targetHasLos: true,
+      _targetLosLost: 0,
+      dying: false,
+      deathFire: null,
+      deathTimer: 0,
+      deathSmokeTimer: 0,
+      deathVelocity: new THREE.Vector3(),
+      deathSpin: new THREE.Vector3(),
+      speedScale: 1,
+      stunTimer: 0,
+      isDead: false,
+      respawnTimer: Infinity,
+      fireCooldown: Infinity,
+      rotors: pilot.rotors || [],
+    };
+    this.remotePilots.push(target);
+    this.enemies.push(target);
+    return target;
+  }
+
+  updateRemotePilot(remoteId, state) {
+    const target = this.remotePilots.find((pilot) => pilot.remoteId === remoteId);
+    if (!target) return null;
+    if (!state) return target;
+    target.position.copy(state.position);
+    target.velocity.copy(state.velocity);
+    target.health = state.health;
+    target.maxHealth = state.maxHealth ?? target.maxHealth;
+    if (!state.alive || state.health <= 0) this.markRemoteEliminated(remoteId);
+    return target;
+  }
+
+  applyRemoteHealth(remoteId, health, maxHealth) {
+    const target = this.remotePilots.find((pilot) => pilot.remoteId === remoteId);
+    if (!target) return;
+    target.health = Math.max(0, Number(health) || 0);
+    target.maxHealth = Math.max(1, Number(maxHealth) || target.maxHealth);
+    if (target.health <= 0) this.markRemoteEliminated(remoteId);
+  }
+
+  markRemoteEliminated(remoteId) {
+    const target = this.remotePilots.find((pilot) => pilot.remoteId === remoteId);
+    if (!target || target.isDead) return;
+    target.isDead = true;
+    target.health = 0;
+    target.mesh.visible = false;
+    if (this.lockedEnemy === target) this.lockedEnemy = null;
+    this.spawnExplosion(target.position);
+    this._spawnHullFragments(target.position);
+    this._spawnDeathSmoke(target.position);
+  }
+
+  applyNetworkDamage(amount, source = 'LASER') {
+    if (this.isPlayerDead || amount <= 0) return false;
+    const damage = Math.max(1, Math.round(amount));
+    this.playerHealth = Math.max(0, this.playerHealth - damage);
+    this._recordDamage(source === 'zone' ? 'hazard' : 'laser', damage, null, this._playerYaw ?? 0);
+    if (this.playerHealth <= 0) {
+      this.isPlayerDead = true;
+      this.allowPlayerRespawn = false;
+      this.respawnTimer = 0;
+      this.spawnExplosion(this._playerPosition ?? this.initialPlayerPosition);
+    }
+    return true;
+  }
+
+  forcePlayerEliminated() {
+    if (this.isPlayerDead) return;
+    this.playerHealth = 0;
+    this.isPlayerDead = true;
+    this.allowPlayerRespawn = false;
+    this.respawnTimer = 0;
+    this.spawnExplosion(this._playerPosition ?? this.initialPlayerPosition);
+  }
+
   /** EMP Blast: freeze every live hostile inside `radius` for `duration`. */
   stunEnemies(duration, radius) {
     const origin = this._playerPosition ?? this.initialPlayerPosition;
@@ -1302,7 +1431,7 @@ export class CombatManager {
 
     // The boss entry lives in the same pool but is never part of a wave, so
     // hostiles are collected by role rather than by array index.
-    const hostiles = this.enemies.filter((enemy) => !enemy.isBoss);
+    const hostiles = this.enemies.filter((enemy) => !enemy.isBoss && !enemy.isRemote);
     while (hostiles.length < count) {
       const pos = spawns[hostiles.length] ?? spawns[0] ?? origin;
       const archetypeId = ARCHETYPE_ORDER[hostiles.length % ARCHETYPE_ORDER.length];
@@ -1633,7 +1762,7 @@ export class CombatManager {
   }
 
   _triggerEvasion(enemy) {
-    if (enemy.isDead || enemy.isBoss || enemy.aiEvadeCooldown > 0) return;
+    if (enemy.isDead || enemy.isBoss || enemy.isRemote || enemy.aiEvadeCooldown > 0) return;
     enemy.aiEvadeCooldown = AI_EVADE_COOLDOWN;
     enemy.aiEvadeLimit = 1.2;
     enemy.aiStrafeDir = Math.random() < 0.5 ? -1 : 1;
@@ -1720,6 +1849,11 @@ export class CombatManager {
         if (enemy.isDead) continue;
         const dist = enemy.position.distanceTo(playerPos);
         if (dist > mode.radius + (enemy.hitRadius ?? ENEMY_HIT_RADIUS) * 0.5) continue;
+        if (enemy.isRemote) {
+          this.onRemoteHit?.(enemy, mode.damage, 'FLAK');
+          this._spawnShieldRipple(enemy.position, this.enemyLightColor, ENEMY_SHIELD_SIZE);
+          continue;
+        }
         enemy.health -= mode.damage;
         this._playHitSound();
         this.spawnExplosion(enemy.position);
@@ -1758,6 +1892,13 @@ export class CombatManager {
       if (enemy.isDead) continue;
       const reach = (missile.splash ?? 4) + (enemy.hitRadius ?? ENEMY_HIT_RADIUS) * 0.5;
       if (enemy.position.distanceTo(point) > reach) continue;
+
+      if (enemy.isRemote) {
+        this.onRemoteHit?.(enemy, missile.damage ?? 32, this.secondaryMode.name ?? 'MISSILE');
+        this._spawnShieldRipple(point, this.enemyLightColor, ENEMY_SHIELD_SIZE);
+        damaged = true;
+        continue;
+      }
 
       enemy.health -= missile.damage ?? 32;
       this._playHitSound();
@@ -2408,6 +2549,11 @@ export class CombatManager {
 
     const damage = Math.round((impactSpeed - this.collisionMinSpeed) * this.collisionDamagePerMps);
     if (damage <= 0) return false;
+    if (this.networkControlled) {
+      this.onSelfDamage?.(damage, 'collision');
+      this.audio?.playImpact(impactSpeed);
+      return true;
+    }
 
     // The surface normal points into the drone; damage came from the surface.
     const hitDir = impactNormal ? impactNormal.clone().multiplyScalar(-1) : null;
@@ -2510,6 +2656,8 @@ export class CombatManager {
     let playerHitRegistered = false;
     let hazardHit = false;
 
+    this._playerYaw = playerPhysics.rotation.y;
+
     // 1. Projectiles: sweep the segment travelled this frame, so a bolt hits
     // the surface it actually crossed rather than whatever is at its endpoint.
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
@@ -2525,28 +2673,38 @@ export class CombatManager {
         p.position.copy(hit.point);
         destroyed = true;
 
-        if (hit.kind === 'enemy') {
+                if (hit.kind === 'enemy') {
           const enemy = hit.target;
-          const component = enemy.isBoss ? 'hull' : this._classifyEnemyHit(enemy, hit.point);
-          const multiplier = component === 'core' ? 2.5
-            : (component === 'optics' ? 1.15 : (component === 'rotor' ? 1.1 : 1));
-          enemy.health -= Math.round(p.damage * multiplier);
-          this._playHitSound();
-          hitRegistered = true;
-          hit.component = component;
-          if (component === 'core') this.spawnExplosion(hit.point);
-          else if (component === 'optics') enemy.aiOpticsDamage = 8;
-          else if (component === 'rotor') enemy.aiRotorDamage = 8;
-          this._spawnShieldRipple(hit.point, this.enemyLightColor, ENEMY_SHIELD_SIZE);
+          if (enemy.isRemote) {
+            hitRegistered = true;
+            hit.component = 'hull';
+            this._playHitSound();
+            this._spawnShieldRipple(hit.point, this.enemyLightColor, ENEMY_SHIELD_SIZE);
+            this.onRemoteHit?.(enemy, p.damage, 'LASER');
+          } else {
+            const component = enemy.isBoss ? 'hull' : this._classifyEnemyHit(enemy, hit.point);
+            const multiplier = component === 'core' ? 2.5
+              : (component === 'optics' ? 1.15 : (component === 'rotor' ? 1.1 : 1));
+            enemy.health -= Math.round(p.damage * multiplier);
+            this._playHitSound();
+            hitRegistered = true;
+            hit.component = component;
+            if (component === 'core') this.spawnExplosion(hit.point);
+            else if (component === 'optics') enemy.aiOpticsDamage = 8;
+            else if (component === 'rotor') enemy.aiRotorDamage = 8;
 
-          if (enemy.health <= 0) {
-            this.kills += 1;
-            this.score += enemy.isBoss ? 1500 : 250;
-            // Do not delete the hull: kill its stabiliser, light it, and let
-            // gravity finish the kill on the terrain. The explosion is fired
-            // by `_detonateEnemy` on impact (or after the fall timeout).
-            this._beginEnemyDeath(enemy);
+            this._spawnShieldRipple(hit.point, this.enemyLightColor, ENEMY_SHIELD_SIZE);
+
+            if (enemy.health <= 0) {
+              this.kills += 1;
+              this.score += enemy.isBoss ? 1500 : 250;
+              // Do not delete the hull: kill its stabiliser, light it, and let
+              // gravity finish the kill on the terrain. The explosion is fired
+              // by `_detonateEnemy` on impact (or after the fall timeout).
+              this._beginEnemyDeath(enemy);
+            }
           }
+
         } else if (hit.kind === 'environment') {
           this.environment?.damageTarget(hit.target, p.damage, hit.point);
           hitRegistered = true;
@@ -2659,11 +2817,14 @@ export class CombatManager {
         }
       }
 
-      if (inHazard) {
+              if (inHazard) {
         this.hazardDamageTimer -= delta;
         if (this.hazardDamageTimer <= 0) {
-          if (!this.devInvulnerable) {
+          if (!this.devInvulnerable && this.networkControlled) {
+            this.onSelfDamage?.(10, 'hazard');
+          } else if (!this.devInvulnerable) {
             this.playerHealth = Math.max(0, this.playerHealth - Math.max(1, Math.round(10 * this.playerDamageScale)));
+
             // Hazards damage from below the drone: no horizontal direction.
             this._recordDamage('hazard', 10, null, playerPhysics.rotation.y);
           }
@@ -2683,6 +2844,10 @@ export class CombatManager {
 
     // 3. Enemy AI
     for (const enemy of this.enemies) {
+      if (enemy.isRemote) {
+        enemy.mesh.position.copy(enemy.position);
+        continue;
+      }
       if (enemy.isDead) {
         if (enemy.dying) {
           this._updateDyingEnemy(enemy, delta);
@@ -2742,7 +2907,7 @@ export class CombatManager {
     // an EMA (α ≈ 0.15 at 60 fps) stops single-frame jitter from shaking the
     // reticle in a dogfight.
     for (const enemy of this.enemies) {
-      if (enemy.isDead) continue;
+      if (enemy.isDead || enemy.isRemote) continue;
       if (!enemy._prevPos) enemy._prevPos = enemy.position.clone();
       const raw = enemy._rawVelocity || (enemy._rawVelocity = new THREE.Vector3());
       raw.copy(enemy.position).sub(enemy._prevPos).divideScalar(Math.max(delta, 1e-4));
@@ -2789,7 +2954,7 @@ export class CombatManager {
     this.environment?.update(delta, playerPhysics, this);
 
     // 5. Player Respawn
-    if (this.isPlayerDead) {
+    if (this.isPlayerDead && this.allowPlayerRespawn) {
       this.respawnTimer -= delta;
       if (this.respawnTimer <= 0) {
         this.isPlayerDead = false;
@@ -3651,6 +3816,7 @@ export class CombatManager {
     this.missiles = [];
     this.missilePool = [];
     this.enemies.forEach((e) => {
+      if (e.isRemote) return;
       this.scene.remove(e.mesh);
       e.deathFire.material.dispose();
     });
@@ -3677,6 +3843,7 @@ export class CombatManager {
     this.playerBoltPool = [];
     this.enemyBoltPool = [];
     this.enemies = [];
+    this.remotePilots = [];
     this.explosions = [];
     this.boltLights = [];
 

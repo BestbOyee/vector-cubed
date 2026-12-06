@@ -123,6 +123,8 @@ export function useFlightLoop({
   settingsRef,
   devRef = null,
   radio = null,
+  battleRoyale = null,
+  brClient = null,
 }) {
   useEffect(() => {
     if (!world) return undefined;
@@ -132,6 +134,7 @@ export function useFlightLoop({
       skyDome, csm, baseExposure, activeMapBuilt, groundGetHeightAt,
       particleField, cloudLayer, valleyMist, clutter, downwash,
       physics, combatManager, abilityManager, audio,
+      ringZone, remotePilotLayer,
       droneGroup, rotors, blurMat, heatMeshes, nacelles, gimbal,
       thrusterMat, thrusters, boostTrail, strobeMat, muzzleArmMat, beaconMat,
       heatEnabled, heatSources, heatVectors,
@@ -154,6 +157,49 @@ export function useFlightLoop({
         let lastKills = 0;
         let playerDeaths = 0;
         let wasDead = false;
+
+        // Battle Royale state. The relay owns the clock and zone; the loop only
+        // mirrors the latest snapshot into the mesh layer and HUD telemetry.
+        const isBattleRoyale = run?.mode === 'battleRoyale';
+        const brMatch = isBattleRoyale ? battleRoyale?.match ?? null : null;
+        const brSelfId = isBattleRoyale ? battleRoyale?.selfId ?? brMatch?.selfId ?? null : null;
+        let brZone = brMatch?.zone ?? null;
+        let brElapsed = 0;
+        let brLocalEliminated = false;
+        const unsubscribeBattleRoyale = isBattleRoyale && brClient
+          ? brClient.subscribe((message) => {
+              if (message.type === 'snapshot') {
+                brZone = message.zone;
+                brElapsed = message.elapsed;
+                const self = message.players.find((player) => player.id === brSelfId);
+                if (self) {
+                  combatManager.kills = self.kills;
+                  combatManager.score = self.kills * 250;
+                  if (!self.alive) {
+                    brLocalEliminated = true;
+                    combatManager.forcePlayerEliminated();
+                  } else if (!combatManager.isPlayerDead) {
+                    combatManager.playerHealth = self.health;
+                  }
+                }
+              } else if (message.type === 'damage') {
+                if (message.targetId === brSelfId) {
+                  combatManager.applyNetworkDamage(message.amount, message.source);
+                } else if (message.health <= 0) {
+                  combatManager.markRemoteEliminated(message.targetId);
+                } else {
+                  combatManager.applyRemoteHealth(message.targetId, message.health, message.maxHealth);
+                }
+              } else if (message.type === 'eliminated') {
+                if (message.victimId === brSelfId) {
+                  brLocalEliminated = true;
+                  combatManager.forcePlayerEliminated();
+                } else {
+                  combatManager.markRemoteEliminated(message.victimId);
+                }
+              }
+            })
+          : null;
 
         const endRun = (status, { plan, elapsed, kills, wave }) => {
           const mode = modeRef.current;
@@ -248,6 +294,23 @@ export function useFlightLoop({
           gameRef.current.startCampaign(run.level, { endless: false });
         } else if (run?.mode === 'endless') {
           gameRef.current.startCampaign(1, { endless: true });
+        } else if (isBattleRoyale) {
+          combatManager.resetForRun(physics);
+          combatManager.autoRespawn = false;
+          combatManager.allowPlayerRespawn = false;
+          combatManager.devInvulnerable = Boolean(devRef?.current?.invulnerable);
+          const spawn = brMatch?.spawn ?? { x: 0, y: 160, z: 0, yaw: 0 };
+          physics.position.set(spawn.x, spawn.y, spawn.z);
+          physics.velocity.set(0, -18, 0);
+          physics.rotation.set(0, spawn.yaw ?? 0, 0);
+          physics.throttle = 0;
+          combatManager._playerPosition = physics.position;
+          combatManager.playerHealth = combatManager.playerMaxHealth;
+          combatManager.kills = 0;
+          combatManager.score = 0;
+          lastKills = 0;
+          brElapsed = Math.max(0, (Date.now() - (brMatch?.startedAt ?? Date.now())) / 1000);
+          setCampaignState(null);
         }
 
         // Previous-frame camera matrices for motion blur; disabled on the first
@@ -344,6 +407,28 @@ export function useFlightLoop({
         collisionImpact = physicsFrame.collisionImpact;
         collisionImpactNormal = physicsFrame.collisionImpactNormal;
       }
+
+      if (isBattleRoyale) {
+        remotePilotLayer?.update(delta, brClient?.remotePlayers, combatManager);
+        const outside = brZone
+          ? Math.hypot(physics.position.x - brZone.cx, physics.position.z - brZone.cz) > brZone.radius
+          : false;
+        ringZone?.update(delta, brZone, outside);
+        if (!combatManager.isPlayerDead && !brLocalEliminated && appStateRef.current === 'PLAYING') {
+          brClient?.sendState({
+            x: physics.position.x,
+            y: physics.position.y,
+            z: physics.position.z,
+            yaw: physics.rotation.y,
+            pitch: physics.rotation.x,
+            roll: physics.rotation.z,
+            vx: physics.velocity.x,
+            vy: physics.velocity.y,
+            vz: physics.velocity.z,
+          });
+        }
+      }
+
       // Rotor note follows throttle, airspeed and acceleration load. The load
       // term is smoothed so a single collision frame does not chirp the note.
       const airspeed = physics.velocity.length();
@@ -716,6 +801,26 @@ export function useFlightLoop({
                           currentBank = 0;
                         }
 
+                        // Battle Royale spectator: once the local hull is gone,
+                        // orbit the nearest surviving pilot instead of freezing
+                        // on the wreck. Snapshots are already interpolated by the
+                        // proxy layer; the camera only needs a slow cinematic arc.
+                        if (isBattleRoyale && combatManager.isPlayerDead) {
+                          const survivor = brClient?.remotePlayers?.find((pilot) => pilot.alive);
+                          const focus = survivor
+                            ? new THREE.Vector3(survivor.x, survivor.y, survivor.z)
+                            : physics.position.clone();
+                          const orbitAngle = elapsed * 0.16;
+                          camera.position.set(
+                            focus.x + Math.cos(orbitAngle) * 26,
+                            focus.y + 11,
+                            focus.z + Math.sin(orbitAngle) * 26
+                          );
+                          camera.lookAt(focus.x, focus.y + 0.8, focus.z);
+                          cameraVelocity.set(0, 0, 0);
+                          currentBank = 0;
+                        }
+
                         // Camera shake: a short random rotation offset on top
                         // of the look-at, decaying exponentially between hits.
                         if (cameraShake.energy > 0.002) {
@@ -872,7 +977,7 @@ export function useFlightLoop({
           stabilized: physics.autoLevel,
           boostGauge: physics.boostGauge,
           boostReady: physics.boostReady,
-          missionTime: campaignRun?.elapsed ?? 0,
+          missionTime: isBattleRoyale ? brElapsed : (campaignRun?.elapsed ?? 0),
           radarRange: combatManager.radarRange,
           radarJammed: combatManager.radarJammed,
           updraft: physics.updraftStrength,
@@ -973,6 +1078,7 @@ export function useFlightLoop({
 
     return () => {
       cancelAnimationFrame(animationFrameId);
+      unsubscribeBattleRoyale?.();
       gameRef.current = {};
     };
   }, [
@@ -995,5 +1101,6 @@ export function useFlightLoop({
     settingsRef,
     devRef,
     radio,
+    brClient,
   ]);
 }

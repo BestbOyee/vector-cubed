@@ -128,6 +128,7 @@ export default function HUD({
   mode = 'campaign',
   coins = 0,
   radio = null,
+  battleRoyale = null,
   onPause,
 }) {
   const bindings = settings?.bindings ?? DEFAULT_BINDINGS;
@@ -284,6 +285,23 @@ export default function HUD({
   const proximity = telemetry.proximity;
   const proximityTone = proximity?.level > 0.65 ? 'text-red-400' : 'text-amber-300';
 
+  const brActive = Boolean(battleRoyale?.match);
+  const brLive = battleRoyale?.live;
+  const brEliminated =
+    Boolean(battleRoyale?.localEliminated) || (brActive && brLive?.localAlive === false);
+  const brOutside = Boolean(
+    brActive &&
+      brLive?.radius > 0 &&
+      Math.hypot(telemetry.position.x - brLive.cx, telemetry.position.z - brLive.cz) > brLive.radius
+  );
+  const brZonePercent = brActive && brLive?.radius
+    ? Math.min(100, (brLive.radius / arenaRadius) * 100)
+    : 0;
+  const brZoneCenter = brActive && brLive
+    ? toMapPercent(brLive.cx, brLive.cz)
+    : null;
+  const brClock = brLive ? formatMissionTime(brLive.nextChangeIn) : '00:00.00';
+
   const altitude = Number(telemetry.altitude);
   const speed = Number(telemetry.speed);
   const throttle = Number(telemetry.throttle);
@@ -347,8 +365,90 @@ export default function HUD({
         />
       )}
 
+      {brActive && !brEliminated && (
+        <div className="pointer-events-none fixed left-1/2 top-[92px] z-20 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-cyan-500/25 bg-slate-950/75 px-4 py-2 font-mono text-[9px] uppercase tracking-[0.16em] text-slate-300 backdrop-blur-sm">
+          <span className="flex items-center gap-1.5 text-cyan-300">
+            <Radar className="h-3 w-3" /> Alive
+            <b className="hud-num text-sm text-cyan-200">
+              {brLive?.alive ?? 0}/{brLive?.total ?? 0}
+            </b>
+          </span>
+          <span className="h-4 w-px bg-slate-700" />
+          <span className="flex items-center gap-1.5 text-red-300">
+            <Skull className="h-3 w-3" /> {brLive?.kills ?? 0} kills
+          </span>
+          <span className="h-4 w-px bg-slate-700" />
+          <span className={brOutside ? 'text-amber-300' : 'text-cyan-300'}>
+            {brLive?.phase ?? 'STABLE'} · {brClock}
+          </span>
+        </div>
+      )}
+
+      {brActive && brOutside && !brEliminated && (
+        <div className="pointer-events-none fixed left-1/2 top-[138px] z-30 -translate-x-1/2 rounded-lg border border-amber-400/50 bg-amber-400/15 px-4 py-1.5 text-center font-mono text-[10px] font-black uppercase tracking-[0.2em] text-amber-200 shadow-[0_0_24px_rgba(251,191,36,0.2)]">
+          Ionic radiation detected · outside the ring · {brLive?.damagePerSecond ?? 4}% hull/s
+        </div>
+      )}
+
+      {brActive && battleRoyale?.feed?.length > 0 && (
+        <div className="pointer-events-none fixed bottom-4 left-4 z-20 w-[min(310px,42vw)] space-y-1">
+          {battleRoyale.feed.map((entry) => (
+            <div
+              key={entry.id}
+              className={`rounded border px-2.5 py-1 font-mono text-[8px] uppercase tracking-wider backdrop-blur-sm ${
+                entry.selfDeath
+                  ? 'border-red-500/40 bg-red-950/70 text-red-200'
+                  : entry.selfKill
+                    ? 'border-emerald-500/40 bg-emerald-950/60 text-emerald-200'
+                    : 'border-slate-700/60 bg-slate-950/60 text-slate-400'
+              }`}
+            >
+              <b className="text-slate-200">{entry.killer}</b>
+              <span className="mx-1 text-slate-600">»</span>
+              <b className="text-slate-200">{entry.victim}</b>
+              <span className="ml-1.5 text-cyan-400">[{entry.weapon}]</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {brActive && combatState.isDead && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-red-950/70 backdrop-blur-md">
+          <div className="hud-panel hud-cut w-[min(420px,90vw)] border-red-500/30 p-8 text-center">
+            <div className="relative mx-auto mb-5 flex h-16 w-16 items-center justify-center">
+              <div className="absolute inset-0 rounded-full border border-red-500/30" />
+              <div className="absolute inset-0 animate-ping rounded-full border border-red-500/30" />
+              <Skull className="h-7 w-7 text-red-400" />
+            </div>
+            <div className="font-mono text-xl font-black uppercase tracking-[0.22em] text-red-400">
+              Airframe Destroyed
+            </div>
+            <div className="mt-1 font-mono text-[10px] uppercase tracking-[0.2em] text-slate-400">
+              Spectating · one life · no rebuild
+            </div>
+            <div className="my-5 grid grid-cols-2 gap-3 border-y border-slate-800/80 py-4">
+              <div>
+                <div className="hud-label">Pilots Alive</div>
+                <div className="hud-num font-mono text-2xl font-black text-cyan-300">
+                  {brLive?.alive ?? 0}/{brLive?.total ?? 0}
+                </div>
+              </div>
+              <div>
+                <div className="hud-label">Your Kills</div>
+                <div className="hud-num font-mono text-2xl font-black text-red-300">
+                  {brLive?.kills ?? combatState.kills}
+                </div>
+              </div>
+            </div>
+            <div className="font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">
+              Match continues until one pilot remains
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Respawn death screen */}
-      {combatState.isDead && (
+      {!brActive && combatState.isDead && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-red-950/70 backdrop-blur-md">
           <div className="hud-panel hud-cut w-[min(420px,90vw)] border-red-500/30 p-8 text-center">
             <div className="relative mx-auto mb-5 flex h-16 w-16 items-center justify-center">
@@ -690,8 +790,8 @@ export default function HUD({
 
             <div className="mx-3 mt-2 space-y-1 rounded-lg border border-slate-800 bg-slate-950/50 px-2.5 py-1.5">
               <div className="flex items-center justify-between font-mono text-[9px] uppercase tracking-wider">
-                <span className="text-slate-400">
-                  {mode === 'endless' ? 'Endless' : 'Campaign'}
+                <span className={brActive ? 'font-bold text-cyan-300' : 'text-slate-400'}>
+                  {brActive ? 'Battle Royale' : mode === 'endless' ? 'Endless' : 'Campaign'}
                 </span>
                 <span className="flex items-center gap-1 font-bold text-amber-300">
                   <Coins className="h-2.5 w-2.5" />
@@ -863,6 +963,20 @@ export default function HUD({
                         <div className="absolute aspect-square w-2/3 rounded-full border border-cyan-500/10" />
                         <div className="absolute aspect-square w-full rounded-full border border-cyan-500/5" />
                       </div>
+
+                      {/* Ion ring */}
+                      {brActive && brZoneCenter && brZonePercent > 0 && (
+                        <div
+                          className="pointer-events-none absolute z-[9] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-cyan-400/80 shadow-[0_0_18px_rgba(34,211,238,0.35)]"
+                          style={{
+                            left: brZoneCenter.left,
+                            top: brZoneCenter.top,
+                            width: `${brZonePercent}%`,
+                            height: `${brZonePercent}%`,
+                          }}
+                          title="Safe ion ring"
+                        />
+                      )}
 
                       {/* Corner brackets */}
                       <div className="pointer-events-none absolute left-1 top-1 h-3 w-3 border-l border-t border-cyan-400/50" />

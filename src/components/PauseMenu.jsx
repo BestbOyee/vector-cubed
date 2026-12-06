@@ -11,12 +11,17 @@ export default function PauseMenu({
   mode,
   level,
   devMode = false,
+  isBattleRoyale = false,
   onOpenDevTools,
   onResume,
   onRestart,
   onAbandon,
 }) {
-  const sortie = mode === 'endless' ? 'Endless survival' : `Campaign · Level ${level}/${LEVELS_PER_MAP}`;
+  const sortie = isBattleRoyale
+    ? 'Sky Collapse · Battle Royale'
+    : mode === 'endless'
+      ? 'Endless survival'
+      : `Campaign · Level ${level}/${LEVELS_PER_MAP}`;
 
   return (
     <div className="absolute inset-0 z-50 flex items-center justify-center bg-slate-950/70 px-4 backdrop-blur-sm">
@@ -39,13 +44,15 @@ export default function PauseMenu({
           >
             <Play className="h-4 w-4" /> Resume
           </button>
-          <button
-            type="button"
-            onClick={onRestart}
-            className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 py-2.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-300 transition-colors hover:border-cyan-500/40 hover:bg-slate-900"
-          >
-            <RotateCcw className="h-3.5 w-3.5" /> Restart sortie
-          </button>
+          {!isBattleRoyale && (
+            <button
+              type="button"
+              onClick={onRestart}
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 py-2.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-300 transition-colors hover:border-cyan-500/40 hover:bg-slate-900"
+            >
+              <RotateCcw className="h-3.5 w-3.5" /> Restart sortie
+            </button>
+          )}
           {devMode && (
             <button
               type="button"
@@ -60,7 +67,7 @@ export default function PauseMenu({
             onClick={onAbandon}
             className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-800 py-2.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-500 transition-colors hover:border-red-500/30 hover:text-red-300"
           >
-            <Home className="h-3.5 w-3.5" /> Abandon to home
+            <Home className="h-3.5 w-3.5" /> {isBattleRoyale ? 'Leave match' : 'Abandon to home'}
           </button>
         </div>
 

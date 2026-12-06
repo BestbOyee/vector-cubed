@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defaultProfile } from '../src/game/profileDefaults.js';
+import { attachBattleRoyaleRelay } from './battleRoyale.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT || 8787);
@@ -232,6 +233,17 @@ app.put('/api/profile', authRequired, (req, res) => {
   }
 });
 
+// Serve the production build from the same origin as the relay. LAN players
+// only need one host and one port; the Vite dev server proxies `/ws` instead.
+const distDir = path.join(__dirname, '..', 'dist');
+if (fs.existsSync(distDir)) {
+  app.use(express.static(distDir, { index: false }));
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' || req.path.startsWith('/api/')) return next();
+    return res.sendFile(path.join(distDir, 'index.html'));
+  });
+}
+
 app.use((error, _req, res, _next) => {
   if (error?.type === 'entity.too.large') {
     return res.status(413).json({ error: 'PROFILE_TOO_LARGE' });
@@ -244,10 +256,12 @@ const server = app.listen(PORT, HOST, () => {
   if (!process.env.JWT_SECRET) {
     console.warn('[auth] JWT_SECRET is not set; using the development fallback.');
   }
-  console.log(`[auth] listening on http://${HOST}:${PORT} · database ${dbPath}`);
+  console.log(`[auth+royale] listening on http://${HOST}:${PORT} · database ${dbPath}`);
 });
+const battleRelay = attachBattleRoyaleRelay(server);
 
 function shutdown() {
+  battleRelay.close();
   server.close(() => {
     db.close();
     process.exit(0);

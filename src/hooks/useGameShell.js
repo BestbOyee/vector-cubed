@@ -18,6 +18,7 @@ import {
   syncAchievements,
 } from '../game/profile';
 import { applyUpgrades, equippedSkin } from '../game/upgrades';
+import { isMapUnlocked, mapUnlockRequirement } from '../game/campaignTimeline';
 import {
   createDevProfile,
   DEV_COINS,
@@ -33,6 +34,7 @@ import {
   restoreDefaultBindings,
   saveSettings,
 } from '../game/settings';
+import { useBattleRoyale } from './useBattleRoyale';
 import {
   commitSession,
   flushProfileSync,
@@ -130,6 +132,9 @@ export function useGameShell() {
   runRef.current = run;
   const runSequence = useRef(0);
   const [toast, setToast] = useState(null);
+  const battleRoyale = useBattleRoyale();
+  const brMatchConsumedRef = useRef(null);
+  const brEndConsumedRef = useRef(null);
 
   // DEV tools stay in the shell so the home menu and pause overlay share one
   // state. `devRef` is the live, render-free channel the world reads each frame
@@ -506,13 +511,23 @@ export function useGameShell() {
     transitionAppState(tab === 'DEPLOY' ? APP_STATES.MENU : APP_STATES.HANGAR);
   };
 
-  const handleDeploy = (nextMode, level = 1) => {
-    if (nextMode !== 'campaign' && nextMode !== 'endless') return;
+  const handleDeploy = (nextMode, level = 1, mapOverride = null) => {
+    if (nextMode !== 'campaign' && nextMode !== 'endless' && nextMode !== 'battleRoyale') return;
+    if (nextMode === 'battleRoyale' && !battleRoyale.match) return;
+    const nextMap = mapOverride ?? selectedMap;
+    // A relay host can bring a lower-progress friend into a later arena; the
+    // campaign and endless routes remain gated by the local story timeline.
+    if (nextMode !== 'battleRoyale' && !isMapUnlocked(profileRef.current, nextMap.id, devMode)) {
+      setToast(`Complete the previous operation to unlock ${nextMap.name}`);
+      return;
+    }
+    if (mapOverride) setSelectedMap(mapOverride);
     runSequence.current += 1;
     const nextRun = {
       id: runSequence.current,
       mode: nextMode,
-      level: nextMode === 'endless' ? 1 : level,
+      level: nextMode === 'campaign' ? level : 1,
+      brMatchId: nextMode === 'battleRoyale' ? battleRoyale.match.matchId : null,
     };
     runRef.current = nextRun;
     setRun(nextRun);
@@ -577,13 +592,14 @@ export function useGameShell() {
 
   const handleRestartRun = () => {
     const current = runRef.current;
-    if (!current) return;
+    if (!current || current.mode === 'battleRoyale') return;
     handleDeploy(current.mode, current.level);
   };
 
   // Leaving a run is always a teardown: the GameSession unmounts, disposing the
   // world, and the home screen is a fresh menu rather than a live backdrop.
   const handleAbandon = () => {
+    if (runRef.current?.mode === 'battleRoyale') battleRoyale.leaveRoom();
     runRef.current = null;
     setRun(null);
     setCampaignState(null);
@@ -622,8 +638,80 @@ export function useGameShell() {
   const handleSelectMap = (map) => {
     // Map choice belongs to the menu. A live sortie must be abandoned first.
     if (inLiveCampaign()) return;
+    if (!isMapUnlocked(profileRef.current, map.id, devMode)) {
+      const previous = mapUnlockRequirement(profileRef.current, map.id, devMode);
+      setToast(
+        previous
+          ? `Clear ${previous.label} to unlock ${map.name}`
+          : `Complete the previous operation to unlock ${map.name}`
+      );
+      return;
+    }
     setSelectedMap(map);
   };
+  // A profile switch, reset or logout can leave the menu pointing at an arena
+  // the new save has not unlocked yet. Fall back to the opening operation (a
+  // live room is exempt because its host owns the arena choice).
+  useEffect(() => {
+    if (battleRoyale.match) return;
+    if (isMapUnlocked(profile, selectedMap.id, devMode)) return;
+    setSelectedMap(MAPS[0]);
+  }, [profile, devMode, selectedMap.id, battleRoyale.match]);
+
+  // A relay start is authoritative: every client in the room receives the
+  // same roster/spawn packet, then this shell mounts one Battle Royale world.
+  useEffect(() => {
+    const match = battleRoyale.match;
+    if (!match || brMatchConsumedRef.current === match.matchId) return;
+    brMatchConsumedRef.current = match.matchId;
+    const map = MAPS.find((item) => item.id === match.room.mapId) ?? MAPS[0];
+    handleDeploy('battleRoyale', 1, map);
+  }, [battleRoyale.match]);
+
+  // The relay declares the winner after the last elimination. Bank the payout
+  // here while the live session is still mounted, then hand off to the result
+  // screen; GameSession unmounts on GAME_OVER and disposes the world.
+  useEffect(() => {
+    const end = battleRoyale.matchEnd;
+    if (!end || runRef.current?.mode !== 'battleRoyale') return;
+    if (brEndConsumedRef.current === end) return;
+    brEndConsumedRef.current = end;
+
+    const self = end.standings.find((pilot) => pilot.id === battleRoyale.selfId);
+    const placement = self
+      ? end.standings.findIndex((pilot) => pilot.id === battleRoyale.selfId) + 1
+      : end.standings.length;
+    const won = end.winner?.id === battleRoyale.selfId;
+    const kills = self?.kills ?? 0;
+    const reward = won ? 750 : Math.max(40, (end.standings.length - placement + 1) * 40 + kills * 25);
+    const nextProfile = {
+      ...profileRef.current,
+      coins: profileRef.current.coins + reward,
+      stats: {
+        ...profileRef.current.stats,
+        // Individual kills were already banked by the flight loop as the relay
+        // snapshots arrived; only the sortie counter belongs here.
+        runs: (profileRef.current.stats?.runs ?? 0) + 1,
+      },
+    };
+    grant(nextProfile);
+    setRunResult({
+      mode: 'battleRoyale',
+      status: won ? 'COMPLETE' : 'FAILED',
+      won,
+      placement,
+      total: end.standings.length,
+      kills,
+      reward,
+      time: end.elapsed,
+      mapId: battleRoyale.match?.room?.mapId ?? selectedMap.id,
+      winnerCallsign: end.winner?.callsign ?? 'NO SURVIVOR',
+      winnerId: end.winner?.id ?? null,
+      roomCode: battleRoyale.match?.room?.code ?? '',
+    });
+    transitionAppState(APP_STATES.GAME_OVER);
+  }, [battleRoyale.matchEnd, battleRoyale.selfId, grant, transitionAppState, selectedMap.id]);
+
   const handleReset = () => {
     if (devMode) {
       const fresh = createDevProfile(profileRef.current);
@@ -637,6 +725,7 @@ export function useGameShell() {
     clearGuestProfile();
     profileRef.current = fresh;
     setProfile(fresh);
+    setSelectedMap(MAPS[0]);
     setRunResult(null);
     if (authUser) flushProfileSync(fresh);
   };
@@ -705,6 +794,7 @@ export function useGameShell() {
     toggleCamera,
     gameRef,
     grant,
+    battleRoyale,
     handleDeploy,
     handlePause,
     handleResume,

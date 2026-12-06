@@ -17,8 +17,8 @@ flight model owns everything that moves.
 
 Stack: **React 18.3 · Three.js 0.186 · Vite 5.4 · Tailwind CSS 4** (via `@tailwindcss/vite`) ·
 lucide-react icons. Plain JavaScript, JSX, no TypeScript, no test runner, no linter config.
-Production bundle is a single ~1,406 kB chunk (390 kB gzip) plus a ~73 kB
-stylesheet (12.4 kB gzip; the exact size moves with what Tailwind scans).
+Production bundle is a single ~1,469 kB chunk (406 kB gzip) plus an ~82 kB
+stylesheet (13.4 kB gzip; the exact size moves with what Tailwind scans).
 
 ---
 
@@ -30,15 +30,17 @@ stylesheet (12.4 kB gzip; the exact size moves with what Tailwind scans).
 │   ├── architecture.md          # this file — as-built description + build plan
 │   └── AGENTS.md                # rules, contracts, ordered backlog
 ├── server/
-│   ├── README.md                # companion API setup and endpoints
-│   ├── index.js                 # optional Express 5 + SQLite auth/profile API
+│   ├── README.md                # companion API + LAN room-relay setup and protocol
+│   ├── index.js                 # optional Express 5 + SQLite auth/profile API, static dist, /ws
+│   ├── battleRoyale.js          # in-memory room relay: roster, clock, ion ring, health/eliminations
 │   └── data/                    # game.db + WAL files (gitignored)
 ├── src/
 │   ├── App.jsx                  # lifecycle switch: GameSession only while playing/paused
 │   ├── hooks/
 │   │   ├── useWorld.js          # 1292 lines: scene/renderer/post chain, map + player build, input, dispose
-│   │   ├── useFlightLoop.js     # 915 lines: animation frame, run/campaign lifecycle, camera, HUD push
-│   │   └── useGameShell.js      # 724 lines: state machine, profile, economy, DEV access, run/deploy/pause handlers
+│   │   ├── useFlightLoop.js     # animation frame, campaign/Battle Royale lifecycle, camera, HUD push
+│   │   ├── useBattleRoyale.js   # room-code lobby state, relay events, live roster/ring/feed
+│   │   └── useGameShell.js      # state machine, profile, economy, DEV access, run/deploy/pause handlers
 │   ├── main.jsx
 │   ├── index.css
 │   ├── audio/
@@ -56,7 +58,11 @@ stylesheet (12.4 kB gzip; the exact size moves with what Tailwind scans).
 │   │   ├── HomeScreen.jsx       # full-width launch + briefing, shop, garage/secondaries, intel, awards, settings
 │   │   ├── AuthModal.jsx        # callsign/password modal + guest upload-vs-fresh choice + local DEV bypass
 │   │   ├── DevPanel.jsx         # DEV-only tools: invulnerability, time scale, wave/boss, coin top-up
+│   │   ├── BattleRoyaleLobby.jsx # room create/join, five-character code, roster, host launch
+│   │   ├── BattleRoyaleResultScreen.jsx # placement, kills, payout, winner and return-to-command
 │   │   └── LevelResultScreen.jsx # debrief: outcome, time, kills, payout, next/retry/command
+│   ├── network/
+│   │   └── BattleRoyaleClient.js # one WebSocket, 20 Hz transforms, 15 Hz snapshots, room events
 │   ├── services/
 │   │   └── auth.js              # JWT session, cloud profile pull/push, debounced sync
 │   ├── game/
@@ -68,6 +74,8 @@ stylesheet (12.4 kB gzip; the exact size moves with what Tailwind scans).
 │   │   ├── secondaryWeapons.js  # MICRO/EMP/FLAK gameplay stats + garage display copy
 │   │   ├── AbilityManager.js    # per-airframe special ability on F
 │   │   ├── CampaignRun.js       # wave quota, difficulty curve, boss finale, extraction, win/fail
+│   │   ├── campaignTimeline.js  # story-ordered route + chain unlock from previous operation
+│   │   ├── RingZone.js          # server-timed ion-ring cylinder shader and radius smoothing
 │   │   └── narrative/
 │   │       ├── characters.js    # Tethered Sky cast: callsign tags, theme colours, emblem keys
 │   │       ├── campaignChapters.js # 10 mission dossiers + named level-5 Dreadnoughts
@@ -107,6 +115,7 @@ stylesheet (12.4 kB gzip; the exact size moves with what Tailwind scans).
 │       ├── flora.js             # shared instanced tree geometries, props and colliders
 │       ├── buildings.js         # instanced box blocks + multi-sphere building colliders
 │       ├── atmosphere.js        # player-following particles/clouds/stars/mist/lightning + PMREM env
+│       ├── remoteDrone.js       # low-LOD opponent proxies, rotor discs, procedural callsign tags
 │       ├── water.js             # 293 lines: river ribbon, dual-scroll ripples, depth tint, foam banks
 │       └── skyDome.js           # shader sky dome: gradient, horizon band, sun disc + halo
 ```
@@ -132,10 +141,12 @@ stylesheet (12.4 kB gzip; the exact size moves with what Tailwind scans).
 | HUD | ✅ | Compass tape, hull percentage, telemetry, afterburner gauge, reticle ammo/active-reload bar, secondary selector with charge pips and lock bar, captionless colour pipper, radar with long-range threat arrows and the world-projected tactical map work |
 | Flight assists | ✅ | STAB/ACRO on `G` (auto-level default, ACRO holds attitude). Altitude hold was removed 2026-12-06: it fought the stick and duplicated a throttle skill |
 | Game loop | ✅ | Five-level campaign per arena (2–3 waves of 3–5, extraction at the (0,0) beacon, Dreadnought finale), endless survival, three-hull runs |
+| Campaign route | ✅ | Home renders the ten operations in chapter order (not `MAPS` order) across three acts. Each arena after Verdant requires the previous operation at 5/5; DEV and a save that already has progress on that arena bypass the gate. Locked nodes are disabled and the shell rejects locked selections |
+| Sky Collapse (Battle Royale) | ✅ Room relay | Up to 32 pilots join by five-character room code, drop at 160 m, one life, shrinking ion ring, PvP laser/secondary damage, kill feed, spectator orbit, last-standing payout. Server owns room/clock/ring/health; clients own flight and projectile detection |
 | Narrative | ✅ Complete | Cast, chapter dossiers, dialogue scripts, the priority-FIFO `TransmissionQueue` and a per-sortie `NarrativeDirector`; the radio strip and synthesized squelch are live, mission triggers (launch, wave clear, boss spawn/enrage/defeat, extraction) and reactive barks fire, and the level-5 plate names the arena's Dreadnought. Campaign launches open a pre-sortie dossier with DEPLOY/ABORT, and the INTEL tab shows operation debriefs, personnel files and intercepts unlocked by persisted arena clears |
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
 | Accounts & sync | ✅ Optional | Username/password JWT auth on a companion Express/SQLite server; local-first profile, guest backup, 5 s debounced cloud saves plus run-end/beforeunload flushes; a local-only `DEV` / `DEV` test account bypasses the server entirely |
-| Home menu | ✅ | Full-viewport shell (no `max-w-5xl` cap) with responsive 4/6/8 padding, six tabs, home deploy dossier and a garage that previews the equipped airframe's own two secondary hardpoints; a local DEV tools panel covers invulnerability, time scale, wave/boss control and coin top-up |
+| Home menu | ✅ | Full-viewport shell (no `max-w-5xl` cap) with responsive 4/6/8 padding, seven tabs, story-ordered campaign timeline, Royale lobby and a garage that previews the equipped airframe's own two secondary hardpoints; a local DEV tools panel covers invulnerability, time scale, wave/boss control and coin top-up |
 | Settings | ✅ | Persisted controls, graphics presets and post toggles, camera/FOV, HUD scale/opacity, aim assist/radar/pipper, live 5-bus audio mixer with focus mute, profile export/import and diagnostics; gamepad and HUD color themes are deferred |
 
 **Playable today:** all ten arenas — verdant is the default. Every map fights a squad of 4 hostiles
@@ -1115,7 +1126,46 @@ WARDEN"` bar, and invulnerability blocked collision and hazard damage in a direc
 (1000 → 1000, then 1000 → 748 with it off). Top-up restored a zeroed wallet to 999,999,999. Reload
 restored DEV; logout cleared the marker and returned to the 0-coin guest save. No console errors.
 
-### 4.18 App lifecycle & deterministic teardown
+### 4.18 Sky Collapse & campaign timeline
+
+**Room relay.** `server/battleRoyale.js` attaches `ws` to the same HTTP server at `/ws`; Vite proxies
+that upgrade in dev/preview and Express serves `dist/` in production. Rooms are in-memory maps keyed
+by a five-character code (32 pilots max). The relay owns lobby membership, the match clock, spawn
+ring, ion-ring phase/radius, server-authoritative zone damage, health and eliminations. It never
+simulates flight. Clients send `state` at 20 Hz; the relay broadcasts a 15 Hz snapshot with every
+pilot's transform/health/kills plus the current zone. The host sends `start`; every client receives
+the same `matchStart` roster and spawn packet.
+
+Zone phases: stable for 20 s, collapse I to 64 % at 150 s, collapse II to 32 % at 240 s, final
+vortex to 9 % at 330 s. The radius is a fraction of the arena's play radius (35 m at Verdant's 390 m)
+and the centre eases toward a seeded final point. Zone damage is 4 %, 9 % and 15 % of the joined
+airframe's hull per second, applied server-side every 500 ms.
+
+**Client.** `BattleRoyaleClient` keeps one socket across the home→session transition. `useBattleRoyale`
+subscribes for lobby/room/zone/feed/result state; `useWorld` builds `RingZone` and one low-LOD proxy
+per opponent before `applyCsmToScene`; `CombatManager` accepts those proxies as remote targets, so
+the existing sticky lock, lead solver, bolts, missiles, flak and radar work unchanged. Remote hits
+call `onRemoteHit` → relay `hit`; the relay applies capped damage and broadcasts it. Local collision
+and map hazards call `onSelfDamage`; incoming relay damage calls `applyNetworkDamage` and disables
+the normal 3 s respawn. `useFlightLoop` streams the local transform, updates the ring/proxies from
+snapshots, mirrors kills, and switches the chase camera to a slow orbit around a surviving pilot
+after elimination. `matchEnd` banks the placement payout and mounts `BattleRoyaleResultScreen`.
+
+**Campaign timeline.** `campaignTimeline.js` maps the chapter order from
+`game/narrative/campaignChapters.js` onto the map catalog; `MAPS` array order is not story order.
+The Launch tab renders act dividers and operation nodes with threat, arena, 0–5 pips and lock copy.
+An arena is unlocked when it is first in the route, DEV is active, the save already has progress on
+it, or the previous chapter is at 5/5. Both the disabled node and `handleSelectMap` enforce the rule.
+
+Verified 2026-12-06: two muted headless Chrome instances created/joined room `AW2EW`, both mounted a
+canvas, showed `ALIVE 2/2`, and relayed transforms (`0 contacts +1 far` on radar). Three head-on
+laser hits dropped each hull to 96 % and left `IMPACT −20`; the relay test independently covered
+create/join, transform relay, a 120-damage elimination, killer credit and `matchEnd` winner. The
+browser run reached the 750-coin winner payout and returned to the command screen. Timeline checks
+with `campaign.verdant = 5` enabled Canyon and left Dust locked; adding `canyon = 5` unlocked Dust.
+No browser console errors; production build passes.
+
+### 4.19 App lifecycle & deterministic teardown
 
 `useGameShell` owns the top-level lifecycle and refuses illegal transitions:
 
@@ -1131,10 +1181,12 @@ restored DEV; logout cleared the marker and returned to the 0-coin guest save. N
   `GameSession` owns `useWorld`, `useFlightLoop`, the HUD and the pause menu. MENU/HANGAR/GAME_OVER
   therefore unmount the canvas and every effect: render loop, input listeners, physics, audio and
   module atmospheres are gone. There is no menu backdrop render.
-- **Launch / level switch:** `handleDeploy` increments a run sequence, stores `{id, mode, level}`,
-  resets all HUD telemetry, then transitions to PLAYING. The new key mounts a fresh world; the
-  flight loop starts Wave 1 / endless wave 1 with a new `00:00.00` timer. Restart, retry, next level
-  and map launch all use this path. Selecting a map or airframe while at home only changes the next
+- **Launch / level switch:** `handleDeploy` increments a run sequence, stores
+  `{id, mode, level, brMatchId}`, resets all HUD telemetry, then transitions to PLAYING. The new key
+  mounts a fresh world; the flight loop starts Wave 1 / endless wave 1 with a new `00:00.00` timer.
+  Restart, retry, next level and map launch all use this path. Battle Royale enters through the same
+  path when the relay's `matchStart` arrives; its map comes from the room, not the campaign gate, and
+  its run has no restart action. Selecting a map or airframe while at home only changes the next
   run's configuration.
 - **Pause:** Esc or the HUD pause button enters PAUSED. The world stays mounted but the loop returns
   before physics/rendering, and `useWorld` drops new key/mouse input. Resume continues the same run;
@@ -1144,9 +1196,10 @@ restored DEV; logout cleared the marker and returned to the 0-coin guest save. N
   retry and command; none resumes the finished simulation.
 - **Sandbox removal:** the old free-flight mode, its home card and `startSandbox` API were removed.
   Home now offers Campaign and Endless; the primary action reads `LAUNCH SORTIE`.
-- **Home navigation:** the header has no Return/Resume button. The tabs are Launch, Shop, Garage,
-  Intel, Awards and Settings, with guest account onboarding directly below the header. Campaign
-  launches open the pre-sortie dossier first; Endless still starts immediately.
+- **Home navigation:** the header has no Return/Resume button. The tabs are Launch, Royale, Shop,
+  Garage, Intel, Awards and Settings, with guest account onboarding directly below the header.
+  Campaign launches open the pre-sortie dossier first; Endless and the Royale room launch start
+  immediately. The Launch tab's arena picker is a story-ordered timeline, not a free catalog.
 - **Achievements:** 14 one-time awards, adding Exterminator (100 kills), Veteran (25 sorties),
   Squadron Builder (4 airframes), Overclocked (module level 5), Arena Tour (clear 3 arenas), Boss
   Breaker (clear level 5) and Marathon (5-minute Endless run).
@@ -1162,7 +1215,7 @@ Abandon returned to a canvas-free home. Seeding level 2 and launching it created
 achievement predicate test unlocked all seven new awards exactly once; build passes.
 
 Verified again 2026-12-06 (narrative Phase 4): the menu still had zero canvases and no
-Return/Resume text; the six tabs read Launch/Shop/Garage/Intel/Awards/Settings. The Launch button
+Return/Resume text; the tabs read Launch/Royale/Shop/Garage/Intel/Awards/Settings. The Launch button
 opened the dossier for OP: WAKE-UP CALL with objective, hazards, Anvil transcript and `AEGIS-01`
 Dreadnought target, still with zero canvases; Abort returned to the menu. Deploy Sortie mounted the
 canvas and removed the home screen. Seeding `campaign {verdant:1, canyon:5, dust:1, jungle:2}` and
@@ -1763,8 +1816,8 @@ bigger than "juice" and several items depend on Phase 2's projectile resolution 
    `import.meta.env.DEV` or an explicit Vite flag before any public build.
 4. **Responsive audit (S).** Check 1920 ultrawide and 1024 tablet: long settings rows and the
    garage's two-card row are the likely pressure points.
-5. **Begin Phase 5 (M).** Code-split `three` and lazy-load the HUD; the single chunk is ~1.42 MB
-   (394 kB gzip).
+5. **Begin Phase 5 (M).** Code-split `three` and lazy-load the HUD; the single chunk is ~1.47 MB
+   (406 kB gzip).
 
 ### Phase 5 — Performance, lifecycle, maintainability (M)
 
@@ -1914,11 +1967,13 @@ visible; C needs new hooks; E needs CSM and a light-budget answer.
 - No external models, textures, audio, or fonts (see AGENTS.md rule 1).
 - No third-party physics engine; the hand-written model is a feature.
 - No state-management library, TypeScript migration, or hosted backend. The optional `server/`
-  companion is local-only and must stay disposable.
+  companion remains disposable; the room relay is in-memory and local/LAN first.
 - No gamepad adapter or HUD color-theme tokenization until those systems are opened deliberately;
   the settings UI already persists their values where applicable. Audio is now opened and must stay
   procedural (no samples).
-- No multiplayer/netcode until the single-player loop in Phase 3 is complete.
+- No matchmaking, persistent lobbies, ranked/anti-cheat service, or hosted multiplayer. Sky
+  Collapse is a room-code relay for casual LAN/internet play; the single-player loop remains the
+  primary run type.
 
 ---
 

@@ -9,6 +9,12 @@ const API_PROXY = {
     target: 'http://127.0.0.1:8787',
     changeOrigin: false,
   },
+  // Same-origin WebSocket for the battle-royale relay. Vite proxies the
+  // upgrade, so a phone on the LAN only needs the dev server's address.
+  '/ws': {
+    target: 'ws://127.0.0.1:8787',
+    ws: true,
+  },
 };
 
 export default defineConfig({

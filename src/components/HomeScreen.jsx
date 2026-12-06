@@ -27,12 +27,20 @@ import {
   Trophy,
   Upload,
   UserRound,
+  Users,
   Volume2,
   Wrench,
   Zap,
 } from 'lucide-react';
 import { ACHIEVEMENTS } from '../game/profile';
 import { LEVELS_PER_MAP } from '../game/CampaignRun';
+import {
+  ACT_LABELS,
+  CAMPAIGN_ROUTE,
+  campaignProgress,
+  isMapUnlocked,
+  mapUnlockRequirement,
+} from '../game/campaignTimeline';
 import { getAirframeBars } from '../config/dronesConfig';
 import { secondaryModesFor } from '../game/secondaryWeapons';
 import { BINDING_ACTIONS, DEFAULT_BINDINGS, formatBinding } from '../game/settings';
@@ -45,9 +53,11 @@ import {
 } from '../game/upgrades';
 import MissionBriefing from './narrative/MissionBriefing';
 import IntelDossierTab from './narrative/IntelDossierTab';
+import BattleRoyaleLobby from './BattleRoyaleLobby';
 
 const TABS = [
   { id: 'DEPLOY', label: 'Launch', icon: Play },
+  { id: 'ROYALE', label: 'Royale', icon: Users },
   { id: 'SHOP', label: 'Shop', icon: ShoppingCart },
   { id: 'GARAGE', label: 'Garage', icon: Wrench },
   { id: 'INTEL', label: 'Intel', icon: Radio },
@@ -321,6 +331,11 @@ export default function HomeScreen({
   defaultMode = 'campaign',
   tab = 'DEPLOY',
   onTabChange,
+  battleRoyale = null,
+  onBattleRoyaleCreate,
+  onBattleRoyaleJoin,
+  onBattleRoyaleLeave,
+  onBattleRoyaleStart,
 }) {
   const [mode, setMode] = useState(defaultMode);
   const [briefingLevel, setBriefingLevel] = useState(null);
@@ -357,6 +372,12 @@ export default function HomeScreen({
     (profile.campaign[selectedMap.id] ?? 0) + 1
   );
   const equipped = profile.owned.includes(profile.equipped) ? profile.equipped : profile.owned[0];
+  const devAccess = Boolean(authUser?.dev);
+  const clearedArenas = CAMPAIGN_ROUTE.filter(
+    ({ map }) => campaignProgress(profile, map.id) >= LEVELS_PER_MAP
+  ).length;
+  const equippedDrone = drones.find((drone) => drone.id === equipped) ?? drones[0];
+  const equippedAirframe = applyUpgrades(equippedDrone, profile.upgrades?.[equippedDrone.id]);
   const bestEndless = profile.records?.endless?.[selectedMap.id] ?? null;
   const bindings = settings.bindings ?? DEFAULT_BINDINGS;
   // Any individual graphics change leaves the named preset; the screen shows
@@ -613,26 +634,115 @@ export default function HomeScreen({
             </section>
 
             <section className="space-y-3">
-              <h2 className="hud-label">Arena</h2>
-              <div className="hud-scroll grid max-h-56 grid-cols-2 gap-1.5 overflow-y-auto pr-1">
-                {maps.map((map) => {
+              <div className="flex items-end justify-between gap-2">
+                <h2 className="hud-label">Campaign Timeline</h2>
+                <span className="font-mono text-[8px] font-bold uppercase tracking-wider text-slate-500">
+                  {clearedArenas}/{CAMPAIGN_ROUTE.length} operations cleared
+                </span>
+              </div>
+              <div className="hud-scroll max-h-[378px] space-y-1 overflow-y-auto pr-1">
+                {CAMPAIGN_ROUTE.map(({ chapter, map }, timelineIndex) => {
                   const active = map.id === selectedMap.id;
+                  const unlocked = isMapUnlocked(profile, map.id, devAccess);
+                  const progress = campaignProgress(profile, map.id);
+                  const cleared = progress >= LEVELS_PER_MAP;
+                  const previous = mapUnlockRequirement(profile, map.id, devAccess);
+                  const startsAct =
+                    timelineIndex === 0 ||
+                    CAMPAIGN_ROUTE[timelineIndex - 1].chapter.act !== chapter.act;
+
                   return (
-                    <button
-                      key={map.id}
-                      type="button"
-                      onClick={() => onSelectMap(map)}
-                      className={`rounded-lg border px-2.5 py-2 text-left transition-colors ${
-                        active
-                          ? 'border-cyan-500/60 bg-cyan-500/10'
-                          : 'border-slate-800 bg-slate-950/40 hover:border-slate-700'
-                      }`}
-                    >
-                      <div className="truncate text-[11px] font-bold text-slate-100">{map.name}</div>
-                      <div className="font-mono text-[8px] uppercase tracking-wider text-slate-500">
-                        Lv {profile.campaign[map.id] ?? 0}/{LEVELS_PER_MAP}
-                      </div>
-                    </button>
+                    <React.Fragment key={map.id}>
+                      {startsAct && (
+                        <div className="flex items-center gap-2 pb-0.5 pt-2 first:pt-0">
+                          <span className="h-px flex-1 bg-cyan-500/15" />
+                          <span className="font-mono text-[7px] font-black uppercase tracking-[0.2em] text-cyan-400/70">
+                            {ACT_LABELS[chapter.act]}
+                          </span>
+                          <span className="h-px flex-1 bg-cyan-500/15" />
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        disabled={!unlocked}
+                        onClick={() => onSelectMap(map)}
+                        className={`group relative flex w-full items-start gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                          active
+                            ? 'border-cyan-500/60 bg-cyan-500/[0.09]'
+                            : cleared
+                              ? 'border-emerald-500/25 bg-emerald-500/[0.04] hover:border-emerald-400/40'
+                              : unlocked
+                                ? 'border-slate-800 bg-slate-950/40 hover:border-slate-700'
+                                : 'cursor-not-allowed border-slate-900 bg-slate-950/20 opacity-55'
+                        }`}
+                      >
+                        <span
+                          className={`relative z-10 mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full border font-mono text-[9px] font-black ${
+                            cleared
+                              ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
+                              : active
+                                ? 'border-cyan-400 bg-cyan-500 text-gray-950'
+                                : unlocked
+                                  ? 'border-cyan-500/35 bg-slate-950 text-cyan-300'
+                                  : 'border-slate-800 bg-slate-950 text-slate-600'
+                          }`}
+                        >
+                          {cleared ? <Check className="h-3.5 w-3.5" /> : unlocked ? chapter.order : <Lock className="h-3 w-3" />}
+                        </span>
+                        {timelineIndex < CAMPAIGN_ROUTE.length - 1 && (
+                          <span
+                            className={`absolute bottom-[-5px] left-[23px] top-8 z-0 w-px ${
+                              cleared ? 'bg-emerald-500/35' : 'bg-slate-800'
+                            }`}
+                          />
+                        )}
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center justify-between gap-2">
+                            <span className="truncate font-mono text-[9px] font-black uppercase tracking-[0.12em] text-slate-300">
+                              {chapter.label}
+                            </span>
+                            <span
+                              className={`shrink-0 font-mono text-[7px] font-bold uppercase tracking-wider ${
+                                chapter.threat === 'TERMINAL' || chapter.threat === 'EXTREME'
+                                  ? 'text-red-400'
+                                  : chapter.threat === 'SEVERE' || chapter.threat === 'HIGH'
+                                    ? 'text-amber-300'
+                                    : 'text-slate-500'
+                              }`}
+                            >
+                              {chapter.threat}
+                            </span>
+                          </span>
+                          <span className="mt-0.5 flex items-center justify-between gap-2">
+                            <span className="truncate text-[11px] font-bold text-slate-100">
+                              {map.name}
+                            </span>
+                            <span className="shrink-0 font-mono text-[8px] uppercase tracking-wider text-slate-500">
+                              {progress}/{LEVELS_PER_MAP}
+                            </span>
+                          </span>
+                          <span className="mt-1 flex items-center gap-1">
+                            {Array.from({ length: LEVELS_PER_MAP }, (_, level) => (
+                              <span
+                                key={level}
+                                className={`h-1 flex-1 rounded-full ${
+                                  level < progress
+                                    ? 'bg-emerald-400/80'
+                                    : level === progress && unlocked
+                                      ? 'bg-cyan-400/60'
+                                      : 'bg-slate-800'
+                                }`}
+                              />
+                            ))}
+                          </span>
+                          {!unlocked && previous && (
+                            <span className="mt-1 block truncate font-mono text-[7px] uppercase tracking-wider text-amber-300/70">
+                              Locked · clear {previous.label}
+                            </span>
+                          )}
+                        </span>
+                      </button>
+                    </React.Fragment>
                   );
                 })}
               </div>
@@ -676,6 +786,20 @@ export default function HomeScreen({
               </div>
             </section>
           </div>
+        )}
+
+        {tab === 'ROYALE' && battleRoyale && (
+          <BattleRoyaleLobby
+            profile={profile}
+            selectedMap={selectedMap}
+            airframe={equippedAirframe}
+            authUser={authUser}
+            battleRoyale={battleRoyale}
+            onCreate={onBattleRoyaleCreate}
+            onJoin={onBattleRoyaleJoin}
+            onLeave={onBattleRoyaleLeave}
+            onStart={onBattleRoyaleStart}
+          />
         )}
 
         {tab === 'SHOP' && (

@@ -27,6 +27,9 @@ export default function GameSession({ shell, run }) {
     devRef: shell.devRef,
     setVisionMode: shell.setVisionMode,
     onToggleCamera: shell.toggleCamera,
+    run,
+    battleRoyale: shell.battleRoyale,
+    brClient: shell.battleRoyale.clientRef.current,
   });
 
   useFlightLoop({
@@ -49,6 +52,8 @@ export default function GameSession({ shell, run }) {
     settingsRef: shell.settingsRef,
     devRef: shell.devRef,
     radio,
+    battleRoyale: shell.battleRoyale,
+    brClient: shell.battleRoyale.clientRef.current,
   });
 
   return (
@@ -65,6 +70,7 @@ export default function GameSession({ shell, run }) {
         mode={shell.mode}
         coins={shell.profile.coins}
         radio={radio}
+        battleRoyale={shell.battleRoyale}
         onPause={shell.handlePause}
       />
       {shell.appState === 'PAUSED' && (
@@ -73,6 +79,7 @@ export default function GameSession({ shell, run }) {
           mode={shell.mode}
           level={run.level}
           devMode={shell.devMode}
+          isBattleRoyale={run.mode === 'battleRoyale'}
           onOpenDevTools={shell.handleDevOpen}
           onResume={shell.handleResume}
           onRestart={shell.handleRestartRun}
