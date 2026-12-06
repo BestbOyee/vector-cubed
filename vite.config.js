@@ -1,87 +1,41 @@
-import { spawn } from 'node:child_process';
-import net from 'node:net';
 import { defineConfig } from 'vite';
 import tailwindcss from '@tailwindcss/vite';
 
-// The optional commander server is a sibling Node process. Proxying keeps the
-// client on one origin in dev and preview, so the JWT never needs a CORS
-// workaround for normal play.
-const RELAY_PORT = 8787;
+// Cloud saves live in the optional account server. Proxying keeps the client on
+// one origin in dev and preview, so the JWT never needs a CORS workaround.
 const API_PROXY = {
   '/api': {
-    target: `http://127.0.0.1:${RELAY_PORT}`,
+    target: 'http://127.0.0.1:8787',
     changeOrigin: false,
-  },
-  // Same-origin WebSocket for the battle-royale relay. Vite proxies the
-  // upgrade, so a phone on the LAN only needs the dev server's address.
-  '/ws': {
-    target: `ws://127.0.0.1:${RELAY_PORT}`,
-    ws: true,
   },
 };
 
-function relayListening(port = RELAY_PORT) {
-  return new Promise((resolve) => {
-    const socket = net.connect({ port, host: '127.0.0.1' });
-    const done = (listening) => {
-      socket.destroy();
-      resolve(listening);
-    };
-    socket.setTimeout(600, () => done(false));
-    socket.once('connect', () => done(true));
-    socket.once('error', () => done(false));
-  });
-}
-
 /**
- * Sky Collapse needs a relay for rooms, and one terminal is enough: the dev and
- * preview servers start it and stop it with themselves. If the account server
- * cannot load its native database (school Chromebooks and other locked-down
- * machines), the rooms-only entry point takes over so multiplayer still works.
+ * Sky Collapse rooms are served by the Vite process itself: the relay attaches
+ * a WebSocket server at `/ws` to the dev/preview HTTP server. Nothing extra is
+ * spawned and nothing listens on a second port, so creating a room works in one
+ * terminal, on locked-down machines, and in hosted previews that only run Vite.
+ * The relay only needs `ws`; accounts stay in the optional `server/index.js`.
  */
-function companionRelay() {
-  let child = null;
-  let stopping = false;
-  let fallingBack = false;
-
-  const stop = () => {
-    stopping = true;
-    child?.kill('SIGTERM');
-    child = null;
-  };
-
-  const launch = (entry, { onFail } = {}) => {
-    const proc = spawn(process.execPath, [entry], { stdio: 'inherit' });
-    child = proc;
-    proc.once('exit', (code) => {
-      if (child === proc) child = null;
-      if (stopping) return;
-      onFail?.(code);
-    });
-    return proc;
-  };
-
-  const start = async () => {
-    if (child || (await relayListening())) return;
-    launch('server/index.js', {
-      onFail: async () => {
-        if (stopping || fallingBack) return;
-        fallingBack = true;
-        // A restart can hand the port to the previous process for a moment.
-        await new Promise((resolve) => setTimeout(resolve, 500));
-        if (await relayListening()) return;
-        console.warn('[relay] account server unavailable; starting rooms-only relay.');
-        launch('server/relay.js');
-      },
-    });
-  };
+function inProcessRelay() {
+  let relay = null;
 
   const attach = (server) => {
-    start();
-    server.httpServer?.once('close', stop);
+    const httpServer = server.httpServer;
+    if (relay || !httpServer) return;
+    import('./server/battleRoyale.js')
+      .then(({ attachBattleRoyaleRelay }) => {
+        relay = attachBattleRoyaleRelay(httpServer);
+        console.log('[royale] in-process room relay on /ws');
+        httpServer.once('close', () => {
+          relay?.close();
+          relay = null;
+        });
+      })
+      .catch((error) => {
+        console.error('[royale] room relay failed to start:', error);
+      });
   };
-
-  process.once('exit', stop);
 
   return {
     name: 'sky-collapse-relay',
@@ -94,7 +48,7 @@ function companionRelay() {
 export default defineConfig({
   plugins: [
     tailwindcss(),
-    companionRelay(),
+    inProcessRelay(),
   ],
   server: {
     proxy: API_PROXY,

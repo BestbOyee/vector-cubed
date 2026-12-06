@@ -3,20 +3,22 @@
 Optional username/password accounts plus the **Sky Collapse** room relay. The game still boots and
 saves locally without it; the server adds cloud profile sync and multiplayer rooms.
 
-`npm run dev` and `npm run preview` start this server for you: the Vite adapter in
-`vite.config.js` spawns it on `127.0.0.1:8787` when nothing is listening there, and stops it when the
-dev server exits. Sky Collapse rooms therefore work with one command and one terminal.
+`npm run dev` and `npm run preview` do not need this process at all. The Vite adapter in
+`vite.config.js` imports the relay and attaches it to the same HTTP server at `/ws`, so rooms work on
+the page's own origin: one command, one terminal, no second port. The relay needs nothing but `ws`,
+so that also works on locked-down machines where `better-sqlite3`/`bcrypt` cannot build — only the
+account endpoints below require them.
 
-The manual entry points are still there for a standalone host:
+Run this process when you want accounts, or a standalone host:
 
 ```bash
-npm run server       # accounts + rooms
+npm run server       # accounts + rooms, serves dist/ on 8787
 npm run server:dev   # restart on file changes
 npm run relay        # rooms only, no database
 ```
 
-Both Vite servers proxy `/api` and `/ws` to `127.0.0.1:8787`. If that port is already taken by a
-relay you started yourself, the adapter leaves it alone.
+A standalone server keeps `/api` reachable in dev through the Vite proxy. It does not serve `/ws` to
+the dev server any more; the in-process relay does.
 
 ## Playing on separate devices (LAN)
 
@@ -43,10 +45,10 @@ The production server serves `dist/` and the WebSocket relay at `/ws` on the sam
 WebSocket has no authentication; anyone with the room code can join a lobby. Room state lives in
 memory, so restarting the relay closes active rooms.
 
-`server/index.js` needs `better-sqlite3` and `bcrypt`, which cannot always be built on locked-down
-machines (school Chromebooks, lab images). If it exits while starting, the Vite adapter logs
-`[relay] account server unavailable` and launches `server/relay.js` instead: rooms keep working and
-only cloud accounts are disabled. The game still saves to the browser as a guest.
+On a machine where `better-sqlite3` or `bcrypt` cannot be built (school Chromebooks, lab images),
+skip this file and use `npm run relay` for a rooms-only host, or simply play through `npm run dev`,
+which already serves rooms in-process. Accounts are the only feature that needs the native modules;
+the game keeps saving to the browser as a guest either way.
 
 ## Configuration
 

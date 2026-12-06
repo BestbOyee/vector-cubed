@@ -493,7 +493,23 @@ function snapshotTick() {
 }
 
 export function attachBattleRoyaleRelay(server) {
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  // The relay can share a server with something else that upgrades — Vite's HMR
+  // socket, for one. `ws` with `{ server, path }` answers every other upgrade
+  // with a 400, so claim `/ws` ourselves and leave the rest alone.
+  const wss = new WebSocketServer({ noServer: true });
+  const onUpgrade = (request, socket, head) => {
+    let pathname;
+    try {
+      pathname = new URL(request.url, 'http://localhost').pathname;
+    } catch {
+      return;
+    }
+    if (pathname !== '/ws') return;
+    wss.handleUpgrade(request, socket, head, (client) => {
+      wss.emit('connection', client, request);
+    });
+  };
+  server.on('upgrade', onUpgrade);
   const snapshotTimer = setInterval(snapshotTick, SNAPSHOT_MS);
   const zoneTimer = setInterval(zoneTick, ZONE_TICK_MS);
   const cleanupTimer = setInterval(() => {
@@ -519,6 +535,7 @@ export function attachBattleRoyaleRelay(server) {
     clearInterval(snapshotTimer);
     clearInterval(zoneTimer);
     clearInterval(cleanupTimer);
+    server.off('upgrade', onUpgrade);
     for (const socket of wss.clients) socket.terminate();
     wss.close();
   };

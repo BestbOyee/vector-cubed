@@ -1002,11 +1002,9 @@ third-party identity exists.
 - **Configuration**: `PORT` (8787), `HOST` (127.0.0.1), `JWT_SECRET`,
   `TOKEN_TTL` (30d) and `GAME_DB_PATH` (`server/data/game.db`). Without `JWT_SECRET` the server warns
   and uses a development fallback; a deployed instance must set it. `server/data/` and `.env` are
-  gitignored. `npm run dev` and `npm run preview` start it through the `companionRelay` plugin in
-  `vite.config.js` (skip when 8787 is already listening, stopped with the Vite server);
-  `npm run server` / `npm run server:dev` (watch mode) run it standalone. If `better-sqlite3` or
-  `bcrypt` cannot load — school Chromebooks and other locked-down machines — the adapter falls back
-  to `server/relay.js`, a rooms-only entry point that needs nothing but `ws`.
+  gitignored, and `npm run server` / `npm run server:dev` (watch mode) run the standalone entry
+  point, which also serves `dist/` on 8787. Dev and preview only proxy `/api` here; the room relay
+  runs inside the Vite process instead (see 4.18).
 - **Local-first client** (`src/services/auth.js`): the profile still saves to
   `drone-combat-profile-v1` first. Signed-in changes schedule a cloud PUT with a 5 s debounce;
   `flushProfileSync` forces a save at run end and on `beforeunload`. Session keys are separate
@@ -1133,10 +1131,12 @@ restored DEV; logout cleared the marker and returned to the 0-coin guest save. N
 
 ### 4.18 Sky Collapse & campaign timeline
 
-**Room relay.** `server/battleRoyale.js` attaches `ws` to the same HTTP server at `/ws`; Vite proxies
-that upgrade in dev/preview and Express serves `dist/` in production. Dev and preview bring the
-relay up themselves (`companionRelay` in `vite.config.js`), so creating a room never needs a second
-terminal; if the account server cannot start, `server/relay.js` serves rooms without accounts. Rooms are in-memory maps keyed
+**Room relay.** `server/battleRoyale.js` claims `/ws` on whatever HTTP server it is given, routing
+upgrades by pathname so it can share a server with Vite's HMR socket, and Express serves `dist/` plus
+the relay on 8787 in production. In dev and preview the `inProcessRelay` plugin in `vite.config.js`
+imports the same module and attaches it to the Vite HTTP server, so creating a room needs one command
+and no second port; the relay depends only on `ws`, which also covers machines where the account
+database cannot build. Rooms are in-memory maps keyed
 by a five-character code (32 pilots max). The relay owns lobby membership, the match clock, spawn
 ring, ion-ring phase/radius, server-authoritative zone damage, health and eliminations. It never
 simulates flight. Clients send `state` at 20 Hz; the relay broadcasts a 15 Hz snapshot with every

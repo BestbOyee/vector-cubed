@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 
 const ERROR_COPY = {
-  CONNECT_FAILED: 'Relay offline — run `npm run server` in the project, then press Create room again.',
+  CONNECT_FAILED: 'Relay offline — rooms need the game server. Run `npm run dev` (or `npm run server`), then press Create room again.',
   CONNECT_TIMEOUT: 'Relay timed out. Check the server and network, then press Create room again.',
   CONNECTION_LOST: 'Relay connection dropped. Press Create room to reconnect.',
   ROOM_NOT_FOUND: 'No room with that code. Check the five characters.',

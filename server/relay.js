@@ -5,9 +5,10 @@ import { attachBattleRoyaleRelay } from './battleRoyale.js';
  * Rooms-only relay.
  *
  * `server/index.js` adds accounts and needs better-sqlite3/bcrypt, which cannot
- * always be built on locked-down machines (school Chromebooks, lab images). The
- * Vite adapter falls back to this entry point so multiplayer rooms still work
- * there; only cloud profile sync is unavailable.
+ * always be built on locked-down machines (school Chromebooks, lab images).
+ * This entry point serves rooms with nothing but `ws`, so a standalone host
+ * still gets multiplayer where only cloud profile sync is unavailable. Dev and
+ * preview do not need it: they attach the same relay inside Vite.
  */
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || '127.0.0.1';
