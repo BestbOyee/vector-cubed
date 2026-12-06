@@ -62,6 +62,8 @@ export function useGameShell() {
     position: { x: 0, z: 0 },
     rotationY: 0,
     arenaRadius: 390,
+    boostGauge: 1,
+    boostReady: true,
   });
   const [combatState, setCombatState] = useState({
     health: 1000,
@@ -74,6 +76,10 @@ export function useGameShell() {
     playerDamageFlash: false,
     damageEvent: null,
     radarEnemies: [],
+    ammo: 24,
+    maxAmmo: 24,
+    isReloading: false,
+    reloadProgress: 0,
   });
   const [visionMode, setVisionMode] = useState(0);
   const [cameraMode, setCameraMode] = useState('CHASE');

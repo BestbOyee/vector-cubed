@@ -26,9 +26,8 @@ export const DRONES = [
     color: '#06b6d4',
     rotorCount: 4,
     hull: 1000,
-    weapon: { name: 'Twin LMG', damage: 20, cooldown: 0.16, speed: 135 },
+    weapon: { name: 'Twin LMG', damage: 20, cooldown: 0.16, speed: 135, magSize: 24, reloadTime: 2.0 },
     ability: { id: 'boost', name: 'Speed Boost', description: '+50% thrust for 4 s', cooldown: 12, duration: 4, thrust: 1.5 },
-    bars: { speed: 60, armor: 40, agility: 70 },
   },
   {
     id: 'nano-speed',
@@ -44,9 +43,8 @@ export const DRONES = [
     color: '#ec4899',
     rotorCount: 4,
     hull: 700,
-    weapon: { name: 'Rapid Blasters', damage: 12, cooldown: 0.085, speed: 150 },
+    weapon: { name: 'Rapid Blasters', damage: 12, cooldown: 0.085, speed: 150, magSize: 30, reloadTime: 1.7 },
     ability: { id: 'dash', name: 'Evasive Roll', description: 'Burst dash in the current direction', cooldown: 7, duration: 0.35, impulse: 24 },
-    bars: { speed: 90, armor: 30, agility: 95 },
   },
   {
     id: 'hex-heavy',
@@ -62,9 +60,8 @@ export const DRONES = [
     color: '#3b82f6',
     rotorCount: 6,
     hull: 1400,
-    weapon: { name: 'Heavy Autocannon', damage: 34, cooldown: 0.28, speed: 120 },
+    weapon: { name: 'Heavy Autocannon', damage: 34, cooldown: 0.28, speed: 120, magSize: 16, reloadTime: 2.4 },
     ability: { id: 'shield', name: 'Energy Shield', description: '80% damage reduction for 4 s', cooldown: 16, duration: 4, scale: 0.2 },
-    bars: { speed: 50, armor: 85, agility: 45 },
   },
   {
     id: 'stealth',
@@ -80,9 +77,8 @@ export const DRONES = [
     color: '#7c3aed',
     rotorCount: 4,
     hull: 900,
-    weapon: { name: 'Plasma Burst', damage: 26, cooldown: 0.2, speed: 145 },
+    weapon: { name: 'Plasma Burst', damage: 26, cooldown: 0.2, speed: 145, magSize: 18, reloadTime: 2.1 },
     ability: { id: 'cloak', name: 'Cloaking Field', description: 'Invisible to hostiles for 4 s, breaks on firing', cooldown: 18, duration: 4 },
-    bars: { speed: 80, armor: 35, agility: 85 },
   },
   {
     id: 'octo-heavy',
@@ -98,9 +94,8 @@ export const DRONES = [
     color: '#eab308',
     rotorCount: 8,
     hull: 1800,
-    weapon: { name: 'Dual Heavy Guns', damage: 40, cooldown: 0.32, speed: 125 },
+    weapon: { name: 'Dual Heavy Guns', damage: 40, cooldown: 0.32, speed: 125, magSize: 12, reloadTime: 2.8 },
     ability: { id: 'repair', name: 'Emergency Repair', description: 'Restore 30% hull', cooldown: 30, duration: 0, heal: 0.3 },
-    bars: { speed: 35, armor: 100, agility: 30 },
   },
   {
     id: 'emp-disruptor',
@@ -116,12 +111,33 @@ export const DRONES = [
     color: '#22d3ee',
     rotorCount: 6,
     hull: 1200,
-    weapon: { name: 'Shock Ray', damage: 14, cooldown: 0.075, speed: 160 },
+    weapon: { name: 'Shock Ray', damage: 14, cooldown: 0.075, speed: 160, magSize: 32, reloadTime: 2.2 },
     ability: { id: 'emp', name: 'EMP Blast', description: 'Stun hostiles within 55 m for 3 s', cooldown: 20, duration: 3, radius: 55 },
-    bars: { speed: 55, armor: 70, agility: 55 },
   },
 ];
 
 export const DRONE_BY_ID = Object.fromEntries(DRONES.map((drone) => [drone.id, drone]));
 
 export const STARTING_DRONE_ID = 'quad-standard';
+
+// Every stat bar is normalized against one shared reference so the loadout
+// cards, deploy summary and garage preview draw comparable bars. Without this
+// the shop mixed raw point values with reference values and only the first bar
+// filled. `applyUpgrades` output can be passed in unchanged.
+const REFERENCE_TOP_SPEED = 30;
+const REFERENCE_HULL = 1800;
+const REFERENCE_DAMAGE = 40;
+const REFERENCE_AGILITY = 2.5;
+
+const statPercent = (value, reference) =>
+  Math.round(Math.min(1, Math.max(0, value / reference)) * 100);
+
+export function getAirframeBars(drone) {
+  const topSpeed = Math.sqrt((drone.maxThrust * 3.0) / drone.dragCoeff);
+  return {
+    speed: statPercent(topSpeed, REFERENCE_TOP_SPEED),
+    armor: statPercent(drone.hull, REFERENCE_HULL),
+    firepower: statPercent(drone.weapon.damage, REFERENCE_DAMAGE),
+    agility: statPercent(drone.agility, REFERENCE_AGILITY),
+  };
+}

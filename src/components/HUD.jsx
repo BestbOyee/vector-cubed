@@ -1,9 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { MAPS } from '../config/mapsConfig';
 import {
   Activity, Compass, BatteryCharging, Zap, Camera, Navigation, MapPin,
-  Shield, Crosshair, Skull, Award, Radar, Swords, Layers, Rocket,
+  Shield, Crosshair, Skull, Award, Radar, Swords,
   Coins, Menu,
 } from 'lucide-react';
 
@@ -12,9 +11,6 @@ const RADAR_SIZE = RADAR_RADIUS * 2;
 const MAP_SCALE = 0.55;
 const RADAR_RANGE = Math.round(RADAR_RADIUS / MAP_SCALE);
 const COMPASS_PX_PER_DEG = 2.2;
-// Matches DronePhysics.cruiseThrustFactor; used only for the loadout readout.
-const CRUISE_THRUST_FACTOR = 3.0;
-const MAX_AGILITY = 2.5;
 
 const CARDINALS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 
@@ -30,7 +26,7 @@ const KEYBINDS = [
   ['C', 'CAMERA'],
   ['V', 'VISOR'],
   ['G', 'ASSIST'],
-  ['H', 'ALT HOLD'],
+  ['R', 'RELOAD'],
 ];
 
 const TONE_ALT = { icon: 'text-cyan-400', value: 'text-cyan-200', bar: 'bg-cyan-400' };
@@ -70,14 +66,64 @@ function StatBlock({ icon: Icon, label, value, valueClass }) {
   );
 }
 
+// The intercept marker is driven straight from a mutable frame object written
+// by the render loop. Reading it in a rAF and writing the transform here keeps
+// the pipper smooth at render rate without a React commit per frame.
+function LeadPipper({ frame }) {
+  const boxRef = useRef(null);
+  const ringRef = useRef(null);
+  const labelRef = useRef(null);
+  const lockedRef = useRef(false);
+
+  useEffect(() => {
+    if (!frame) return undefined;
+    lockedRef.current = null;
+    let raf = 0;
+    const tick = () => {
+      raf = requestAnimationFrame(tick);
+      const box = boxRef.current;
+      if (!box) return;
+      box.style.opacity = frame.visible ? '1' : '0';
+      if (!frame.visible) return;
+      box.style.transform = `translate(-50%, -50%) translate(${frame.x}vw, ${frame.y}vh)`;
+      if (frame.locked !== lockedRef.current) {
+        lockedRef.current = frame.locked;
+        box.classList.toggle('text-emerald-300', frame.locked);
+        box.classList.toggle('text-amber-300', !frame.locked);
+        if (ringRef.current) ringRef.current.style.transform = frame.locked ? 'scale(1.1)' : 'scale(1)';
+        if (labelRef.current) labelRef.current.textContent = frame.locked ? 'LOCK' : 'LEAD';
+      }
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [frame]);
+
+  return (
+    <div
+      ref={boxRef}
+      className="pointer-events-none absolute left-0 top-0 z-20 text-amber-300 opacity-0"
+      style={{ transform: 'translate(-50%, -50%) translate(50vw, 50vh)' }}
+    >
+      <div ref={ringRef} className="relative flex h-10 w-10 items-center justify-center transition-transform duration-100">
+        <div className="absolute inset-0 rounded-full border-2 border-current opacity-90 shadow-[0_0_10px_currentColor]" />
+        <div className="absolute inset-1.5 rounded-full border border-dashed border-current opacity-55" />
+        <div className="absolute left-0 top-0 h-2 w-2 border-l border-t border-current" />
+        <div className="absolute right-0 top-0 h-2 w-2 border-r border-t border-current" />
+        <div className="absolute bottom-0 left-0 h-2 w-2 border-b border-l border-current" />
+        <div className="absolute bottom-0 right-0 h-2 w-2 border-b border-r border-current" />
+        <div className="h-1.5 w-1.5 rotate-45 border border-current bg-gray-950/40" />
+        <div ref={labelRef} className="absolute -bottom-3.5 font-mono text-[7px] font-black tracking-[0.22em]">
+          LEAD
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export default function HUD({
   telemetry,
   combatState,
-  selectedDrone,
-  drones = [selectedDrone],
-  onSelectDrone,
   selectedMap,
-  onSelectMap,
   cameraMode = 'CHASE',
   visionMode = 0,
   campaign = null,
@@ -86,7 +132,6 @@ export default function HUD({
   onExit,
 }) {
   const [isPhotoMode, setIsPhotoMode] = useState(false);
-  const [activeTab, setActiveTab] = useState('DRONES');
   const [showHitMarker, setShowHitMarker] = useState(false);
   const [showDamageFlash, setShowDamageFlash] = useState(false);
   const [damageIndicator, setDamageIndicator] = useState(null);
@@ -214,6 +259,8 @@ export default function HUD({
   const altitude = Number(telemetry.altitude);
   const speed = Number(telemetry.speed);
   const throttle = Number(telemetry.throttle);
+  const boostGauge = Number(telemetry.boostGauge ?? 1);
+  const boostReady = telemetry.boostReady !== false;
 
   const onRadarContacts = radarContacts.filter(({ visible }) => visible).length;
   const padCoord = getHeadingUpCoords(landingPadPos.x, landingPadPos.z);
@@ -386,29 +433,34 @@ export default function HUD({
 
           {/* Predictive pipper: the intercept point, not the target's body.
               Amber while acquiring, green once the 6° micro-gimbal can help. */}
-          {telemetry.lead && (
-            <div
-              className="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-1/2"
-              style={{ left: `${telemetry.lead.x}%`, top: `${telemetry.lead.y}%` }}
-            >
-              <div
-                className={`relative flex h-10 w-10 items-center justify-center transition-transform duration-100 ${
-                  telemetry.lead.locked
-                    ? 'scale-110 text-emerald-300'
-                    : 'scale-100 text-amber-300'
-                }`}
-              >
-                <div className="absolute inset-0 rounded-full border-2 border-current opacity-90 shadow-[0_0_10px_currentColor]" />
-                <div className="absolute inset-1.5 rounded-full border border-dashed border-current opacity-55" />
-                <div className="absolute left-0 top-0 h-2 w-2 border-l border-t border-current" />
-                <div className="absolute right-0 top-0 h-2 w-2 border-r border-t border-current" />
-                <div className="absolute bottom-0 left-0 h-2 w-2 border-b border-l border-current" />
-                <div className="absolute bottom-0 right-0 h-2 w-2 border-b border-r border-current" />
-                <div className="h-1.5 w-1.5 rotate-45 border border-current bg-gray-950/40" />
-                <div className="absolute -bottom-3.5 font-mono text-[7px] font-black tracking-[0.22em]">
-                  {telemetry.lead.locked ? 'LOCK' : 'LEAD'}
-                </div>
+          <LeadPipper frame={telemetry.leadFrame} />
+
+          {/* Ammo counter beside the reticle, with the reload bar underneath. */}
+          {!combatState.isDead && (
+            <div className="pointer-events-none absolute left-1/2 top-1/2 z-20 -translate-y-1/2 translate-x-[70px]">
+              <div className="flex items-baseline gap-1 rounded border border-slate-700/60 bg-gray-950/60 px-2 py-1 font-mono">
+                <span className={`text-lg font-black leading-none ${
+                  combatState.isReloading ? 'text-amber-300' : 'text-cyan-200'
+                }`}>
+                  {combatState.ammo ?? 24}
+                </span>
+                <span className="text-[10px] font-bold text-slate-500">/ {combatState.maxAmmo ?? 24}</span>
               </div>
+              {combatState.isReloading ? (
+                <div className="mt-1 w-20">
+                  <div className="font-mono text-[8px] font-black tracking-[0.16em] text-amber-300">
+                    RELOADING
+                  </div>
+                  <div className="mt-0.5 h-1 overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className="h-full bg-amber-400"
+                      style={{ width: `${Math.round((combatState.reloadProgress ?? 0) * 100)}%` }}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-1 font-mono text-[8px] tracking-[0.16em] text-slate-600">R · RELOAD</div>
+              )}
             </div>
           )}
 
@@ -656,122 +708,7 @@ export default function HUD({
               </div>
             </div>
 
-            <div className="space-y-2.5 p-3">
-              <div className="grid grid-cols-2 gap-1 rounded-lg border border-slate-800 bg-slate-950/60 p-1">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('DRONES')}
-                  className={`flex items-center justify-center gap-1.5 rounded-md py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider transition-colors ${
-                    activeTab === 'DRONES'
-                      ? 'bg-cyan-500 text-gray-950'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <Rocket className="h-3 w-3" /> Drones
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('MAPS')}
-                  className={`flex items-center justify-center gap-1.5 rounded-md py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider transition-colors ${
-                    activeTab === 'MAPS'
-                      ? 'bg-cyan-500 text-gray-950'
-                      : 'text-slate-400 hover:text-white'
-                  }`}
-                >
-                  <Layers className="h-3 w-3" /> Arenas
-                </button>
-              </div>
-
-              {activeTab === 'DRONES' ? (
-                <div className="hud-scroll flex max-h-[244px] flex-col gap-1.5 overflow-y-auto pr-1">
-                  {drones.map((drone) => {
-                    const isSelected = selectedDrone.id === drone.id;
-                    const topSpeed = Math.round(
-                      Math.sqrt((drone.maxThrust * CRUISE_THRUST_FACTOR) / drone.dragCoeff)
-                    );
-                    const agilityBars = Math.max(
-                      1,
-                      Math.round((drone.agility / MAX_AGILITY) * 5)
-                    );
-                    return (
-                      <button
-                        type="button"
-                        key={drone.id}
-                        onClick={() => onSelectDrone(drone)}
-                        className={`group relative w-full rounded-lg border px-2.5 py-2 text-left transition-colors ${
-                          isSelected
-                            ? 'border-cyan-500/60 bg-gradient-to-r from-cyan-500/15 to-blue-600/10'
-                            : 'border-slate-800/80 bg-slate-950/40 hover:border-slate-700 hover:bg-slate-800/40'
-                        }`}
-                      >
-                        {isSelected && (
-                          <span className="absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-full bg-cyan-400" />
-                        )}
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-[11px] font-bold text-slate-100">
-                            {drone.name}
-                          </span>
-                          <span className="hud-num shrink-0 font-mono text-[9px] font-bold text-cyan-300">
-                            {topSpeed} m/s
-                          </span>
-                        </div>
-                        <div className="mt-1.5 flex items-center justify-between">
-                          <span className="font-mono text-[9px] uppercase tracking-wider text-slate-500">
-                            {drone.rotorCount} rotors · {drone.mass} kg
-                          </span>
-                          <div className="flex items-end gap-[2px]" title={`Agility ${drone.agility}`}>
-                            {Array.from({ length: 5 }).map((_, i) => (
-                              <span
-                                key={i}
-                                className={`w-[3px] rounded-sm ${
-                                  i < agilityBars ? 'bg-cyan-400/80' : 'bg-slate-700'
-                                }`}
-                                style={{ height: `${5 + i * 2}px` }}
-                              />
-                            ))}
-                          </div>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              ) : (
-                <div className="hud-scroll flex max-h-[244px] flex-col gap-1.5 overflow-y-auto pr-1">
-                  {MAPS.map((map) => {
-                    const isSelected = selectedMap.id === map.id;
-                    return (
-                      <button
-                        type="button"
-                        key={map.id}
-                        onClick={() => onSelectMap(map)}
-                        className={`relative w-full rounded-lg border px-2.5 py-2 text-left transition-colors ${
-                          isSelected
-                            ? 'border-cyan-500/60 bg-gradient-to-r from-cyan-500/15 to-blue-600/10'
-                            : 'border-slate-800/80 bg-slate-950/40 hover:border-slate-700 hover:bg-slate-800/40'
-                        }`}
-                      >
-                        {isSelected && (
-                          <span className="absolute bottom-1.5 left-0 top-1.5 w-0.5 rounded-full bg-cyan-400" />
-                        )}
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="flex items-center gap-1.5 text-[11px] font-bold text-slate-100">
-                            <MapPin className="h-3 w-3 text-cyan-400" /> {map.name}
-                          </span>
-                          {isSelected && (
-                            <span className="font-mono text-[8px] uppercase tracking-widest text-cyan-300">
-                              Active
-                            </span>
-                          )}
-                        </div>
-                        <div className="mt-0.5 truncate text-[9px] text-slate-500">
-                          {map.description}
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-
+            <div className="p-3">
               <div className="grid grid-cols-[1fr_2.25rem] gap-1.5">
                 <button
                   type="button"
@@ -984,32 +921,47 @@ export default function HUD({
               />
             </div>
 
+            {/* Afterburner: 3 s burst, 12 s recharge. Cyan when ready,
+                amber while refilling, red while nearly empty. */}
+            <div className="mt-2 rounded-md border border-slate-800/70 bg-slate-950/40 px-2.5 py-1.5">
+              <div className="flex items-center justify-between">
+                <span className="flex items-center gap-1.5 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-slate-500">
+                  <Zap className="h-3 w-3 text-cyan-400" /> Afterburner
+                </span>
+                <span className={`font-mono text-[8px] font-bold tracking-wider ${
+                  boostReady ? 'text-cyan-300' : 'text-amber-300'
+                }`}>
+                  {boostReady ? 'READY' : 'RECHARGE'}
+                </span>
+              </div>
+              <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-800">
+                <div
+                  className={`h-full transition-[width] duration-100 ${
+                    boostReady
+                      ? 'bg-cyan-400'
+                      : boostGauge < 0.3
+                        ? 'animate-pulse bg-red-500'
+                        : 'animate-pulse bg-amber-400'
+                  }`}
+                  style={{ width: `${Math.min(100, Math.max(0, boostGauge * 100))}%` }}
+                />
+              </div>
+            </div>
+
             {/* Flight status */}
             <div className="mt-2 flex items-center justify-between rounded-md border border-slate-800/70 bg-slate-950/40 px-2.5 py-1.5">
               <span className="flex items-center gap-1.5 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-slate-500">
                 <Activity className="h-3 w-3 text-cyan-400" /> Systems
               </span>
-              <span className="flex items-center gap-1">
-                <span
-                  title="G · auto-level / acro"
-                  className={`rounded border px-1.5 py-0.5 font-mono text-[8px] font-bold tracking-wider ${
-                    telemetry.stabilized === false
-                      ? 'border-amber-400/40 bg-amber-400/10 text-amber-300'
-                      : 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300'
-                  }`}
-                >
-                  {telemetry.stabilized === false ? 'ACRO' : 'STAB'}
-                </span>
-                <span
-                  title="H · altitude hold"
-                  className={`rounded border px-1.5 py-0.5 font-mono text-[8px] font-bold tracking-wider ${
-                    telemetry.altitudeHold
-                      ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300'
-                      : 'border-slate-700/70 bg-slate-900/50 text-slate-600'
-                  }`}
-                >
-                  ALT
-                </span>
+              <span
+                title="G · auto-level / acro"
+                className={`rounded border px-1.5 py-0.5 font-mono text-[8px] font-bold tracking-wider ${
+                  telemetry.stabilized === false
+                    ? 'border-amber-400/40 bg-amber-400/10 text-amber-300'
+                    : 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300'
+                }`}
+              >
+                {telemetry.stabilized === false ? 'ACRO' : 'STAB'}
               </span>
             </div>
           </div>

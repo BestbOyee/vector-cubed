@@ -92,9 +92,25 @@ function scatterRimRocks(carver, getHeightAt, countPerSide = 160) {
   return transforms;
 }
 
+// A butte is a vertically stretched rock 25–45 m tall. One sphere at its mid
+// height left the base and crown passable, so each hull is covered by a column
+// of overlapping spheres sampled along the variant's real bounding box.
+const BUTTE_COLLIDER_LAYERS = 16;
+
 function createButtes(scene, carver, getHeightAt) {
   const butteVariants = generateRockVariants({ count: 3, seed: 555, detail: 2, jaggedness: 0.5 });
   const butteMaterial = createTerrainMaterial('rock', { seed: 321, repeat: 3, roughnessBase: 0.95, vertexColors: false });
+
+  const variantBounds = butteVariants.map((geometry) => {
+    geometry.computeBoundingBox();
+    const box = geometry.boundingBox;
+    return {
+      minY: box.min.y,
+      maxY: box.max.y,
+      extentX: Math.max(Math.abs(box.min.x), Math.abs(box.max.x)),
+      extentZ: Math.max(Math.abs(box.min.z), Math.abs(box.max.z)),
+    };
+  });
 
   const butteSpots = [
     { z: -260 }, { z: -90 }, { z: 110 }, { z: 270 },
@@ -110,7 +126,9 @@ function createButtes(scene, carver, getHeightAt) {
     const z = spot.z;
     const floorY = getHeightAt(x, z);
 
-    const geo = butteVariants[idx % butteVariants.length];
+    const variantIndex = idx % butteVariants.length;
+    const geo = butteVariants[variantIndex];
+    const bounds = variantBounds[variantIndex];
     const butte = new THREE.Mesh(geo, butteMaterial);
     const height = 25 + Math.random() * 20;
     const radiusX = 6 + Math.random() * 3;
@@ -118,17 +136,38 @@ function createButtes(scene, carver, getHeightAt) {
     butte.scale.set(radiusX, height, radiusZ);
     const centerY = floorY + height * 0.5;
     butte.position.set(x, centerY, z);
-    butte.rotation.y = Math.random() * Math.PI * 2;
+    const spin = Math.random() * Math.PI * 2;
+    butte.rotation.y = spin;
     butte.castShadow = true;
     butte.receiveShadow = true;
     group.add(butte);
 
-    colliders.push({
-      x,
-      y: centerY,
-      z,
-      radius: ((radiusX + radiusZ) / 2) * 0.85,
-    });
+    // Rotate the horizontal extents with the mesh so the collider column does
+    // not hang off the silhouette on a diagonally turned rock.
+    const cos = Math.abs(Math.cos(spin));
+    const sin = Math.abs(Math.sin(spin));
+    const halfX = bounds.extentX * radiusX;
+    const halfZ = bounds.extentZ * radiusZ;
+    const worldHalfX = Math.hypot(halfX * cos, halfZ * sin);
+    const worldHalfZ = Math.hypot(halfX * sin, halfZ * cos);
+    // Slightly inside the jagged surface; a sphere column cannot follow every
+    // noise spike without leaving invisible walls.
+    const baseRadius = ((worldHalfX + worldHalfZ) * 0.5) * 0.9;
+    const minY = centerY + bounds.minY * height;
+    const maxY = centerY + bounds.maxY * height;
+    const span = Math.max(1, maxY - minY);
+    const halfSpan = span * 0.5;
+    const midY = (minY + maxY) * 0.5;
+
+    for (let layer = 0; layer < BUTTE_COLLIDER_LAYERS; layer++) {
+      const t = (layer + 0.5) / BUTTE_COLLIDER_LAYERS;
+      const y = minY + span * t;
+      const normalised = (y - midY) / halfSpan;
+      // Icosahedral cross-section: fat through the middle, tapering at the
+      // crown and base. The floor keeps the tips from collapsing to nothing.
+      const taper = Math.sqrt(Math.max(0.18, 1 - normalised * normalised));
+      colliders.push({ x, y, z, radius: baseRadius * taper });
+    }
   });
 
   scene.add(group);

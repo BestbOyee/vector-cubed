@@ -154,9 +154,9 @@ const FinalGradeShader = {
       vec2 p = ( vUv - 0.5 ) * 2.0;
       float radius = length( p );
 
-      // Visor optics: a gentle barrel curve, strongest at the corners. Samples
-      // are clamped, so the edge stretches slightly instead of showing black.
-      vec2 visorUv = clamp( 0.5 + p * ( 1.0 + 0.045 * dot( p, p ) ) * 0.5, 0.0, 1.0 );
+      // Flat lens: the camera image is sampled straight through, so terrain
+      // edges and horizon lines stay undistorted across the whole viewport.
+      vec2 visorUv = vUv;
       vec3 color = texture2D( tDiffuse, visorUv ).rgb;
 
       // Volcanic heat haze: warp the image inside the projected lava channel.
@@ -1056,8 +1056,8 @@ export function useWorld({
       if (e.code === 'KeyG' && !e.repeat) {
         physics.autoLevel = !physics.autoLevel;
       }
-      if (e.code === 'KeyH' && !e.repeat) {
-        physics.toggleAltitudeHold();
+      if (e.code === 'KeyR' && !e.repeat) {
+        combatManager.startReload();
       }
       if (e.code === 'Space') {
         combatManager.firePlayerLaser(physics.position, physics.rotation, physics.velocity);

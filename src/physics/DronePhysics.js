@@ -22,8 +22,14 @@ export class DronePhysics {
     // Base horizontal cruise speed multiplier
     this.cruiseThrustFactor = 3.0;
 
-    // Boost & Airbrake multipliers
+    // Boost & Airbrake multipliers. Boost is a finite burst: the gauge drains
+    // over `boostDuration`, then a full `boostRecharge` cooldown refills it.
     this.boostMultiplier = 2.2;
+    this.boostDuration = 3.0;
+    this.boostRecharge = 12.0;
+    this.boostGauge = 1;
+    this.boostCooldown = 0;
+    this.boostReady = true;
     this.isBoosting = false;
     this.isBraking = false;
 
@@ -49,18 +55,19 @@ export class DronePhysics {
     // neutral; the Speed Boost ability raises it while active.
     this.abilityThrustMult = 1;
 
-    // Flight assists. Auto-level is the default feel: releasing pitch/roll
+    // Flight assist. Auto-level is the default feel: releasing pitch/roll
     // springs the attitude back to level. G switches to ACRO, which holds the
-    // last attitude until the opposite input is applied. Altitude hold (H)
-    // trims throttle toward the altitude captured when it was engaged.
+    // last attitude until the opposite input is applied.
     this.autoLevel = true;
-    this.altitudeHold = false;
-    this.holdAltitude = 0;
   }
 
-  toggleAltitudeHold() {
-    this.altitudeHold = !this.altitudeHold;
-    if (this.altitudeHold) this.holdAltitude = this.position.y;
+  // Ends a burst and starts the recharge. The gauge restarts at empty so the
+  // cooldown always reads as a clean 0 → 1 refill, whether the burst ran out
+  // or the player released Shift early.
+  _startBoostCooldown() {
+    this.boostCooldown = this.boostRecharge;
+    this.boostGauge = 0;
+    this.boostReady = false;
   }
 
   setDroneProfile(profile) {
@@ -82,9 +89,32 @@ export class DronePhysics {
     let maxCollisionImpact = 0;
     let peakCollisionNormal = null;
 
-    // Check Boost & Airbrake inputs
-    this.isBoosting = !!(keys['ShiftLeft'] || keys['ShiftRight']);
+    // Boost is gated by the gauge, not just the key: a held Shift cannot
+    // restart the burst while the 12 s cooldown is still refilling.
+    const boostHeld = !!(keys['ShiftLeft'] || keys['ShiftRight']);
     this.isBraking = !!(keys['KeyX'] || keys['ControlLeft']);
+
+    if (!this.isBoosting && boostHeld && this.boostReady) {
+      this.isBoosting = true;
+    }
+    if (this.isBoosting) {
+      if (!boostHeld) {
+        this.isBoosting = false;
+        this._startBoostCooldown();
+      } else {
+        this.boostGauge = Math.max(0, this.boostGauge - delta / this.boostDuration);
+        if (this.boostGauge <= 0) {
+          this.isBoosting = false;
+          this._startBoostCooldown();
+        }
+      }
+    }
+    if (this.boostCooldown > 0) {
+      this.boostCooldown = Math.max(0, this.boostCooldown - delta);
+      this.boostGauge = 1 - this.boostCooldown / this.boostRecharge;
+      this.boostReady = this.boostCooldown <= 0;
+      if (this.boostReady) this.boostGauge = 1;
+    }
 
     // Smooth continuous throttle ramping
     if (keys['KeyW']) {
@@ -92,27 +122,6 @@ export class DronePhysics {
     }
     if (keys['KeyS']) {
       this.throttle = Math.max(0.0, this.throttle - delta * 1.5);
-    }
-
-    // Altitude hold trims throttle toward the captured altitude. Touching
-    // W/S is a manual override and drops the hold, so the player never fights
-    // the assist for the stick.
-    if (this.altitudeHold) {
-      if (keys['KeyW'] || keys['KeyS']) {
-        this.altitudeHold = false;
-      } else {
-        const hoverThrottle = THREE.MathUtils.clamp(
-          (9.81 * this.mass * this.gravityScale) / (this.maxThrust * 1.5 * this.abilityThrustMult),
-          0,
-          1
-        );
-        const target = THREE.MathUtils.clamp(
-          hoverThrottle + (this.holdAltitude - this.position.y) * 0.05 - this.velocity.y * 0.1,
-          0,
-          1
-        );
-        this.throttle = THREE.MathUtils.lerp(this.throttle, target, Math.min(1, delta * 4));
-      }
     }
 
     // Target inputs from keyboard

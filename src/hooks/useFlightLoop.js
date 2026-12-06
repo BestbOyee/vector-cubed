@@ -260,6 +260,10 @@ export function useFlightLoop({
     const heatNdc = new THREE.Vector3();
     const leadView = new THREE.Vector3();
     const leadNdc = new THREE.Vector3();
+    // Render-rate pipper: the projected intercept is written into this stable
+    // object every frame and the HUD reads it with its own rAF loop. Telemetry
+    // still publishes at 24 Hz, so the marker never waits for a React commit.
+    const leadFrame = { visible: false, x: 50, y: 50, locked: false };
     const proximityNear = [];
     const proximityDir = new THREE.Vector3();
     let menuFrame = false;
@@ -707,34 +711,34 @@ export function useFlightLoop({
         radial.value = 0;
       }
 
+      // Project the lead point every rendered frame. Sampling the same
+      // solution the trigger uses keeps the marker honest; only the DOM write
+      // is immediate, React still publishes telemetry at 24 Hz.
+      let leadVisible = false;
+      if (!combatManager.isPlayerDead && !combatManager.playerCloaked) {
+        const solution = combatManager.getLeadSolution(physics.position, physics.rotation, physics.velocity);
+        if (solution) {
+          camera.updateMatrixWorld();
+          leadView.copy(solution.point).applyMatrix4(camera.matrixWorldInverse);
+          if (leadView.z < -2) {
+            leadNdc.copy(solution.point).project(camera);
+            if (Math.abs(leadNdc.x) < 1.02 && Math.abs(leadNdc.y) < 1.02) {
+              leadFrame.x = (leadNdc.x + 1) * 50;
+              leadFrame.y = (1 - leadNdc.y) * 50;
+              leadFrame.locked = solution.locked;
+              leadVisible = true;
+            }
+          }
+        }
+      }
+      leadFrame.visible = leadVisible;
+
       hudPublishIn += delta;
       if (hudPublishIn >= HUD_PUBLISH_INTERVAL) {
         hudPublishIn %= HUD_PUBLISH_INTERVAL;
 
         let headingDeg = Math.round((-physics.rotation.y * (180 / Math.PI)) % 360);
         if (headingDeg < 0) headingDeg += 360;
-
-        // In-world lead pipper: project the intercept point so the HUD marker
-        // sits on the spot the bolt would actually cross, not on the target.
-        let leadPipper = null;
-        if (!combatManager.isPlayerDead) {
-          const solution = combatManager.getLeadSolution(physics.position, physics.rotation, physics.velocity);
-          if (solution) {
-            camera.updateMatrixWorld();
-            leadView.copy(solution.point).applyMatrix4(camera.matrixWorldInverse);
-            if (leadView.z < -2) {
-              leadNdc.copy(solution.point).project(camera);
-              if (Math.abs(leadNdc.x) < 1.02 && Math.abs(leadNdc.y) < 1.02) {
-                leadPipper = {
-                  x: (leadNdc.x + 1) * 50,
-                  y: (1 - leadNdc.y) * 50,
-                  time: solution.time,
-                  locked: solution.locked,
-                };
-              }
-            }
-          }
-        }
 
         const proximity = evaluateProximity(
           physics.position,
@@ -747,7 +751,7 @@ export function useFlightLoop({
         );
 
         setTelemetry({
-          lead: leadPipper,
+          leadFrame,
           incoming: combatManager.getIncomingWarning(physics.position, physics.rotation.y),
           proximity,
           altitude: physics.position.y.toFixed(1),
@@ -758,7 +762,8 @@ export function useFlightLoop({
           rotationY: physics.rotation.y,
           arenaRadius: physics.arenaRadius,
           stabilized: physics.autoLevel,
-          altitudeHold: physics.altitudeHold,
+          boostGauge: physics.boostGauge,
+          boostReady: physics.boostReady,
         });
 
         setCombatState({
@@ -772,6 +777,12 @@ export function useFlightLoop({
           playerDamageFlash: hudPlayerHit,
           damageEvent: hudDamageEvent,
           radarEnemies: combatManager.getRadarEnemies(),
+          ammo: combatManager.ammo,
+          maxAmmo: combatManager.magSize,
+          isReloading: combatManager.isReloading,
+          reloadProgress: combatManager.reloadDuration > 0
+            ? 1 - combatManager.reloadTimer / combatManager.reloadDuration
+            : 0,
           ability: abilityManager.snapshot()
         });
 

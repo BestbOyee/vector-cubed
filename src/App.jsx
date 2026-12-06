@@ -1,7 +1,6 @@
 import React from 'react';
 import { DRONES } from './config/dronesConfig';
 import { MAPS } from './config/mapsConfig';
-import { applyUpgrades } from './game/upgrades';
 import HUD from './components/HUD';
 import HomeScreen from './components/HomeScreen';
 import { useGameShell } from './hooks/useGameShell';
@@ -45,13 +44,7 @@ export default function App() {
       <HUD
         telemetry={shell.telemetry}
         combatState={shell.combatState}
-        selectedDrone={shell.airframe}
-        drones={DRONES.filter((drone) => shell.profile.owned.includes(drone.id)).map((drone) =>
-          applyUpgrades(drone, shell.profile.upgrades?.[drone.id])
-        )}
-        onSelectDrone={(drone) => shell.handleEquip(drone.id)}
         selectedMap={shell.selectedMap}
-        onSelectMap={shell.handleSelectMap}
         cameraMode={shell.cameraMode}
         visionMode={shell.visionMode}
         campaign={shell.campaignState}

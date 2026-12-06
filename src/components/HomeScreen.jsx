@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { ACHIEVEMENTS } from '../game/profile';
 import { LEVELS_PER_MAP } from '../game/CampaignRun';
+import { getAirframeBars } from '../config/dronesConfig';
 import {
   applyUpgrades,
   MAX_UPGRADE_LEVEL,
@@ -45,12 +46,11 @@ const CONTROLS = [
   ['↑ / ↓', 'Pitch'],
   ['SHIFT', 'Boost'],
   ['X', 'Brake'],
-  ['E', 'Probe'],
+  ['R', 'Reload'],
   ['F', 'Ability'],
   ['C', 'Camera'],
   ['V', 'Visor mode'],
   ['G', 'Auto-level'],
-  ['H', 'Altitude hold'],
 ];
 
 const MODULE_ICONS = { plating: Shield, weapons: Crosshair, motors: Gauge };
@@ -60,22 +60,34 @@ function formatRunTime(seconds) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
-function StatBar({ label, value, icon: Icon, tone }) {
+function StatBar({ label, value, icon: Icon, tone, bar }) {
   return (
     <div className="flex items-center gap-2">
       <Icon className={`h-3 w-3 shrink-0 ${tone}`} />
-      <span className="w-12 shrink-0 font-mono text-[9px] uppercase tracking-wider text-slate-500">
+      <span className="w-14 shrink-0 font-mono text-[9px] uppercase tracking-wider text-slate-500">
         {label}
       </span>
       <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800">
         <span
-          className={`block h-full rounded-full ${tone.replace('text-', 'bg-')}`}
-          style={{ width: `${value}%` }}
+          className={`block h-full rounded-full ${bar}`}
+          style={{ width: `${Math.min(100, Math.max(0, value))}%` }}
         />
       </span>
       <span className="hud-num w-6 text-right font-mono text-[9px] font-bold text-slate-400">
-        {value}
+        {Math.round(value)}
       </span>
+    </div>
+  );
+}
+
+function AirframeStats({ drone }) {
+  const bars = getAirframeBars(drone);
+  return (
+    <div className="space-y-1.5">
+      <StatBar label="Speed" value={bars.speed} icon={Gauge} tone="text-cyan-400" bar="bg-cyan-400" />
+      <StatBar label="Armor" value={bars.armor} icon={Shield} tone="text-blue-400" bar="bg-blue-400" />
+      <StatBar label="Firepower" value={bars.firepower} icon={Crosshair} tone="text-amber-400" bar="bg-amber-400" />
+      <StatBar label="Agility" value={bars.agility} icon={Crosshair} tone="text-pink-400" bar="bg-pink-400" />
     </div>
   );
 }
@@ -127,11 +139,7 @@ function DroneCard({ drone, profile, onBuy, onEquip }) {
         </div>
       </div>
 
-      <div className="space-y-1.5">
-        <StatBar label="Speed" value={drone.bars.speed} icon={Gauge} tone="text-cyan-400" />
-        <StatBar label="Armor" value={drone.bars.armor} icon={Shield} tone="text-blue-400" />
-        <StatBar label="Agility" value={drone.bars.agility} icon={Crosshair} tone="text-pink-400" />
-      </div>
+      <AirframeStats drone={drone} />
 
       <div className="flex items-center justify-between gap-2 border-t border-slate-800 pt-2">
         <span className="font-mono text-[9px] uppercase tracking-wider text-slate-500">
@@ -492,10 +500,8 @@ export default function HomeScreen({
                       <div className="mt-1 flex items-center gap-1 font-mono text-[8px] uppercase tracking-wider text-cyan-300">
                         <Zap className="h-2.5 w-2.5" /> {drone.ability.name}
                       </div>
-                      <div className="mt-2 space-y-1.5">
-                        <StatBar label="Speed" value={drone.bars.speed} icon={Gauge} tone="text-cyan-400" />
-                        <StatBar label="Armor" value={drone.bars.armor} icon={Shield} tone="text-blue-400" />
-                        <StatBar label="Agility" value={drone.bars.agility} icon={Crosshair} tone="text-pink-400" />
+                      <div className="mt-2">
+                        <AirframeStats drone={drone} />
                       </div>
                     </>
                   );
@@ -554,6 +560,10 @@ export default function HomeScreen({
                       <div className="hud-num text-sm font-black text-slate-100">{value}</div>
                     </div>
                   ))}
+                </div>
+
+                <div className="mt-3">
+                  <AirframeStats drone={tuned} />
                 </div>
 
                 <div className="mt-3 space-y-2">

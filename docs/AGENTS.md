@@ -110,19 +110,20 @@ Non-negotiable details:
 
 ### 2.4 Tuning constants
 
-- Physics constants live in `DronePhysics` (`cruiseThrustFactor`, `boostMultiplier`, control rates,
-  friction, `arenaRadius`) and chassis numbers in `src/config/dronesConfig.js`. Collision damage
-  thresholds/rates live in `CombatManager` (`collisionMinSpeed`, `collisionDamagePerMps`). Damage
-  events must keep the HUD contract: `{ kind, amount, angle }`, angle in degrees relative to the
-  drone's heading (0 front, +90 right), `null` when there is no horizontal side.
+- Physics constants live in `DronePhysics` (`cruiseThrustFactor`, `boostMultiplier`, 3 s
+  `boostDuration`, 12 s `boostRecharge`, control rates, friction, `arenaRadius`) and chassis numbers
+  in `src/config/dronesConfig.js`. Collision damage thresholds/rates live in `CombatManager`
+  (`collisionMinSpeed`, `collisionDamagePerMps`). Damage events must keep the HUD contract:
+  `{ kind, amount, angle }`, angle in degrees relative to the drone's heading (0 front, +90 right),
+  `null` when there is no horizontal side.
 - Remember: **top speed ≈ √(maxThrust × cruiseFactor / dragCoeff)**; mass changes acceleration, not
   top speed. Changing `mass` to "make a drone faster" is wrong.
 - Change one constant at a time, state the before/after in the commit, and update the derived table
   in `docs/architecture.md` §4.1 if the result changes materially.
-- Flight assists are `DronePhysics` state, not React state: `autoLevel` defaults true (`G` toggles
-  ACRO, which holds pitch/roll on release) and `altitudeHold` starts false (`H` captures altitude,
-  `W`/`S` cancels). They are rebuilt with the world. Add assist readouts through telemetry, and keep
-  `e.repeat` blocked on their keys.
+- Flight assist state is `DronePhysics`, not React state: `autoLevel` defaults true (`G` toggles
+  ACRO, which holds pitch/roll on release) and is rebuilt with the world. Add assist readouts through
+  telemetry, and keep `e.repeat` blocked on their keys. Altitude hold (`H`) was removed 2026-12-06;
+  do not reintroduce its capture/trim state or an ALT chip.
 - Presentation thresholds stay with their systems: camera bank (4° max, gain 0.16) and proximity
   horizon (2.4 s, 2.4 m hull margin) are constants at the top of `useFlightLoop.js`, next to the
   effects they drive.
@@ -131,14 +132,24 @@ Non-negotiable details:
   exit were tuned for the 800 m fields on 2026-12-05, together with a 4-hostile sandbox squad
   (`SANDBOX_HOSTILES`); the campaign wave size stays in `CampaignRun`. `playerLaserSpeed` is derived
   from `playerWeapon.speed` so the lead pipper cannot drift from the gun. The Dreadnought keeps its
-  own `_updateBoss` routine and is not on the FSM.
-- Aiming contract: 24°/115 m acquisition, `enemy.velocity` measured once per update,
-  `getLeadSolution(playerPos, playerRot, playerVel)` subtracts the bolt's 30 % player carry, and
-  `locked` is only true inside 6°. Never reintroduce a body snap or a wider firing cone.
-- Attack telegraphs paint for 1.2 s before an enemy burst. `_cancelTelegraph` belongs on every
-  state exit, stun, LOS loss and death. Death spirals keep the hull alive until terrain/prop impact
-  or the 6 s fallback, then detonate; dying hulls must stay out of targeting, radar and bolt
-  collision, and sandbox respawns 6 s after detonation. Do not restore the old instant kill pop.
+  own `_updateBoss` routine and is not on the FSM. Squads steer off one another inside
+  `AI_SEPARATION_RADIUS` (22 m) with a hard push under 7 m; `ATTACK` reverses its strafe every
+  2.2–4.2 s and bobs altitude; a locked target jinks for 1.2 s on the player's shot if its evade
+  cooldown is ready. Keep those in `_moveEnemy` / `_updateEnemyAI`, not in the render loop.
+- Aiming contract: 24°/115 m acquisition and a sticky **36°/135 m** retention cone with a 0.6 s LOS
+  grace. `enemy.velocity` is an EMA of frame displacement (α ≈ 0.15 at 60 fps), measured once per
+  update; `getLeadSolution(playerPos, playerRot, playerVel)` subtracts the bolt's 30 % player carry,
+  and `locked` is only true inside 6°. Never reintroduce a body snap or a wider firing cone.
+- Magazines are per-airframe data (`magSize`, `reloadTime`) and live in `CombatManager`:
+  `firePlayerLaser` consumes a round, an empty magazine blocks the trigger and starts a reload, and
+  `startReload()` backs `R`. Expose `ammo`/`maxAmmo`/`isReloading`/`reloadProgress` through combat
+  telemetry; do not put ammo in `dronesConfig` UI state.
+- Attack telegraphs prime a red **nose charge** for 1.2 s before an enemy burst; there must be no
+  beam, tracer or connector mesh drawn between the hostile and the player. `_cancelTelegraph`
+  belongs on every state exit, stun, LOS loss and death. Death spirals keep the hull alive until
+  terrain/prop impact or the 6 s fallback, then detonate; dying hulls must stay out of targeting,
+  radar and bolt collision, and sandbox respawns 6 s after detonation. Do not restore the old
+  instant kill pop.
 - Prop colliders are broadphased by `src/utils/colliderGrid.js`. Build it once per world with
   `physics.setPropColliders(colliders)` and hand `physics.colliderGrid` to `CombatManager`; query
   with a reused array (`queryNear` / `querySegment`). Do not reintroduce full
@@ -302,10 +313,17 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
 
 ### 2.7 HUD & styling
 
-- The HUD is one tactical console: centred compass tape, command/loadout panel (left),
+- The HUD is one tactical console: centred compass tape, command panel (left),
   flight-systems panel with hull and telemetry (right), radar (bottom right) and a keybind strip
   (bottom centre, `xl` and up). Keep new readouts inside that layout; do not add another floating
   panel without removing one.
+- In flight the command panel is **tactical only** — kills, score, hostiles, campaign/wave quota and
+  objectives. Drone and arena selection belongs on `HomeScreen` (deploy/garage) and must not return
+  as in-flight tabs. The afterburner gauge sits under the flight meters; the magazine counter and
+  reload bar sit beside the reticle.
+- The lead pipper is render-rate: `useFlightLoop` writes a mutable `leadFrame` every frame and the
+  HUD's `LeadPipper` reads it in its own rAF loop. Do not move that marker back onto the 24 Hz
+  telemetry object or it will visibly step.
 - Shared HUD classes (`.hud-panel`, `.hud-label`, `.hud-num`, `.hud-scroll`, `.radar-sweep`) live in
   `src/index.css` under `@layer components`. **Keep them in a layer.** Unlayered CSS outranks every
   Tailwind utility, so an unlayered `.hud-panel { position: relative }` breaks `absolute` on any
@@ -432,8 +450,9 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       per map (kills alongside), persisted in `profile.records` and shown on deploy + result banner
 
 ### Phase 4 — Flight feel & juice — safe items complete 2026-12-06; audio/blur deferred
-- [x] Auto-level/ACRO on `G` and altitude hold on `H` (2026-12-05): STAB is the default feel,
-      ACRO holds attitude, hold trims to the captured altitude and cancels on throttle input; HUD chips
+- [x] Auto-level/ACRO on `G` (2026-12-05): STAB is the default feel, ACRO holds attitude; HUD chip.
+      Altitude hold on `H` shipped with it and was removed 2026-12-06 (it fought the throttle); the
+      ALT chip, keybind and telemetry field are gone.
 - [x] World-look pass (2026-12-01): shader sky with sun disc/halo, terrain slope splatting, macro
       noise, strata bands, drifting cloud shadows and valley mist on canyon/verdant
 - [x] Canyon river: carved-floor ribbon, depth tint, dual scrolling ripples and foam banks
@@ -503,11 +522,13 @@ haze), D (visor optics, FLIR/NVG, damage glitch, lead pipper) shipped 2026-12-03
       palette); [x] water `wakeAt` hook on canyon river + flooded sheet (pooled foam rings);
       [x] flora wind deflection on jungle/verdant canopies (drone gust); [x] volcanic heat haze
       (projected lava sources, masked in the final grade pass)
-- **D. Visor HUD** — [x] barrel distortion + edge fringing in the grade pass; [x] damage glitch
-      (DOM scanlines + channel split on the 200 ms damage event); [x] FLIR/night vision on `V`
-      (dedicated pass after the grade, FLIR swaps emissive/thermal meshes to unlit white);
-      [x] in-world lead pipper (24°/115 m acquisition, 6° micro-gimbal, measured enemy velocity);
-      [x] red 1.2 s attack telegraphs + directional incoming chevron (2026-12-06)
+- **D. Visor HUD** — [x] flat lens + edge fringing in the grade pass (the 4.5 % corner barrel was
+      removed 2026-12-06); [x] damage glitch (DOM scanlines + channel split on the 200 ms damage
+      event); [x] FLIR/night vision on `V` (dedicated pass after the grade, FLIR swaps
+      emissive/thermal meshes to unlit white); [x] in-world lead pipper (24°/115 m acquisition,
+      6° micro-gimbal, EMA velocity, sticky 36° retention, render-rate pipper);
+      [x] red 1.2 s attack telegraphs as a nose charge + directional incoming chevron (2026-12-06;
+      the connector beam was removed the same day)
 - **E. Lighting moods** — [x] golden hour for Canyon Desert (2026-12-02): ≈11° sun, contrast pass,
       long CSM shadows; [x] night + drone searchlights for Bioluminescent Jungle (2026-12-04):
       procedural star field, pale moon at 0.5, fill cut to 0.22, twin 512 px spot shadow maps on the

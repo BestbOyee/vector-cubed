@@ -17,8 +17,8 @@ everything that moves.
 
 Stack: **React 18.3 · Three.js 0.186 · Vite 5.4 · Tailwind CSS 4** (via `@tailwindcss/vite`) ·
 lucide-react icons. Plain JavaScript, JSX, no TypeScript, no test runner, no linter config.
-Production bundle is a single ~1,221 kB chunk (332 kB gzip) plus a 41–42 kB
-stylesheet (7.7–7.8 kB gzip; the exact size moves with what Tailwind scans).
+Production bundle is a single ~1,240 kB chunk (338 kB gzip) plus a ~56 kB
+stylesheet (9.9 kB gzip; the exact size moves with what Tailwind scans).
 
 ---
 
@@ -55,7 +55,7 @@ stylesheet (7.7–7.8 kB gzip; the exact size moves with what Tailwind scans).
 │   │   ├── types.js             # createMapModule() factory + contract comments
 │   │   ├── registry.js          # all 10 arena modules
 │   │   ├── verdant/index.js     # 800² grass, river, 480 trees, henge/obelisk/oak, 970 colliders
-│   │   ├── canyon/index.js      # 800² carved chasm, 974 prop colliders, 4 buttes, river
+│   │   ├── canyon/index.js      # 800² carved chasm, 1,034 prop colliders, 4 buttes, river
 │   │   ├── arctic/index.js      # 800² icy heightfield, 260 spires + 180 boulders
 │   │   ├── dust/index.js        # 800² dunes, 240 dune rocks + 6 buried ruins
 │   │   ├── volcanic/index.js    # 800² obsidian, crags, textured lava river + 49 hazard zones
@@ -89,20 +89,20 @@ stylesheet (7.7–7.8 kB gzip; the exact size moves with what Tailwind scans).
 
 | Subsystem | State | Reality |
 |---|---|---|
-| Flight model | ✅ Working | Lift/cruise decoupled, boost, airbrake, slope-aware collision, prop spheres, arena wall |
+| Flight model | ✅ Working | Lift/cruise decoupled, 3 s boost burst + 12 s recharge, airbrake, slope-aware collision, prop spheres, arena wall |
 | Chase/FPV camera | ✅ Working | Spring-damper, FOV-on-speed, terrain + prop pull-in |
-| Combat | ✅ Working | 4 sandbox hostiles, 200 m sight / 110 m fire, traveling bolts, aim assist, damage, respawn, explosions |
-| AI | ✅ FSM | Explicit `PATROL → SEARCH → CHASE → ATTACK → EVADE` with terrain/prop line of sight, throttled sight tests, obstacle steering and clamp; the boss keeps its own orbit/strafe/volley routine |
+| Combat | ✅ Working | 4 sandbox hostiles, 200 m sight / 110 m fire, traveling bolts, sticky aim assist, magazines + reloads, damage, respawn, explosions |
+| AI | ✅ FSM | Explicit `PATROL → SEARCH → CHASE → ATTACK → EVADE` with terrain/prop line of sight, throttled sight tests, obstacle steering, 22 m flocking separation, attack jinking and reactive evasion; the boss keeps its own orbit/strafe/volley routine |
 | Map modules | ✅ 10 of 10 | all arenas are registered modules: eight 800² heightfields plus a flooded heightfield and a 390 m station deck |
 | Prop collision | ✅ | Every solid prop in all 10 modules has a world-space collider; no legacy generation branch remains |
 | Terrain materials | ✅ | Every heightfield uses the slope-splat shader (two procedural textures, macro noise, optional strata, drifting cloud shadows) and projects detail triplanar so cliffs do not smear; orbital uses a generated deck atlas |
 | Atmosphere | ✅ Improved | Soft player-following particle fields, clouds, valley mist and lightning; per-map tints/counts; jungle/storm/flooded/orbital own their atmosphere |
 | Lighting | ✅ | Per-map sun angle/colour/intensity, hemisphere bounce, exposure, three cascaded shadow maps out to 500 m and a visible procedural sun disc |
 | Ground detail | ✅ | One instanced pool of tufts/pebbles/drifts/shards wrapped around the drone (72 m, 2 400 instances), snapped to `getHeightAt`, edge-faded, no colliders |
-| Post-processing | ✅ | EffectComposer: HDR render → half-res GTAO → camera motion smear → thresholded bloom → ACES/sRGB OutputPass → boost speed smear + fringing + split-tone + grain + vignette, on a 4× MSAA half-float target |
+| Post-processing | ✅ | EffectComposer: HDR render → half-res GTAO → camera motion smear → thresholded bloom → ACES/sRGB OutputPass → boost speed smear + fringing + split-tone + grain + vignette on a flat (undistorted) lens, on a 4× MSAA half-float target |
 | Audio | ❌ Removed | No AudioContext, no audio UI, no engine calls; `src/audio/EngineSound.js` kept for a later re-add |
-| HUD | ✅ | Compass tape, hull percentage, telemetry, radar with long-range threat arrows and the world-projected tactical map work |
-| Flight assists | ✅ | STAB/ACRO on `G` (auto-level default, ACRO holds attitude) and altitude hold on `H`; HUD chips read live telemetry |
+| HUD | ✅ | Compass tape, hull percentage, telemetry, afterburner gauge, reticle ammo/reload readout, radar with long-range threat arrows and the world-projected tactical map work |
+| Flight assists | ✅ | STAB/ACRO on `G` (auto-level default, ACRO holds attitude). Altitude hold was removed 2026-12-06: it fought the stick and duplicated a throttle skill |
 | Game loop | ✅ | Five-level campaign per arena (2–3 waves of 3–5, extraction at the (0,0) beacon, Dreadnought finale), endless survival, three-hull runs |
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
 
@@ -116,7 +116,7 @@ a sun in it (dimmed per biome); canyon and verdant also get a low-lying mist lay
 
 ### 4.1 Flight model — `src/physics/DronePhysics.js`
 
-Frame update, in order: inputs → throttle ramp (with altitude-hold trim) → control inertia
+Frame update, in order: inputs → boost gauge → throttle ramp → control inertia
 (STAB/ACRO) → forces → integrate → terrain collision → arena wall → prop spheres → attitude lerp.
 
 - **Lift** is world `+Y` only: `throttle * maxThrust * 1.5`. Gravity is
@@ -125,6 +125,11 @@ Frame update, in order: inputs → throttle ramp (with altitude-hold trim) → c
 - **Cruise thrust** = `maxThrust * cruiseThrustFactor (3.0)` rotated by full attitude, then `y = 0`.
   Tilting does not affect altitude. Boost multiplies the factor by `2.2`; airbrake multiplies drag
   by `5` **and** applies `velocity *= 0.15^delta`.
+- **Boost gauge:** Shift is a 3.0 s burst. `boostGauge` drains linearly 1 → 0 over those 3 s and
+  `boostReady` turns false the moment the burst ends (release or cap); a 12.0 s cooldown then
+  refills the gauge linearly 0 → 1. Holding Shift during the cooldown cannot restart the burst.
+  `useFlightLoop` publishes `boostGauge` and `boostReady`; the HUD draws a cyan bar when ready and
+  a pulsing amber/red bar while recharging.
 - **Drag** is quadratic force: `-dragCoeff * |v| * v`.
 - **Control inertia** is per-axis exponential lerp: pitch 3.5, roll 4.5, yaw 2.5; attitude follows
   pitch×5.0 / roll×6.0 / yaw integrated. Max pitch and roll are `0.5 * agility` rad.
@@ -153,19 +158,15 @@ Frame update, in order: inputs → throttle ramp (with altitude-hold trim) → c
   "fixing" top speed by raising the boost multiplier.
 
 Controls: `W/S` throttle, `↑/↓` pitch, `←/→` roll, `A/D` yaw, `Shift` boost, `X`/`Ctrl` airbrake,
-`Space`/LMB fire, `C` camera, `V` visor, `F` ability, `G` assist mode, `H` altitude hold. The old
+`Space`/LMB fire, `R` reload, `C` camera, `V` visor, `F` ability, `G` assist mode. The old
 `E` probe was removed on 2026-12-06: it had no impact event, HUD feedback or cooldown, so the key
-only dropped a bouncing sphere.
+only dropped a bouncing sphere. `H` altitude hold was removed in the same pass.
 
 - **Flight assists** are state on `DronePhysics`, rebuilt with the world, and toggled from
   `useWorld`'s key handler (`e.repeat` is ignored so held keys do not flicker). `autoLevel` defaults
   to true (the original feel: pitch/roll inputs decay back to level on release); `G` switches to
   ACRO, where `currentPitch`/`currentRoll` hold their last value until the opposite input arrives.
-  `H` captures `position.y` in `holdAltitude` and trims throttle toward the hover throttle —
-  `9.81 × mass × gravityScale / (maxThrust × 1.5 × abilityThrustMult)` — plus a PD term
-  `(holdAltitude − y) × 0.05 − vy × 0.1`, lerped at 4/s. Touching `W`/`S` drops the hold. `useFlightLoop`
-  publishes `stabilized` and `altitudeHold` in telemetry, and the HUD's Systems row shows STAB/ACRO
-  and ALT chips.
+  `useFlightLoop` publishes `stabilized` and the HUD's Systems row shows the STAB/ACRO chip.
 - **Prop broadphase:** `utils/colliderGrid.js` buckets every world-space collider sphere into the
   XZ cells its footprint overlaps (16 m cells) and is built once per world from
   `physics.setPropColliders`. `DronePhysics`, the chase-camera ray and all four `CombatManager`
@@ -205,21 +206,35 @@ only dropped a bouncing sphere.
 - Player bolt speed comes from the equipped airframe (120–160 m/s; the starter X-Ray is 135),
   with cooldown and damage from the same weapon, 2.2 s life; enemy bolt 95 m/s, 2.2–3.6 s cooldown,
   ±0.06 rad spread. `playerLaserSpeed` mirrors `playerWeapon.speed` so the pipper and the bolt agree.
-- Aiming: acquisition is a **24°** cone and **115 m**. `getLeadSolution` solves the quadratic
-  intercept with the current gun speed against the target's velocity measured once per update; it
-  also subtracts the bolt's 30 % player-velocity carry. `locked` is true only when the resulting
-  lead point is inside **6°**, and only then does `firePlayerLaser` bend the bolt toward it. Outside
-  6° the shot is nose-fixed — there is no body snap or 24° auto-aim.
+- Magazines: every airframe weapon declares `magSize` and `reloadTime` in `dronesConfig.js`. Firing
+  consumes one round; an empty magazine blocks the trigger and starts an automatic reload, and `R`
+  starts one manually whenever the magazine is not full. `CombatManager` exposes `ammo`, `magSize`,
+  `isReloading` and the 0–1 reload progress; the HUD puts the counter beside the reticle with a
+  `RELOADING` bar underneath. Respawning refills the magazine.
+- Aiming: acquisition is a **24°** cone and **115 m**, but the target is **sticky**. Once locked, a
+  hostile is retained through a wider **36°** cone and up to **135 m**, and is only dropped when
+  line of sight has been broken for more than **0.6 s** (checked at 10 Hz). This prevents the
+  reticle from flipping between clustered hostiles while a closer one drifts into the cone.
+  `getLeadSolution` solves the quadratic intercept with the current gun speed against the target's
+  velocity, which is an **EMA** of frame displacement (`α ≈ 0.15` at 60 fps, framerate-corrected)
+  rather than a raw single-frame delta; it also subtracts the bolt's 30 % player-velocity carry.
+  `locked` is true only when the resulting lead point is inside **6°**, and only then does
+  `firePlayerLaser` bend the bolt toward it. Outside 6° the shot is nose-fixed — there is no body
+  snap or 24° auto-aim.
 - Engagement: hostility is an explicit state machine in `_updateEnemyAI` —
   `PATROL → SEARCH → CHASE → ATTACK → EVADE`. `PATROL` orbits the spawn point at
   `getHeightAt + 15` (10 m/s). A sight test at ~5.5 Hz (≤64 terrain samples plus collider-sphere
   segment tests, capped at 200 m) promotes it to `CHASE`, which closes at 11 m/s (13 m/s above
   28 m) and holds the player's altitude band. At 110 m it enters `ATTACK`, holding a 26–30 m band,
   sliding sideways and firing on > `0.93` nose alignment after a 1.2 s telegraph; it falls back to
-  `CHASE` past 135 m (hysteresis, so an orbit cannot flip states every frame). Losing sight sends it to `SEARCH`:
-  fly to the last seen point, sweep the nose for 6 s, then `PATROL` from there. At ≤ 35 % health,
-  once every 7 s, it breaks into `EVADE` for 2.2 s (16 m/s jinking away) before re-engaging.
-  Every state moves through `_moveEnemy`, which steers away from colliders ahead, pushes the hull
+  `CHASE` past 135 m (hysteresis, so an orbit cannot flip states every frame). The `ATTACK` strafe
+  reverses every 2.2–4.2 s and its altitude bobs ±2.5 m, so an attack pass is a jinking gun run
+  rather than a static line. Losing sight sends it to `SEARCH`: fly to the last seen point, sweep
+  the nose for 6 s, then `PATROL` from there. At ≤ 35 % health, once every 7 s, it breaks into
+  `EVADE` for 2.2 s (16 m/s jinking away) before re-engaging. Reactive evasion also fires when the
+  player is locked and pulls the trigger: the target jinks for 1.2 s if its 7 s evade cooldown is
+  ready. Every state moves through `_moveEnemy`, which steers away from colliders ahead, adds 22 m
+  flocking separation from every other live hostile (hard push apart under 7 m), pushes the hull
   out of any penetrated sphere, clamps to `arenaRadius − 20` and never lets it drop below
   `getHeightAt + 5`; climb is rate-limited to 8 m/s and the airframe pitches/banks with the
   manoeuvre (pitch ± 0.35 rad, roll ± 0.5). Detection (**200 m**) and fire range (**110 m**) were
@@ -227,12 +242,13 @@ only dropped a bouncing sphere.
   arrows cover the gap) and fire range sits just under the player's 115 m assist cone, so anything
   that can shoot back can also be locked. The Dreadnought keeps its own `_updateBoss`
   orbit/strafe/volley routine and is not on this FSM.
-- Attack telegraph: a hostile in `ATTACK`, with line of sight and its cooldown ready, paints a
-  faint red aim beam from its nose to the player's live position for **1.2 s** before the burst.
-  Leaving `ATTACK`, losing sight, being stunned or dying hides it immediately. `getIncomingWarning`
-  returns the nearest painting hostile as `{ angle, distance }`; the HUD turns that into a pulsing
-  red chevron around the reticle. This is the dodge window — the beam tracks the player, the shot
-  does not.
+- Attack telegraph: a hostile in `ATTACK`, with line of sight and its cooldown ready, primes a
+  pulsing red **charge glow at its nose** for **1.2 s** before the burst. There is deliberately no
+  connector line or beam between the two drones (removed 2026-12-06); the cue reads at the shooter
+  and the HUD chevron carries the direction. Leaving `ATTACK`, losing sight, being stunned or dying
+  hides it immediately. `getIncomingWarning` returns the nearest priming hostile as
+  `{ angle, distance }`; the HUD turns that into a pulsing red chevron around the reticle. This is
+  the dodge window — the cue tracks the player's live position, the shot does not.
 - Bolts are one mesh and one `ShaderMaterial` each (two materials total, one per team). The
   geometry merges three stages tagged by `aStage`: a thin white-hot core cylinder (radius 0.045
   player / 0.05 enemy, `mix(colour, white, 0.3) × uIntensity`), a wider open plasma shell at 4×
@@ -293,7 +309,7 @@ only dropped a bouncing sphere.
 | Map | Terrain | Props | Colliders | Material |
 |---|---|---|---|---|
 | verdant | 800², 200 seg, amplitude 8, carved river | 480 instanced trees + river + henge (7 stones) + obelisk + great oak | 970 | procedural `grass` PBR + slope colors; water ribbon |
-| canyon | 800², 240 seg, carved chasm (−75 m, centerline x≈180) | 650 scattered rocks + 320 rim rocks + 4 buttes | 974 | procedural `rock` PBR + slope/depth vertex colors |
+| canyon | 800², 240 seg, carved chasm (−75 m, centerline x≈180) | 650 scattered rocks + 320 rim rocks + 4 buttes (16-sphere column colliders) | 1,034 | procedural `rock` PBR + slope/depth vertex colors |
 | arctic | 800², 180 seg, amplitude 9 | 260 spires + 180 boulders | 440 | flat `#e8f4fb`, roughness 0.55 |
 | dust | 800², 180 seg, amplitude 14 | 240 dune rocks + 6 buried ruins | 246 | flat `#c9a06a`, roughness 1.0 |
 | volcanic | 800², 220 seg, amplitude 14, carved lava channel (−6 m, centerline x≈−165) | ~220 instanced obsidian crags + textured lava ribbon | ~220 | procedural `obsidian` PBR + slope/depth colors; lava crust/heat texture |
@@ -670,10 +686,10 @@ are), and the heat haze rides on the existing final grade pass.
 
 ### 4.13 Diegetic visor and lead pipper — grade pass, `VisionShader`, `HUD.jsx`
 
-- **Visor optics:** `FinalGradeShader` bends its base sample UV with a 4.5 % corner barrel and keeps
-  the existing corner fringe, so the world curves slightly like a lens. Samples are clamped, which
-  stretches the edge instead of showing black. The DOM HUD renders outside the composer and stays
-  flat; the brief accepts that the two will not line up at the corners.
+- **Visor optics:** `FinalGradeShader` samples the camera image straight through its base UV — the
+  4.5 % corner barrel was removed 2026-12-06, so the viewport stays flat and horizon lines stay
+  straight. Corner fringing, the radial boost smear, split tone, grain and vignette remain; the
+  HUD still renders outside the composer.
 - **Vision modes (`V`):** a `VisionShader` pass after the grade renders the sensor view. FLIR keys
   on **whiteness** (`max(rgb) × (1 − saturation)`), not luminance: hot meshes are unlit white, while
   bright but saturated sand, rock and golden-hour sky stay in the dark end of the ramp. A trace of
@@ -688,14 +704,17 @@ are), and the heat haze rides on the existing final grade pass.
   angle.
 - **Damage glitch:** a DOM overlay on the existing 200 ms damage flash — repeating scanlines plus
   red and cyan channel bars with a two-step jitter. No new shader; the flash state already existed.
-- **Lead pipper:** `CombatManager.getLeadSolution(playerPos, playerRot, playerVel)` picks a target
-  with the same 24° / 115 m cone as `firePlayerLaser`, uses the velocity measured once per update,
-  solves the quadratic intercept for the current gun speed and subtracts the bolt's 30 % player
-  carry; it returns `{ point, time, enemy, distance, angle, locked }`. `useFlightLoop` projects the
-  point with the frame-final camera into `telemetry.lead`; the HUD draws a bracketed circle there,
-  amber while acquiring and emerald `LOCK` once the lead point is inside 6°. The marker therefore
-  agrees with the assisted shot. A red directional chevron (`telemetry.incoming`) points at the
-  nearest hostile currently telegraphing an attack.
+- **Lead pipper:** `CombatManager.getLeadSolution(playerPos, playerRot, playerVel)` solves for the
+  sticky target selected by `_updateTargetLock` (24° / 115 m acquisition, 36° / 135 m retention),
+  uses the EMA-smoothed velocity measured once per update, solves the quadratic intercept for the
+  current gun speed and subtracts the bolt's 30 % player carry; it returns
+  `{ point, time, enemy, distance, angle, locked }`. `useFlightLoop` projects the point with the
+  frame-final camera **every rendered frame** into a mutable `leadFrame` object; the HUD's
+  `LeadPipper` reads it from its own rAF loop and writes the transform directly, so the marker
+  sweeps smoothly instead of stepping at the 24 Hz telemetry rate. It is amber while acquiring and
+  emerald `LOCK` once the lead point is inside 6°, so it agrees with the assisted shot. A red
+  directional chevron (`telemetry.incoming`) points at the nearest hostile currently priming an
+  attack.
 
 Verified on 2026-12-03: downwash ring visible on canyon sand under a pinned 1.6 m hover (83 live
 puffs, alpha peaking ~0.35); canyon and flooded wakes both spawn through the flight-loop hook (44 vertices
@@ -832,7 +851,7 @@ closed-in states.
 - Every scene rebuild disposes the scene graph, map module, renderer and WebGL context.
 - `types.js` contract and factory defaults match `{entries, colliders}`.
 - Chase camera ray-tests prop colliders as well as terrain and pulls in front of rocks instead of
-  clipping through them (confirmed live: loop runs against 974 canyon colliders).
+  clipping through them (confirmed live: loop runs against 1,034 canyon colliders).
 - Audio removed from the runtime entirely (no `AudioContext`, no UI, no engine calls);
   `EngineSound.js` retained for the re-add.
 - Instanced props now compute a bounding sphere from local geometry + instance matrices; the old
@@ -1035,7 +1054,8 @@ closed-in states.
   vertical walls that read as hard black bars; the shipped version lifts the whole flat patch clear
   of the highest sampled ground instead.
 
-- Diegetic visor (2026-12-03, Phase 6 D): barrel projection in the grade pass, FLIR and green NVG
+- Diegetic visor (2026-12-03, Phase 6 D): lens projection in the grade pass (barrel removed
+  2026-12-06), FLIR and green NVG
   sensor modes on `V` (FLIR material-swaps emissive/thermal meshes to unlit white), a DOM damage
   glitch on the existing 200 ms flash, and an in-world lead pipper that solves the same 24°/115 m
   assist cone with measured enemy velocity. First FLIR pass mapped luminance, so lit sand sat in the
@@ -1122,9 +1142,32 @@ closed-in states.
   the 1.4 s sample and hit by 1.6 s (1,000 → 980 hull); the HUD showed the red chevron during the
   paint and cleared it after. Three player bolts killed a 60 HP hostile: kills/score incremented,
   the hull stayed visible with fire, spin and falling smoke, the wreck became untargetable, then
-  detonated on terrain and respawned at 60 HP 6 s later. Screenshots confirm amber `LEAD` → emerald
-  `LOCK`, the thin red beam and the chevron. Zero console errors. Build passes at
-  1,237.93 kB / 336.62 kB gzip.
+  detonated on terrain and respawned at 60 HP 6 s later. Screenshots confirmed amber `LEAD` →
+  emerald `LOCK`, the red telegraph and the chevron (the beam was replaced by a nose charge on
+  2026-12-06). Zero console errors. Build passed at 1,237.93 kB / 336.62 kB gzip.
+
+- Combat/HUD overhaul (2026-12-06): removed the barrel-distortion UV, the `H` altitude hold and the
+  red aim beam; added the 3 s / 12 s afterburner, per-airframe magazines with auto/manual reload,
+  sticky 36° target retention, EMA velocity smoothing, render-rate pipper, AI flocking separation,
+  attack jinking and reactive evasion. Verified in headless Chrome on Verdant by stepping physics
+  and combat at a fixed 1/60 s (the software-rendered page runs at ~2 fps, so wall-clock waits do
+  not measure sim time): gauge 1 → 0.667 at 1 s → 0 at 3 s, boost disabled through the 12 s
+  recharge and back to READY at 1.0; 24-round magazine hit 19 after five shots, auto-reloaded at 0,
+  blocked the trigger mid-reload (progress 0.50 at 1 s), refilled at 2 s, and `startReload` refilled
+  a partial magazine; a stationary 40 m target acquired at 0°, `locked: true`, and stayed locked
+  while a closer hostile moved into the cone, then released past 36°; two hostiles 4 m apart
+  separated to 13 m; the command panel showed no Drones/Arenas tabs, the reticle showed `24 / 24`,
+  and the afterburner bar read READY. Screenshots confirmed the flat horizon, the nose charge, the
+  compact HUD and the normalized Speed/Armor/Firepower/Agility bars (75/56/50/60 % on the X-Ray).
+  23/23 checks passed with zero console errors.
+
+- Canyon butte collision (2026-12-06): the four tall buttes on the canyon floor had one collision
+  sphere at mid-height, so their base and crown were fly-through. `createButtes` now derives each
+  variant's real bounding box, rotates the horizontal extents with the mesh and stacks 16
+  overlapping spheres along the full visible height with an icosahedral taper. Collider count rose
+  from 974 to 1,034. Verified in headless Chrome on Canyon: four 16-sphere columns, no uncovered
+  vertical sample, and a drone placed 0.6 m inside each column was pushed clear (0.0 m remaining
+  penetration) at 12 %, 50 % and 85 % of the column height. Zero console errors.
 
 - Polish + smoothness pass (2026-12-06): removed the `E` probe key and deleted `ProbeManager.js`
   (the probes had no impact callback, HUD readout or cooldown). Rebuilt the player airframe as a
@@ -1306,10 +1349,10 @@ phase is visible in the HUD; `CombatManager.update` contains no wave cadence or 
 
 Existing Milestone 1 leftovers, now with a real world to fly through:
 
-- **Auto-level / ACRO and altitude hold:** ✅ 2026-12-05 — `G` toggles the default auto-level
-  (STAB) against an attitude-holding ACRO mode, `H` captures the current altitude and trims throttle
-  to hold it, `W`/`S` cancels the hold, and the HUD Systems row shows STAB/ACRO + ALT chips.
-  Previously listed as flight-feel work.
+- **Auto-level / ACRO:** ✅ 2026-12-05 — `G` toggles the default auto-level (STAB) against an
+  attitude-holding ACRO mode, and the HUD Systems row shows the STAB/ACRO chip. Altitude hold (`H`)
+  shipped alongside it but was removed 2026-12-06: the trim fought direct throttle input and added
+  no tactical value. Previously listed as flight-feel work.
 - Camera: ✅ boost FOV kick and hit shake (prop collision landed 2026-11-30); ✅ bank roll
   (2026-12-06, ≤4° after the yaw-only look-at, FPV unaffected).
 - Drone visuals: ✅ 2026-12-06 — arms/rotors tilt with acceleration and stick input (nacelle
@@ -1443,8 +1486,8 @@ point/normal) for the impact-side items only.
 
 **D. Diegetic visor HUD (M) — shipped 2026-12-03.** Details in §4.13.
 
-- Visor projection: 4.5 % corner barrel plus edge fringing in the grade pass. The DOM HUD stays
-  outside the composer and flat; the corner mismatch is accepted.
+- Visor projection: flat lens with edge fringing in the grade pass (the 4.5 % corner barrel was
+  removed 2026-12-06). The DOM HUD stays outside the composer.
 - Damage glitch: DOM scanlines and offset red/cyan bars on the existing 200 ms damage event, no new
   shader.
 - Vision modes on `V`: FLIR and green NVG in a dedicated pass after the grade. FLIR isolates heat
