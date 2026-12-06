@@ -80,6 +80,9 @@ export function useGameShell() {
     maxAmmo: 24,
     isReloading: false,
     reloadProgress: 0,
+    missiles: 4,
+    maxMissiles: 4,
+    missileReady: true,
   });
   const [visionMode, setVisionMode] = useState(0);
   const [cameraMode, setCameraMode] = useState('CHASE');

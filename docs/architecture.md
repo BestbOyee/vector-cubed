@@ -17,8 +17,8 @@ everything that moves.
 
 Stack: **React 18.3 · Three.js 0.186 · Vite 5.4 · Tailwind CSS 4** (via `@tailwindcss/vite`) ·
 lucide-react icons. Plain JavaScript, JSX, no TypeScript, no test runner, no linter config.
-Production bundle is a single ~1,240 kB chunk (338 kB gzip) plus a ~56 kB
-stylesheet (9.9 kB gzip; the exact size moves with what Tailwind scans).
+Production bundle is a single ~1,250 kB chunk (341 kB gzip) plus a ~57 kB
+stylesheet (10.1 kB gzip; the exact size moves with what Tailwind scans).
 
 ---
 
@@ -61,7 +61,7 @@ stylesheet (9.9 kB gzip; the exact size moves with what Tailwind scans).
 │   │   ├── volcanic/index.js    # 800² obsidian, crags, textured lava river + 49 hazard zones
 │   │   ├── jungle/index.js      # 800² moss, 700 glow trees, elder tree + crystal spire, 1408 colliders
 │   │   ├── cyber/index.js       # 800² city, ~160 instanced blocks + 170 m mega-tower, ~440 colliders
-│   │   ├── storm/index.js       # 800² wet gorge, rim crags + buttes + monolith, module weather
+│   │   ├── storm/index.js       # raised plateau, harvester masts + turbines + radar + bunkers, module weather
 │   │   ├── flooded/index.js     # 800² drowned city, 920 m water, twin-tower bridge, module weather
 │   │   └── orbital/index.js     # 390 m octagon deck, station blocks + planet, 360 m arena
 │   ├── physics/
@@ -91,7 +91,7 @@ stylesheet (9.9 kB gzip; the exact size moves with what Tailwind scans).
 |---|---|---|
 | Flight model | ✅ Working | Lift/cruise decoupled, 3 s boost burst + 12 s recharge, airbrake, slope-aware collision, prop spheres, arena wall |
 | Chase/FPV camera | ✅ Working | Spring-damper, FOV-on-speed, terrain + prop pull-in |
-| Combat | ✅ Working | 4 sandbox hostiles, 200 m sight / 110 m fire, traveling bolts, sticky aim assist, magazines + reloads, damage, respawn, explosions |
+| Combat | ✅ Working | 4 sandbox hostiles, 200 m sight / 110 m fire, traveling bolts, sticky aim assist, magazines + reloads, four lock-gated homing missiles per life, damage, respawn, explosions |
 | AI | ✅ FSM | Explicit `PATROL → SEARCH → CHASE → ATTACK → EVADE` with terrain/prop line of sight, throttled sight tests, obstacle steering, 22 m flocking separation, attack jinking and reactive evasion; the boss keeps its own orbit/strafe/volley routine |
 | Map modules | ✅ 10 of 10 | all arenas are registered modules: eight 800² heightfields plus a flooded heightfield and a 390 m station deck |
 | Prop collision | ✅ | Every solid prop in all 10 modules has a world-space collider; no legacy generation branch remains |
@@ -101,7 +101,7 @@ stylesheet (9.9 kB gzip; the exact size moves with what Tailwind scans).
 | Ground detail | ✅ | One instanced pool of tufts/pebbles/drifts/shards wrapped around the drone (72 m, 2 400 instances), snapped to `getHeightAt`, edge-faded, no colliders |
 | Post-processing | ✅ | EffectComposer: HDR render → half-res GTAO → camera motion smear → thresholded bloom → ACES/sRGB OutputPass → boost speed smear + fringing + split-tone + grain + vignette on a flat (undistorted) lens, on a 4× MSAA half-float target |
 | Audio | ❌ Removed | No AudioContext, no audio UI, no engine calls; `src/audio/EngineSound.js` kept for a later re-add |
-| HUD | ✅ | Compass tape, hull percentage, telemetry, afterburner gauge, reticle ammo/reload readout, radar with long-range threat arrows and the world-projected tactical map work |
+| HUD | ✅ | Compass tape, hull percentage, telemetry, afterburner gauge, reticle ammo/reload and `Q · MSL` rack readouts, captionless colour pipper, radar with long-range threat arrows and the world-projected tactical map work |
 | Flight assists | ✅ | STAB/ACRO on `G` (auto-level default, ACRO holds attitude). Altitude hold was removed 2026-12-06: it fought the stick and duplicated a throttle skill |
 | Game loop | ✅ | Five-level campaign per arena (2–3 waves of 3–5, extraction at the (0,0) beacon, Dreadnought finale), endless survival, three-hull runs |
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
@@ -119,12 +119,16 @@ a sun in it (dimmed per biome); canyon and verdant also get a low-lying mist lay
 Frame update, in order: inputs → boost gauge → throttle ramp → control inertia
 (STAB/ACRO) → forces → integrate → terrain collision → arena wall → prop spheres → attitude lerp.
 
-- **Lift** is world `+Y` only: `throttle * maxThrust * 1.5`. Gravity is
+- **Lift** is world `+Y` only: `throttle * maxThrust * 1.5 * cos²(pitch)`. The squared tilt term
+  models the rotor disc losing vertical authority as the airframe noses over. Gravity is
   `9.81 * mass * gravityScale`, multiplied by **1.6 below 20 % throttle** so idling drones sink
   instead of floating.
-- **Cruise thrust** = `maxThrust * cruiseThrustFactor (3.0)` rotated by full attitude, then `y = 0`.
-  Tilting does not affect altitude. Boost multiplies the factor by `2.2`; airbrake multiplies drag
-  by `5` **and** applies `velocity *= 0.15^delta`.
+- **Cruise thrust** = `maxThrust * cruiseThrustFactor (3.0) * (0.35 + 0.65 × throttle)` aimed by
+  yaw **and pitch** (roll is ignored), with its Y component kept. Full-throttle level speed is
+  unchanged, but a nose-down attitude plus throttle now produces a real dive rather than only
+  visual tilt: on the X-Ray at 43° nose-down, terminal descent is −13.2 m/s at full throttle versus
+  −12.9 m/s at 20 % throttle. Boost multiplies the factor by `2.2`; airbrake multiplies drag by `5`
+  **and** applies `velocity *= 0.15^delta`.
 - **Boost gauge:** Shift is a 3.0 s burst. `boostGauge` drains linearly 1 → 0 over those 3 s and
   `boostReady` turns false the moment the burst ends (release or cap); a 12.0 s cooldown then
   refills the gauge linearly 0 → 1. Holding Shift during the cooldown cannot restart the burst.
@@ -158,7 +162,8 @@ Frame update, in order: inputs → boost gauge → throttle ramp → control ine
   "fixing" top speed by raising the boost multiplier.
 
 Controls: `W/S` throttle, `↑/↓` pitch, `←/→` roll, `A/D` yaw, `Shift` boost, `X`/`Ctrl` airbrake,
-`Space`/LMB fire, `R` reload, `C` camera, `V` visor, `F` ability, `G` assist mode. The old
+`Space`/LMB fire, `Q` missile, `R` reload, `C` camera, `V` visor, `F` ability, `G` assist mode.
+Pitching down and adding throttle now redirects the nose thruster into a dive. The old
 `E` probe was removed on 2026-12-06: it had no impact event, HUD feedback or cooldown, so the key
 only dropped a bouncing sphere. `H` altitude hold was removed in the same pass.
 
@@ -211,6 +216,12 @@ only dropped a bouncing sphere. `H` altitude hold was removed in the same pass.
   starts one manually whenever the magazine is not full. `CombatManager` exposes `ammo`, `magSize`,
   `isReloading` and the 0–1 reload progress; the HUD puts the counter beside the reticle with a
   `RELOADING` bar underneath. Respawning refills the magazine.
+- Secondary ordnance: `Q` launches a homing missile only while `lockedEnemy` is valid. Four per
+  life, 1.6 s cooldown, 90 m/s, a 2.6 rad/s turn limit, 70 damage in a 9 m splash and a 7 s life;
+  the target is jinked once on launch. Four pooled cone meshes and one shared standard material are
+  built before `applyCsmToScene`, and the missile reuses `_sweepProjectile`, the smoke pool,
+  explosion pool and impact decals, so there is no second collision path and no new light. The
+  HUD reads the rack as four orange pips beside `Q · MSL`. Respawn and `resetForRun` refill it.
 - Aiming: acquisition is a **24°** cone and **115 m**, but the target is **sticky**. Once locked, a
   hostile is retained through a wider **36°** cone and up to **135 m**, and is only dropped when
   line of sight has been broken for more than **0.6 s** (checked at 10 Hz). This prevents the
@@ -310,12 +321,12 @@ only dropped a bouncing sphere. `H` altitude hold was removed in the same pass.
 |---|---|---|---|---|
 | verdant | 800², 200 seg, amplitude 8, carved river | 480 instanced trees + river + henge (7 stones) + obelisk + great oak | 970 | procedural `grass` PBR + slope colors; water ribbon |
 | canyon | 800², 240 seg, carved chasm (−75 m, centerline x≈180) | 650 scattered rocks + 320 rim rocks + 4 buttes (16-sphere column colliders) | 1,034 | procedural `rock` PBR + slope/depth vertex colors |
-| arctic | 800², 180 seg, amplitude 9 | 260 spires + 180 boulders | 440 | flat `#e8f4fb`, roughness 0.55 |
-| dust | 800², 180 seg, amplitude 14 | 240 dune rocks + 6 buried ruins | 246 | flat `#c9a06a`, roughness 1.0 |
+| arctic | 800², 180 seg, amplitude 9 | 260 spires + 180 boulders + 3-dome research station + 30 m relay mast | 451 | flat `#e8f4fb`, roughness 0.55 |
+| dust | 800², 180 seg, amplitude 14 | 240 dune rocks + 6 buried ruins + 27 m broken arch | 272 | flat `#c9a06a`, roughness 1.0 |
 | volcanic | 800², 220 seg, amplitude 14, carved lava channel (−6 m, centerline x≈−165) | ~220 instanced obsidian crags + textured lava ribbon | ~220 | procedural `obsidian` PBR + slope/depth colors; lava crust/heat texture |
 | jungle | 800², 200 seg, amplitude 11 | 700 instanced glow trees (teal + violet) + elder tree + 6-shard crystal spire | 1408 | procedural `grass` PBR + slope colors; emissive canopies; module fireflies |
 | cyber | 800², 160 seg, amplitude 3.5 | ~160 instanced blocks + roof caps/neon rims + ~25 rooftop pads + 170 m mega-tower | ~440 | procedural `rock` PBR + slope colors; procedural neon facade atlas (albedo + emissive) |
-| storm | 800², 220 seg, amplitude 9, carved gorge (−45 m, centerline x≈−170) | ~320 crags + 4 buttes + a 62 m monolith | ~505 | procedural `rock` PBR + slope/depth colors; module rain/clouds/lightning |
+| storm | 800², 220 seg, raised ridge +43 m over a SW basin, **no carved gorge** | 3 harvester masts + 6 turbines + radar dish + 5 bunkers + 190 crags + 85 slabs | 392 | procedural `rock` PBR + slope colors; module rain/clouds/lightning |
 | flooded | 800², 180 seg, drowned basin with five raised islands | ~110 instanced city blocks + antennas/warning lights + twin-tower bridge | ~372–382 | procedural wet rock + slope/depth colors; facade atlas; module water/rain/mist |
 | orbital | 390 m octagonal deck (360 m arena), height 0 | 20 truss towers + 6 solar arrays + 8 habitat modules + 92 m control tower + 30 crates | ~180 | generated deck atlas; module stars/planet |
 
@@ -400,10 +411,10 @@ chrome). The centred crosshair, 220 px damage arc and full-screen overlays are v
 - **Compass tape:** ticks every 15°, cardinal labels every 45°, recentred on the live heading at
   `2.2 px/deg`. N is amber and the centre caret is fixed. This replaced a static eight-label strip
   whose hardcoded 320 px translate did not correspond to the rendered tick spacing.
-- **Command panel:** kills/score/live-hostile count, Drones/Arenas tabs, and rows that show each
-  chassis' derived top speed (`√(maxThrust × 3.0 / dragCoeff)`) and a 5-bar agility meter. The header
-  chip shows the selected arena's real name; the old hardcoded `LEVEL 1` badge is gone because no
-  run state exists yet. Tactical map and cinematic-camera buttons sit at the bottom.
+- **Command panel:** kills/score/live-hostile count plus campaign/wave quota and objectives. It is
+  tactical-only in flight; Drones/Arenas selection lives on `HomeScreen`. The header chip shows the
+  selected arena's real name, and tactical map / cinematic-camera buttons sit at the bottom. The
+  reticle carries the magazine + reload bar and the four-pip `Q · MSL` rack.
 - **Flight systems:** hull percentage plus raw points (`1000 / 1000`), a 10-segment bar that shifts
   cyan → amber → red at 55 %/25 %, and NOMINAL/DAMAGED/CRITICAL status. Altitude, speed and throttle
   are three compact cells with 150 m / 45 m/s / 100 % reference bars, and the camera chip shows the
@@ -712,7 +723,8 @@ are), and the heat haze rides on the existing final grade pass.
   frame-final camera **every rendered frame** into a mutable `leadFrame` object; the HUD's
   `LeadPipper` reads it from its own rAF loop and writes the transform directly, so the marker
   sweeps smoothly instead of stepping at the 24 Hz telemetry rate. It is amber while acquiring and
-  emerald `LOCK` once the lead point is inside 6°, so it agrees with the assisted shot. A red
+  emerald once the lead point is inside 6°, so it agrees with the assisted shot; the marker is
+  colour-only (no `LEAD`/`LOCK` caption). A red
   directional chevron (`telemetry.incoming`) points at the nearest hostile currently priming an
   attack.
 
@@ -748,6 +760,12 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   survival with `endless: true`: waves never stop, size grows every other wave (cap 6), health +12 %
   and difficulty +0.08 per wave (speed cap 1.6), there is no extraction, and only the three-hull rule
   ends the run. Endless pays 20 coins per kill; campaign pays 20 + 10×level.
+- **Fresh sortie:** both `startCampaign` and `startSandbox` call `AbilityManager.reset()` and
+  `CombatManager.resetForRun(physics)` before constructing `CampaignRun`. This restores hull, gun
+  magazine, missile rack, laser/missile cooldowns, score/kills, pending damage, hazard timer, boost
+  gauge/cooldown, ability effects/cooldown and the drone's pose at the pad; enemies and in-flight
+  missiles are cleared. Because the reset precedes the run constructor, `startKills` begins at zero
+  and a new level on the same map cannot inherit the previous level's health or stats.
 - **Run records**: `CampaignRun` accumulates `elapsed` in `update` and reports the run's own
   `kills` (`combat.kills − startKills`) with its COMPLETE/FAILED event. `recordRun` writes a
   campaign record only for a completed extraction (fastest time wins) and an endless record for any
@@ -873,11 +891,13 @@ closed-in states.
   (albedo + emissive), shared roof caps, glowing parapets, ~25 rooftop pads, and a 170 m mega-tower
   with corner strips, halo and antenna (~440 multi-sphere colliders, verified by pushing the drone
   out of a building sphere). The legacy `generateCyberBuildings` function is gone.
-- Storm migrated: 800² wet-gorge heightfield (−45 m carved chasm), ~320 instanced crags plus four
-  buttes and a 62 m monolith (505 colliders). Rain, the low cloud deck and lightning now live in the
-  module atmosphere; the module exposes a 0–1 `flash` value that `useFlightLoop` turns into the exposure kick
-  (verified peak exposure 1.77, back to 1.30). The legacy `generateCanyonWalls` function and the
-  global lightning system are gone.
+- Storm rebuilt (2026-12-06): the old Canyon-derived wet gorge, four buttes and 62 m monolith are
+  gone. The arena is now a raised storm plateau with a +43 m ridge over a south-west basin, a masked
+  spawn pad at y=0, three lightning-harvester masts, six turbines, a radar dish, five bunkers, 190
+  crags and 85 sheared slabs (392 colliders). Rain, the low cloud deck and lightning still live in
+  the module atmosphere; the module exposes a 0–1 `flash` value that `useFlightLoop` turns into the
+  exposure kick (verified peak exposure 1.77, back to 1.30). The legacy `generateCanyonWalls`
+  function and the global lightning system are gone.
 - Flooded migrated: 800² drowned-basin heightfield with five raised islands and a 920 m water plane
   at y=2.2. ~110 instanced city blocks (372–382 colliders, layout varies per load), warning lights,
   antennas and a twin-tower skybridge landmark. Rain, mist and the animated water belong to the
@@ -1169,6 +1189,21 @@ closed-in states.
   vertical sample, and a drone placed 0.6 m inside each column was pushed clear (0.0 m remaining
   penetration) at 12 %, 50 % and 85 % of the column height. Zero console errors.
 
+- Ordnance, run reset and arena identity (2026-12-06): added the lock-gated missile rack, reset all
+  player/run stats at each level start, removed the pipper caption, replaced Storm Front's
+  Canyon-derived gorge/buttes/monolith with a raised plateau weather array, and gave Arctic a
+  research station and Dust a broken arch. Headless Chrome fixed-step checks: no-lock launch `false`,
+  a 60 HP target killed by one missile in 43 frames, ammo 4 → 3, immediate second launch blocked,
+  both frozen hostiles killed by the 9 m splash, respawn refilled 4 and the HUD showed `Q · MSL`
+  with no `LEAD`/`LOCK` text. A dirty state (12 hull, 1 round, 0 missiles, 7 kills, 500 score,
+  empty boost, 9 s ability cooldown) was reset by `startCampaign(2)` to 1,000 hull / 24 rounds /
+  4 missiles / 0 kills / 0 score / full boost / ready ability with three fresh hostiles; sandbox
+  did the same. Storm sampled −8.85…+43.42 m with the spawn pad at 0 m, 392 colliders and no
+  monolith; Arctic's station has 15 parts and 451 colliders; Dust's arch has 7 parts and 272.
+  Pitch/throttle stepping: 43° nose-down reached −13.23 m/s at full throttle versus −12.87 at 20 %,
+  shallow 20° dive −1.39 m/s, level full throttle +7.38 m/s; yaw-right moved along +X. Zero console
+  errors. Screenshots reviewed for all three arenas.
+
 - Polish + smoothness pass (2026-12-06): removed the `E` probe key and deleted `ProbeManager.js`
   (the probes had no impact callback, HUD readout or cooldown). Rebuilt the player airframe as a
   layered rounded hull with a glass canopy, intake pods, landing skids, cyan trim and crossed rotor
@@ -1277,9 +1312,10 @@ per-biome branch left:
 5. **flooded** — ✅ migrated 2026-12-01: 800² drowned-basin heightfield, five islands, a 920 m
    module-owned water plane at y=2.2, ~110 instanced half-submerged blocks, a twin-tower skybridge,
    and module rain/mist (372–382 colliders). Legacy generator and water plane removed.
-6. **storm** — ✅ migrated 2026-11-30: 800² wet-gorge heightfield, rim crags, buttes and monolith,
-   module-owned rain/clouds/lightning with an optional `flash` value consumed by `useFlightLoop`. Legacy
-   `generateCanyonWalls` and the global lightning system removed.
+6. **storm** — ✅ rebuilt 2026-12-06: raised storm plateau with a weather-research array (3 harvesters,
+   6 turbines, radar, 5 bunkers, 190 crags, 85 slabs; 392 colliders), module-owned
+   rain/clouds/lightning with an optional `flash` value consumed by `useFlightLoop`. The Canyon carver,
+   rim crags, buttes, monolith, `generateCanyonWalls` and the global lightning system are removed.
 7. **orbital** — ✅ migrated 2026-12-01: 390 m octagonal station deck with a 360 m play radius,
    20 perimeter towers, six solar arrays, eight habitat modules, a 92 m control tower, 30 crates
    (180 colliders), plus module-owned stars and a procedural planet. 0.35 low gravity is the

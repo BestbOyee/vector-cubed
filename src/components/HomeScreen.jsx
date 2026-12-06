@@ -47,6 +47,7 @@ const CONTROLS = [
   ['SHIFT', 'Boost'],
   ['X', 'Brake'],
   ['R', 'Reload'],
+  ['Q', 'Missile'],
   ['F', 'Ability'],
   ['C', 'Camera'],
   ['V', 'Visor mode'],

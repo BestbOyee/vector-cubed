@@ -63,6 +63,11 @@ Non-negotiable details:
   legacy branch in `useWorld.js`. Half-migrated maps are how this project got into its current state.
 - `arenaRadius` belongs to the module. Use 390 unless the playable surface is smaller (orbital is
   360); never reintroduce a global `migrated ? 390 : 190` switch.
+- Every arena needs a signature silhouette, not another palette swap. Storm Front is a raised
+  harvester plateau (ridge +43 m, three masts, six turbines, radar dish, bunkers, no `createCanyonCarver`
+  and no buttes); Arctic has the three-dome research station + relay mast; Dust has the 27 m broken
+  arch. When adding a map, build a landmark and terrain shape that cannot be mistaken for an
+  existing arena, and give every solid part a collider.
 
 ### 2.2 World scale
 
@@ -118,6 +123,11 @@ Non-negotiable details:
   `null` when there is no horizontal side.
 - Remember: **top speed ≈ √(maxThrust × cruiseFactor / dragCoeff)**; mass changes acceleration, not
   top speed. Changing `mass` to "make a drone faster" is wrong.
+- Cruise thrust follows yaw **and pitch** (roll ignored) and scales with throttle as
+  `0.35 + 0.65 × throttle`; vertical lift is `throttle × maxThrust × 1.5 × cos²(pitch)`. That is
+  deliberate: nose-down + throttle must dive, not just look down. Do not reintroduce `cruiseVector.y = 0`
+  or a pitch-independent lift term without re-running the dive measurements (−13.2 m/s at 43° /
+  full throttle on the X-Ray, −1.4 m/s at 20°).
 - Change one constant at a time, state the before/after in the commit, and update the derived table
   in `docs/architecture.md` §4.1 if the result changes materially.
 - Flight assist state is `DronePhysics`, not React state: `autoLevel` defaults true (`G` toggles
@@ -144,6 +154,12 @@ Non-negotiable details:
   `firePlayerLaser` consumes a round, an empty magazine blocks the trigger and starts a reload, and
   `startReload()` backs `R`. Expose `ammo`/`maxAmmo`/`isReloading`/`reloadProgress` through combat
   telemetry; do not put ammo in `dronesConfig` UI state.
+- The missile rack is the secondary weapon (`Q`): four per life, fired only with a sticky lock,
+  1.6 s cooldown, 90 m/s, 2.6 rad/s turn, 70 damage in a 9 m splash, 7 s life. Pool exactly four
+  cone meshes and one shared material in the `CombatManager` constructor (before CSM); reuse
+  `_sweepProjectile`, the smoke pool, explosion pool and impact decals rather than adding a second
+  collision path or a light. Refill it on respawn and `resetForRun`, and publish
+  `missiles`/`maxMissiles`/`missileReady` in combat telemetry; the HUD draws four pips by `Q · MSL`.
 - Attack telegraphs prime a red **nose charge** for 1.2 s before an enemy burst; there must be no
   beam, tracer or connector mesh drawn between the hostile and the player. `_cancelTelegraph`
   belongs on every state exit, stun, LOS loss and death. Death spirals keep the hull alive until
@@ -261,6 +277,11 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   it. Never mutate the profile object in place, and never read the save directly from a component.
   Best runs live in `profile.records` (campaign per map/level, endless per map, each `{ time, kills }`);
   only `recordRun` writes them and only `bestRun` reads them for UI.
+- A level start is a fresh sortie. Both `startCampaign` and `startSandbox` must call
+  `abilityManager.reset()` and `combatManager.resetForRun(physics)` **before** constructing the
+  `CampaignRun`; reset hull, magazine, missile rack, cooldowns, score/kills, pending damage, hazard
+  timer, boost gauge/cooldown, ability hooks/cooldown, pose and enemy pool. The reset-before-constructor
+  order is what makes `startKills` zero, so a new level on the same map never inherits the last one.
 - Campaign wave logic lives in `CampaignRun`, never in `CombatManager.update`. The manager only owns
   `spawnWave`, `spawnBoss`, `clearEnemies`, `liveEnemyCount`, `difficulty` and `autoRespawn`; adding
   spawn cadence or win conditions there is how the old endless loop grew back. The level-5 boss is
@@ -323,7 +344,8 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   reload bar sit beside the reticle.
 - The lead pipper is render-rate: `useFlightLoop` writes a mutable `leadFrame` every frame and the
   HUD's `LeadPipper` reads it in its own rAF loop. Do not move that marker back onto the 24 Hz
-  telemetry object or it will visibly step.
+  telemetry object or it will visibly step. The marker is colour-only — amber acquiring, emerald
+  locked — with no `LEAD`/`LOCK` caption. The missile rack sits under the magazine row as four pips.
 - Shared HUD classes (`.hud-panel`, `.hud-label`, `.hud-num`, `.hud-scroll`, `.radar-sweep`) live in
   `src/index.css` under `@layer components`. **Keep them in a layer.** Unlayered CSS outranks every
   Tailwind utility, so an unlayered `.hud-panel { position: relative }` breaks `absolute` on any
@@ -401,13 +423,16 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 - [x] `flooded` — 800² drowned basin with five islands, 920 m module-owned water at y=2.2,
       ~110 instanced half-submerged blocks, twin-tower skybridge, 372–382 colliders, module
       rain/mist
-- [x] `storm` — 800² wet-gorge heightfield with rim crags, four buttes and a 62 m monolith;
-      505 colliders; rain, low cloud deck and lightning owned by the module, exposed to `useFlightLoop` as a
-      `flash` value for the exposure kick
+- [x] `storm` — 800² raised storm plateau (ridge +43 m over a south-west basin) with three
+      harvester masts, six turbines, a radar dish, five bunkers, 190 crags and 85 slabs; 392
+      colliders; rain, low cloud deck and lightning owned by the module, exposed to `useFlightLoop`
+      as a `flash` value for the exposure kick. Rebuilt 2026-12-06: no canyon carver, buttes or monolith.
 - [x] `orbital` — 390 m octagonal deck (360 m play radius), 20 truss towers, six solar arrays,
       eight habitat modules, 92 m control tower, 30 crates, 180 colliders, module-owned stars and
       planet; 0.35 low gravity documented
 - [x] Delete every legacy `generateX()` branch from `App.jsx`; registry is the only path
+- [x] Arena identity pass (2026-12-06): Storm replaced with the weather-array plateau, Arctic gained
+      the three-dome research station + relay mast, Dust gained the broken arch
 
 ### Phase 2 — Combat at arena scale — ✅ completed 2026-12-05
 - [x] Terrain-height enemy spawn ring 120–220 m from player, clamped to `arenaRadius − 40`,
@@ -432,6 +457,8 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       (2026-12-01)
 - [x] HUD lead indicator (2026-12-03) and long-range threat arrows (2026-12-05): contacts beyond
       the 127 m radar disc are pinned to the rim at their true bearing, with a `+N far` footer count
+- [x] Homing missile secondary (2026-12-06): four lock-gated missiles on `Q`, pooled meshes, 9 m
+      splash, HUD pips; verified in headless Chrome including no-lock block, kill, splash and refill
 
 ### Phase 3 — Game loop — ✅ completed 2026-12-06
 - [x] `WaveManager` with quota and escalation (`src/game/CampaignRun.js`, 2026-12-04): five levels
@@ -448,11 +475,15 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       orbit/strafe AI, three-bolt volleys, 50 % enrage, dedicated HUD bar and radar pip, +450 bounty
 - [x] Best-run records (2026-12-05): campaign clear time per map/level and endless survival time
       per map (kills alongside), persisted in `profile.records` and shown on deploy + result banner
+- [x] Fresh-sortie reset (2026-12-06): every campaign level and sandbox launch restores hull, ammo,
+      missiles, boost, ability and score/kills before the next run; verified on a shared Verdant world
 
 ### Phase 4 — Flight feel & juice — safe items complete 2026-12-06; audio/blur deferred
 - [x] Auto-level/ACRO on `G` (2026-12-05): STAB is the default feel, ACRO holds attitude; HUD chip.
       Altitude hold on `H` shipped with it and was removed 2026-12-06 (it fought the throttle); the
       ALT chip, keybind and telemetry field are gone.
+- [x] Pitch-to-dive (2026-12-06): cruise thrust follows yaw + pitch and scales with throttle, lift
+      falls with `cos²(pitch)`; 43° nose-down + full throttle descends at −13.2 m/s on the X-Ray.
 - [x] World-look pass (2026-12-01): shader sky with sun disc/halo, terrain slope splatting, macro
       noise, strata bands, drifting cloud shadows and valley mist on canyon/verdant
 - [x] Canyon river: carved-floor ribbon, depth tint, dual scrolling ripples and foam banks

@@ -176,6 +176,10 @@ export function useFlightLoop({
 
         gameRef.current = {
           startCampaign(level, options = {}) {
+            // A new level on the same map must not inherit the previous
+            // level's hull, ammo, cooldowns or tally.
+            abilityManager.reset();
+            combatManager.resetForRun(physics);
             campaignRun = new CampaignRun(combatManager, {
               level,
               endless: Boolean(options.endless),
@@ -194,6 +198,8 @@ export function useFlightLoop({
             setCampaignState(snapshot);
           },
           startSandbox() {
+            abilityManager.reset();
+            combatManager.resetForRun(physics);
             campaignRun = null;
             campaignHud = null;
             playerDeaths = 0;
@@ -202,7 +208,6 @@ export function useFlightLoop({
             setCampaignState(null);
             combatManager.autoRespawn = true;
             combatManager.setDifficulty(1);
-            combatManager.clearEnemies();
             combatManager.spawnWave(3);
           },
         };
@@ -783,6 +788,9 @@ export function useFlightLoop({
           reloadProgress: combatManager.reloadDuration > 0
             ? 1 - combatManager.reloadTimer / combatManager.reloadDuration
             : 0,
+          missiles: combatManager.missileAmmo,
+          maxMissiles: combatManager.missileMax,
+          missileReady: combatManager.missileCooldown <= 0,
           ability: abilityManager.snapshot()
         });
 

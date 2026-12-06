@@ -112,7 +112,7 @@ export const MAPS = [
     downwash: '#ffffff',
     clutter: 'drift',
     name: 'Arctic Tundra',
-    description: 'Frozen wasteland with heavy snowfall and limited visibility',
+    description: 'Frozen research outpost on a whiteout tundra',
     skyColor: '#c9dde8',
     fogColor: '#dceaf0',
     fogDensity: 0.011,
@@ -233,7 +233,7 @@ export const MAPS = [
     downwash: '#c3ccd2',
     clutter: 'pebble',
     name: 'Storm Front',
-    description: 'Lightning-wracked skies with disorienting thunderclaps',
+    description: 'Storm-lashed harvester plateau with exposed ridges',
     // Pre-storm overcast: a procedural deck buries ~92 % of the dome, so the
     // sun disc is gone before the rain starts and the light is flat and grey
     // rather than directionless-dark. The dome sits above the map's own rain
@@ -268,7 +268,7 @@ export const MAPS = [
     downwash: '#e2bd8a',
     clutter: 'pebble',
     name: 'Desert Dust Storm',
-    description: 'Pulsing haze reduces visibility — trust your radar',
+    description: 'Sunken arch ruins in a pulsing dust haze',
     skyColor: '#a87a4a',
     fogColor: '#c49a66',
     fogDensity: 0.008,

@@ -144,18 +144,30 @@ export class DronePhysics {
     const gravity = new THREE.Vector3(0, -9.81 * this.mass * gravityMultiplier * this.gravityScale, 0);
 
     // --- Vertical lift (world-space up, throttle-driven) ---
-    const liftMagnitude = this.throttle * this.maxThrust * 1.5 * this.abilityThrustMult;
+    // The rotor disc loses vertical authority as the airframe pitches, so a
+    // nose-down attitude genuinely drops instead of only looking downward.
+    const liftMagnitude =
+      this.throttle * this.maxThrust * 1.5 * this.abilityThrustMult * Math.cos(this.rotation.x) ** 2;
     const liftForce = new THREE.Vector3(0, liftMagnitude, 0);
 
-    // --- Horizontal cruise thrust (with Boost modifier) ---
+    // --- Cruise thrust (with Boost modifier) ---
+    // The forward thruster is mounted on the nose: yaw and pitch aim it, roll
+    // does not. Keeping the y component is what turns a nose-down throttle
+    // increase into a dive; throttle scales the drive as well as the lift.
     let effectiveCruiseFactor = this.cruiseThrustFactor;
     if (this.isBoosting) {
       effectiveCruiseFactor *= this.boostMultiplier;
     }
 
-    const cruiseMagnitude = this.maxThrust * effectiveCruiseFactor * this.abilityThrustMult;
-    const cruiseVector = new THREE.Vector3(0, cruiseMagnitude, 0).applyEuler(this.rotation);
-    cruiseVector.y = 0; // vertical handled entirely by liftForce above
+    const throttleDrive = 0.35 + 0.65 * this.throttle;
+    const cruiseMagnitude =
+      this.maxThrust * effectiveCruiseFactor * this.abilityThrustMult * throttleDrive;
+    const cosPitch = Math.cos(this.rotation.x);
+    const cruiseVector = new THREE.Vector3(
+      Math.sin(this.rotation.y) * cosPitch,
+      -Math.sin(this.rotation.x),
+      Math.cos(this.rotation.y) * cosPitch
+    ).multiplyScalar(cruiseMagnitude);
     const horizontalThrustForce = cruiseVector;
 
     // --- Drag & Airbrake Damping ---

@@ -27,6 +27,7 @@ const KEYBINDS = [
   ['V', 'VISOR'],
   ['G', 'ASSIST'],
   ['R', 'RELOAD'],
+  ['Q', 'MISSILE'],
 ];
 
 const TONE_ALT = { icon: 'text-cyan-400', value: 'text-cyan-200', bar: 'bg-cyan-400' };
@@ -72,7 +73,6 @@ function StatBlock({ icon: Icon, label, value, valueClass }) {
 function LeadPipper({ frame }) {
   const boxRef = useRef(null);
   const ringRef = useRef(null);
-  const labelRef = useRef(null);
   const lockedRef = useRef(false);
 
   useEffect(() => {
@@ -91,7 +91,6 @@ function LeadPipper({ frame }) {
         box.classList.toggle('text-emerald-300', frame.locked);
         box.classList.toggle('text-amber-300', !frame.locked);
         if (ringRef.current) ringRef.current.style.transform = frame.locked ? 'scale(1.1)' : 'scale(1)';
-        if (labelRef.current) labelRef.current.textContent = frame.locked ? 'LOCK' : 'LEAD';
       }
     };
     raf = requestAnimationFrame(tick);
@@ -112,9 +111,6 @@ function LeadPipper({ frame }) {
         <div className="absolute bottom-0 left-0 h-2 w-2 border-b border-l border-current" />
         <div className="absolute bottom-0 right-0 h-2 w-2 border-b border-r border-current" />
         <div className="h-1.5 w-1.5 rotate-45 border border-current bg-gray-950/40" />
-        <div ref={labelRef} className="absolute -bottom-3.5 font-mono text-[7px] font-black tracking-[0.22em]">
-          LEAD
-        </div>
       </div>
     </div>
   );
@@ -461,6 +457,19 @@ export default function HUD({
               ) : (
                 <div className="mt-1 font-mono text-[8px] tracking-[0.16em] text-slate-600">R · RELOAD</div>
               )}
+              <div className="mt-1 flex items-center gap-1 font-mono text-[8px] tracking-[0.16em] text-slate-500">
+                <span className={combatState.missiles > 0 ? 'text-orange-300' : 'text-slate-600'}>Q · MSL</span>
+                <span className="flex gap-0.5">
+                  {Array.from({ length: combatState.maxMissiles ?? 4 }).map((_, i) => (
+                    <span
+                      key={i}
+                      className={`h-1.5 w-3 rounded-sm ${
+                        i < (combatState.missiles ?? 0) ? 'bg-orange-400' : 'bg-slate-700'
+                      }`}
+                    />
+                  ))}
+                </span>
+              </div>
             </div>
           )}
 

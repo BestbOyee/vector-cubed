@@ -118,6 +118,18 @@ const DEATH_SMOKE_INTERVAL = 0.1;
 const DEATH_MIN_SPIN = 4.5;
 const DEATH_MAX_SPIN = 11.0;
 
+// Secondary ordnance: four homing missiles per life, fired only with a sticky
+// lock. They reuse the bolt sweep (terrain, props, enemies) and the pooled
+// smoke/explosion effects, so there is no second collision path or new light.
+const MISSILE_COUNT = 4;
+const MISSILE_SPEED = 90;
+const MISSILE_TURN_RATE = 2.6; // rad/s
+const MISSILE_LIFE = 7.0;
+const MISSILE_COOLDOWN = 1.6;
+const MISSILE_DAMAGE = 70;
+const MISSILE_SPLASH_RADIUS = 9;
+const MISSILE_SMOKE_INTERVAL = 0.08;
+
 // Impact reactions are pooled: one world-space quad per slot, aged in the
 // shader from a spawn timestamp, so a hit only writes a few vertices and the
 // per-frame cost is one uniform update.
@@ -585,6 +597,7 @@ function createSoftSprite() {
 }
 
 const UP_AXIS = new THREE.Vector3(0, 1, 0);
+const FORWARD_AXIS = new THREE.Vector3(0, 0, 1);
 
 // A scorch decal is a charred, ragged quad that darkens the surface under it
 // and carries a brief ember flash; flares reuse the same pool for hits on
@@ -792,6 +805,30 @@ export class CombatManager {
     // Red carries little luminance, so it needs a higher multiplier than cyan
     // to cross the same bloom threshold.
     this.enemyBoltMat = createBoltMaterial('#ef4444', 2.4);
+
+    // Missiles: one shared cone geometry/material and a fixed four-mesh pool.
+    // Created before `applyCsmToScene`, so the standard material is patched
+    // like the rest of the lit scene.
+    this.missileGeometry = new THREE.ConeGeometry(0.15, 1.15, 6);
+    this.missileGeometry.rotateX(Math.PI / 2);
+    this.missileMaterial = new THREE.MeshStandardMaterial({
+      color: '#cbd5e1',
+      metalness: 0.55,
+      roughness: 0.35,
+      emissive: '#f97316',
+      emissiveIntensity: 1.2,
+    });
+    this.missilePool = [];
+    this.missiles = [];
+    this.missileAmmo = MISSILE_COUNT;
+    this.missileMax = MISSILE_COUNT;
+    this.missileCooldown = 0;
+    for (let i = 0; i < MISSILE_COUNT; i++) {
+      const mesh = new THREE.Mesh(this.missileGeometry, this.missileMaterial);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.missilePool.push(mesh);
+    }
 
     // Bolt meshes are pooled too: the geometry and material are shared, so a
     // shot only borrows a mesh and a hit hides it again. No scene-graph churn
@@ -1084,6 +1121,51 @@ export class CombatManager {
       enemy.respawnTimer = Infinity;
       enemy.mesh.visible = false;
     }
+  }
+
+  /**
+   * Fresh sortie on an already-built map: full hull, loaded gun and missile
+   * rack, no active lock, and a clean score/kill tally. Called before the
+   * CampaignRun is constructed so that run's kill baseline starts at zero.
+   */
+  resetForRun(playerPhysics) {
+    this.isPlayerDead = false;
+    this.respawnTimer = 0;
+    this.playerHealth = this.playerMaxHealth;
+    this.playerDamageScale = 1;
+    this.playerCloaked = false;
+    this.playerShotCount = 0;
+    this.pendingDamage = [];
+    this.hazardDamageTimer = 0;
+
+    this.ammo = this.magSize;
+    this.isReloading = false;
+    this.reloadTimer = 0;
+    this.laserCooldown = 0;
+    this.missileAmmo = this.missileMax;
+    this.missileCooldown = 0;
+    this._clearMissiles();
+    this.lockedEnemy = null;
+
+    this.kills = 0;
+    this.score = 0;
+
+    if (playerPhysics) {
+      playerPhysics.position.set(0, 2, 0);
+      playerPhysics.velocity.set(0, 0, 0);
+      playerPhysics.rotation.set(0, 0, 0);
+      playerPhysics.throttle = 0;
+      playerPhysics.boostGauge = 1;
+      playerPhysics.boostCooldown = 0;
+      playerPhysics.boostReady = true;
+      playerPhysics.isBoosting = false;
+      playerPhysics.isBraking = false;
+      // Spawn the new wave around the reset position, not wherever the
+      // previous sortie ended.
+      this._playerPosition = playerPhysics.position;
+    }
+
+    this.clearEnemies();
   }
 
   /** EMP Blast: freeze every live hostile inside `radius` for `duration`. */
@@ -1388,6 +1470,81 @@ export class CombatManager {
     enemy.aiEvadeLimit = 1.2;
     enemy.aiStrafeDir = Math.random() < 0.5 ? -1 : 1;
     this._setAIState(enemy, 'EVADE');
+  }
+
+  // Secondary weapon: a homing missile that only leaves the rail with a
+  // sticky lock. It steers at a limited turn rate and uses the same segment
+  // sweep as the guns, so terrain and props stop it. Ammo is per-life; a
+  // respawn refills the rack.
+  fireMissile(playerPos, playerRot) {
+    if (this.isPlayerDead || this.missileCooldown > 0 || this.missileAmmo <= 0) return false;
+    const target = this.lockedEnemy;
+    if (!target || target.isDead) return false;
+
+    const forward = FORWARD_AXIS.clone().applyEuler(playerRot).normalize();
+    const right = new THREE.Vector3(1, 0, 0).applyEuler(playerRot);
+    const side = this.missileAmmo % 2 === 0 ? 1 : -1;
+    const spawnPos = playerPos.clone()
+      .addScaledVector(forward, 1.5)
+      .addScaledVector(right, side * 0.85);
+    spawnPos.y -= 0.1;
+
+    const mesh = this.missilePool.pop();
+    mesh.visible = true;
+    mesh.position.copy(spawnPos);
+    mesh.quaternion.setFromUnitVectors(FORWARD_AXIS, forward);
+
+    this.missiles.push({
+      mesh,
+      position: spawnPos.clone(),
+      previous: spawnPos.clone(),
+      direction: forward.clone(),
+      desired: new THREE.Vector3(),
+      target,
+      life: MISSILE_LIFE,
+      smokeTimer: 0,
+    });
+
+    this.missileAmmo -= 1;
+    this.missileCooldown = MISSILE_COOLDOWN;
+    this._triggerEvasion(target);
+    return true;
+  }
+
+  _releaseMissile(missile) {
+    missile.mesh.visible = false;
+    this.missilePool.push(missile.mesh);
+  }
+
+  _clearMissiles() {
+    for (const missile of this.missiles) this._releaseMissile(missile);
+    this.missiles.length = 0;
+  }
+
+  _detonateMissile(missile, hit) {
+    const point = hit ? hit.point : missile.position.clone();
+    this.spawnExplosion(point);
+    this._spawnDeathSmoke(point, 2);
+    if (hit) this._spawnImpact(hit, false);
+
+    let damaged = false;
+    for (const enemy of this.enemies) {
+      if (enemy.isDead) continue;
+      const reach = MISSILE_SPLASH_RADIUS + (enemy.hitRadius ?? ENEMY_HIT_RADIUS) * 0.5;
+      if (enemy.position.distanceTo(point) > reach) continue;
+
+      enemy.health -= MISSILE_DAMAGE;
+      damaged = true;
+      this._spawnShieldRipple(point, this.enemyLightColor, ENEMY_SHIELD_SIZE);
+      if (enemy.health <= 0) {
+        this.kills += 1;
+        this.score += enemy.isBoss ? 1500 : 250;
+        this._beginEnemyDeath(enemy);
+      }
+    }
+
+    this._releaseMissile(missile);
+    return damaged;
   }
 
   // Sticky target selection with hysteresis. Acquisition is the original
@@ -2021,6 +2178,7 @@ export class CombatManager {
     // Waves spawn relative to where the player is now, not the spawn ring.
     this._playerPosition = playerPhysics.position;
     if (this.laserCooldown > 0) this.laserCooldown -= delta;
+    if (this.missileCooldown > 0) this.missileCooldown -= delta;
 
     if (this.isReloading) {
       this.reloadTimer = Math.max(0, this.reloadTimer - delta);
@@ -2122,6 +2280,58 @@ export class CombatManager {
     }
 
     this._updateBoltLights(playerPhysics.position);
+
+    // Missiles: steer toward the live target, sweep one frame of travel, then
+    // detonate with splash on enemy/terrain/prop contact. The pooled smoke and
+    // explosion effects keep a launch allocation-free apart from the object.
+    for (let i = this.missiles.length - 1; i >= 0; i--) {
+      const missile = this.missiles[i];
+      missile.life -= delta;
+
+      const target = missile.target && !missile.target.isDead ? missile.target : null;
+      if (target) {
+        missile.desired.subVectors(target.position, missile.position);
+        const distance = missile.desired.length();
+        if (distance > 1e-4) {
+          missile.desired.divideScalar(distance);
+          const angle = missile.direction.angleTo(missile.desired);
+          if (angle > 1e-5) {
+            const turn = Math.min(1, (MISSILE_TURN_RATE * delta) / angle);
+            missile.direction.lerp(missile.desired, turn).normalize();
+          }
+        }
+      }
+
+      missile.previous.copy(missile.position);
+      missile.position.addScaledVector(missile.direction, MISSILE_SPEED * delta);
+      missile.mesh.position.copy(missile.position);
+      missile.mesh.quaternion.setFromUnitVectors(FORWARD_AXIS, missile.direction);
+
+      missile.smokeTimer -= delta;
+      if (missile.smokeTimer <= 0) {
+        missile.smokeTimer = MISSILE_SMOKE_INTERVAL;
+        this._spawnDeathSmoke(missile.position, 1);
+      }
+
+      const hit = this._sweepProjectile(
+        { isEnemy: false },
+        missile.previous,
+        missile.position,
+        playerPhysics.position
+      );
+      const outside = Math.hypot(missile.position.x, missile.position.z) > this.arenaRadius + 30;
+
+      if (hit) {
+        if (this._detonateMissile(missile, hit)) hitRegistered = true;
+        this.missiles.splice(i, 1);
+      } else if (missile.life <= 0) {
+        if (this._detonateMissile(missile, null)) hitRegistered = true;
+        this.missiles.splice(i, 1);
+      } else if (outside) {
+        this._releaseMissile(missile);
+        this.missiles.splice(i, 1);
+      }
+    }
 
     // 2. Environmental Hazard Damage (e.g. lava zones)
     if (this.hazardZones.length > 0 && !this.isPlayerDead) {
@@ -2262,6 +2472,9 @@ export class CombatManager {
         this.ammo = this.magSize;
         this.isReloading = false;
         this.reloadTimer = 0;
+        this.missileAmmo = this.missileMax;
+        this.missileCooldown = 0;
+        this._clearMissiles();
         this.lockedEnemy = null;
         playerPhysics.position.set(0, 2, 0);
         playerPhysics.velocity.set(0, 0, 0);
@@ -2936,6 +3149,12 @@ export class CombatManager {
     this.projectiles.forEach((p) => this.scene.remove(p.mesh));
     this.playerBoltPool.forEach((mesh) => this.scene.remove(mesh));
     this.enemyBoltPool.forEach((mesh) => this.scene.remove(mesh));
+    this.missiles.forEach((m) => this.scene.remove(m.mesh));
+    this.missilePool.forEach((mesh) => this.scene.remove(mesh));
+    this.missileGeometry.dispose();
+    this.missileMaterial.dispose();
+    this.missiles = [];
+    this.missilePool = [];
     this.enemies.forEach((e) => {
       this._cancelTelegraph(e);
       this.scene.remove(e.mesh);

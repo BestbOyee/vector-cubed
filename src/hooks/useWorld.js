@@ -1059,6 +1059,9 @@ export function useWorld({
       if (e.code === 'KeyR' && !e.repeat) {
         combatManager.startReload();
       }
+      if (e.code === 'KeyQ' && !e.repeat) {
+        if (combatManager.fireMissile(physics.position, physics.rotation)) addShake(0.16);
+      }
       if (e.code === 'Space') {
         combatManager.firePlayerLaser(physics.position, physics.rotation, physics.velocity);
         addShake(0.12);
