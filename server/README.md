@@ -3,24 +3,26 @@
 Optional username/password accounts plus the **Sky Collapse** room relay. The game still boots and
 saves locally without it; the server adds cloud profile sync and multiplayer rooms.
 
+`npm run dev` and `npm run preview` start this server for you: the Vite adapter in
+`vite.config.js` spawns it on `127.0.0.1:8787` when nothing is listening there, and stops it when the
+dev server exits. Sky Collapse rooms therefore work with one command and one terminal.
+
+The manual entry points are still there for a standalone host:
+
 ```bash
-npm run server       # one-shot
+npm run server       # accounts + rooms
 npm run server:dev   # restart on file changes
+npm run relay        # rooms only, no database
 ```
 
-The Vite dev and preview configs proxy `/api` and `/ws` to `127.0.0.1:8787`, so start both:
-
-```bash
-npm run server
-npm run dev
-```
+Both Vite servers proxy `/api` and `/ws` to `127.0.0.1:8787`. If that port is already taken by a
+relay you started yourself, the adapter leaves it alone.
 
 ## Playing on separate devices (LAN)
 
-1. Start the relay and expose Vite on the network:
+1. Expose Vite on the network; the relay comes up with it:
 
    ```bash
-   npm run server
    npm run dev -- --host 0.0.0.0
    ```
 
@@ -40,6 +42,11 @@ HOST=0.0.0.0 npm run server
 The production server serves `dist/` and the WebSocket relay at `/ws` on the same origin. The
 WebSocket has no authentication; anyone with the room code can join a lobby. Room state lives in
 memory, so restarting the relay closes active rooms.
+
+`server/index.js` needs `better-sqlite3` and `bcrypt`, which cannot always be built on locked-down
+machines (school Chromebooks, lab images). If it exits while starting, the Vite adapter logs
+`[relay] account server unavailable` and launches `server/relay.js` instead: rooms keep working and
+only cloud accounts are disabled. The game still saves to the browser as a guest.
 
 ## Configuration
 

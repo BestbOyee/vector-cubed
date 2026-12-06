@@ -326,8 +326,9 @@ comms context. `muteOnBlur` mutes both graphs until focus returns.
   the 5 s debounce (or call `flushProfileSync`) and never sync per frame or per hit. A logged-in boot
   pulls the cloud save and replaces the local copy; logout restores the guest backup; registering
   with local progress must ask upload-vs-fresh before changing it. The server is
-  `server/index.js` (`npm run server`); its DB and `.env` are gitignored, passwords are bcrypt
-  hashes, and a deployed server must set `JWT_SECRET`. Endpoints are `/api/register`, `/api/login`,
+  `server/index.js` (`npm run server`, or automatically from `npm run dev`); its DB and `.env` are
+  gitignored, passwords are bcrypt hashes, and a deployed server must set `JWT_SECRET`. Endpoints
+  are `/api/register`, `/api/login`,
   `GET/PUT /api/profile`; keep Vite's `/api` proxy in sync with the server port.
 - `DEV` / `DEV` is a local test bypass, not an account. `useGameShell` catches it before
   `loginRequest`, writes the `drone-combat-dev-v1` marker, never calls `commitSession`, and never
@@ -662,7 +663,10 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       for a 390 m arena; 4/9/15 % hull/s zone damage), 18 procedural nanite caches (shield, overclock,
       ammo), remote low-LOD pilot proxies, radar/target lock/PvP lasers and secondaries, kill feed,
       spectator orbit with Left/Right pilot cycling, winner payout and dedicated result screen. LAN
-      instructions are in `server/README.md`.
+      instructions are in `server/README.md`. The `companionRelay` plugin in `vite.config.js` starts
+      the relay with `npm run dev`/`preview` and stops it on exit, so creating a room needs one
+      command. If the account server cannot load its native modules (school Chromebooks), the
+      adapter falls back to `server/relay.js`, which serves rooms without accounts.
 - [x] Story-ordered campaign timeline on Launch: chapter order (Verdant → Canyon → Dust → Flooded →
       Jungle → Arctic → Volcanic → Storm → Cyber → Orbital), act dividers, threat/progress pips. Each
       later arena requires the previous operation at 5/5; DEV and existing own progress bypass the gate.
@@ -677,8 +681,11 @@ the last pilot. On the dead browser, the compact spectator overlay read `SPECTAT
 ArrowRight changed it to `SPECTATING CHARLIE`; the kill feed showed `CHARLIE»ALPHA[LASER]`. The
 layout test generated 18 unique caches covering all three types, hid a claimed cache and disposed
 cleanly. Timeline checks unlocked Canyon after `campaign.verdant = 5` and Dust after adding
-`campaign.canyon = 5`; no console errors. Build passes. Not covered: 32-pilot load/spatial snapshot
-budget, WAN/NAT traversal, reconnect-after-refresh, weapon-specific railgun pods or salvage orbs.
+`campaign.canyon = 5`; no console errors. Relay auto-start verified 2026-12-06: with nothing on
+8787, `npm run dev` alone created room `FVDC6`; stopping the dev server freed 8787. With
+`better-sqlite3` removed, the adapter logged `[relay] account server unavailable` and a rooms-only
+relay created `AJ4T8`. Build passes. Not covered: 32-pilot load/spatial snapshot budget, WAN/NAT
+traversal, reconnect-after-refresh, weapon-specific railgun pods or salvage orbs.
 
 ### Next steps (start here)
 1. **Sky Collapse polish (M).** Add reconnect/room rejoin, server-side projectile validation and

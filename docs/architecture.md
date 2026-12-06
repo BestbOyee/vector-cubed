@@ -1002,7 +1002,11 @@ third-party identity exists.
 - **Configuration**: `PORT` (8787), `HOST` (127.0.0.1), `JWT_SECRET`,
   `TOKEN_TTL` (30d) and `GAME_DB_PATH` (`server/data/game.db`). Without `JWT_SECRET` the server warns
   and uses a development fallback; a deployed instance must set it. `server/data/` and `.env` are
-  gitignored, and `npm run server` / `npm run server:dev` (watch mode) start it.
+  gitignored. `npm run dev` and `npm run preview` start it through the `companionRelay` plugin in
+  `vite.config.js` (skip when 8787 is already listening, stopped with the Vite server);
+  `npm run server` / `npm run server:dev` (watch mode) run it standalone. If `better-sqlite3` or
+  `bcrypt` cannot load — school Chromebooks and other locked-down machines — the adapter falls back
+  to `server/relay.js`, a rooms-only entry point that needs nothing but `ws`.
 - **Local-first client** (`src/services/auth.js`): the profile still saves to
   `drone-combat-profile-v1` first. Signed-in changes schedule a cloud PUT with a 5 s debounce;
   `flushProfileSync` forces a save at run end and on `beforeunload`. Session keys are separate
@@ -1130,7 +1134,9 @@ restored DEV; logout cleared the marker and returned to the 0-coin guest save. N
 ### 4.18 Sky Collapse & campaign timeline
 
 **Room relay.** `server/battleRoyale.js` attaches `ws` to the same HTTP server at `/ws`; Vite proxies
-that upgrade in dev/preview and Express serves `dist/` in production. Rooms are in-memory maps keyed
+that upgrade in dev/preview and Express serves `dist/` in production. Dev and preview bring the
+relay up themselves (`companionRelay` in `vite.config.js`), so creating a room never needs a second
+terminal; if the account server cannot start, `server/relay.js` serves rooms without accounts. Rooms are in-memory maps keyed
 by a five-character code (32 pilots max). The relay owns lobby membership, the match clock, spawn
 ring, ion-ring phase/radius, server-authoritative zone damage, health and eliminations. It never
 simulates flight. Clients send `state` at 20 Hz; the relay broadcasts a 15 Hz snapshot with every
