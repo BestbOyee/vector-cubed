@@ -1,0 +1,23 @@
+/**
+ * The starter save shape. Shared by the browser profile loader and the game
+ * server so a newly registered pilot starts with exactly the same data as a
+ * fresh local guest.
+ */
+export function defaultProfile() {
+  return {
+    coins: 0,
+    owned: ['quad-standard'],
+    equipped: 'quad-standard',
+    // mapId -> highest cleared level (0 means none)
+    campaign: {},
+    // Best runs: campaign is mapId -> level -> { time, kills }; endless is
+    // mapId -> { time, kills }. Times are seconds.
+    records: { campaign: {}, endless: {} },
+    stats: { kills: 0, runs: 0, cleared: 0 },
+    achievements: {},
+    // droneId -> { plating, weapons, motors } levels
+    upgrades: {},
+    skins: ['factory'],
+    skin: 'factory',
+  };
+}

@@ -163,14 +163,26 @@ export class CampaignRun {
     if (this.phase === PHASE.COMPLETE || this.phase === PHASE.FAILED) return;
     this.phase = PHASE.COMPLETE;
     this.combat.clearEnemies();
-    this.onEvent?.({ type: 'complete', plan: this.plan, elapsed: this.elapsed, kills: this.kills });
+    this.onEvent?.({
+      type: 'complete',
+      plan: this.plan,
+      elapsed: this.elapsed,
+      kills: this.kills,
+      wave: this.wave,
+    });
   }
 
   fail() {
     if (this.phase === PHASE.COMPLETE || this.phase === PHASE.FAILED) return;
     this.phase = PHASE.FAILED;
     this.combat.clearEnemies();
-    this.onEvent?.({ type: 'failed', plan: this.plan, elapsed: this.elapsed, kills: this.kills });
+    this.onEvent?.({
+      type: 'failed',
+      plan: this.plan,
+      elapsed: this.elapsed,
+      kills: this.kills,
+      wave: this.wave,
+    });
   }
 
   get armed() {

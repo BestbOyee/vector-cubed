@@ -776,6 +776,15 @@ export class CombatManager {
     this.scene = scene;
     this.hazardZones = options.hazardZones || [];
     this.getGroundHeight = options.getGroundHeight || (() => 0);
+    // Interactive environment layer (turrets, biome traps, updrafts). Built
+    // outside this class and attached before the first update.
+    this.environment = null;
+    // Dust / dense mist drops the radar to 40 m and disables the aim assist.
+    this.radarJamRange = options.radarJamRange ?? 0;
+    this.tempJamTimer = 0;
+    // Coins earned by side targets (defense turrets); drained by the flight
+    // loop so its next grant can pay them with the normal kill payout.
+    this.bountyCoins = 0;
     // Same collision spheres the drone and camera use: a bolt now stops on
     // rocks, trees and buildings instead of flying through them. The shared
     // grid is built once with the world; passing it in avoids a second copy.
@@ -1142,6 +1151,62 @@ export class CombatManager {
     });
   }
 
+  setEnvironment(environment) {
+    this.environment = environment;
+    environment?.setCombat(this);
+  }
+
+  get radarJammed() {
+    return this.radarJamRange > 0 || this.tempJamTimer > 0;
+  }
+
+  get radarRange() {
+    return this.radarJammed ? Math.min(this.radarJamRange || 40, 40) : 130;
+  }
+
+  awardBounty(coins) {
+    this.bountyCoins += Math.max(0, Math.round(coins));
+  }
+
+  /** Hand the accumulated side-target bounty to the flight loop exactly once. */
+  consumeBountyCoins() {
+    const coins = this.bountyCoins;
+    this.bountyCoins = 0;
+    return coins;
+  }
+
+  // Shared damage entry points for environment effects: enemies keep the same
+  // kill credit/death spiral as a bolt kill, and the player takes hazard damage
+  // through the normal HUD damage event.
+  damageEnemy(enemy, amount, source = 'hazard') {
+    if (!enemy || enemy.isDead) return false;
+    if (enemy.stunTimer > 0) enemy.stunTimer = Math.max(0, enemy.stunTimer - 0.15);
+    enemy.health -= Math.max(1, Math.round(amount));
+    if (enemy.health > 0) {
+      enemy.lastHazardSource = source;
+      return false;
+    }
+    this.kills += 1;
+    this.score += enemy.isBoss ? 1500 : 250;
+    this._beginEnemyDeath(enemy);
+    return true;
+  }
+
+  applyHazardDamage(amount, playerYaw, kind = 'hazard') {
+    if (this.isPlayerDead || amount <= 0) return false;
+    this.playerHealth = Math.max(
+      0,
+      this.playerHealth - Math.max(1, Math.round(amount * this.playerDamageScale))
+    );
+    this._recordDamage(kind, amount, null, playerYaw);
+    if (this.playerHealth <= 0) {
+      this.isPlayerDead = true;
+      this.respawnTimer = 3.0;
+      this.spawnExplosion(this._playerPosition ?? this.initialPlayerPosition);
+    }
+    return true;
+  }
+
   setDifficulty(multiplier) {
     this.difficulty = Math.max(0.5, multiplier);
   }
@@ -1175,6 +1240,9 @@ export class CombatManager {
     this.playerShotCount = 0;
     this.pendingDamage = [];
     this.hazardDamageTimer = 0;
+    this.tempJamTimer = 0;
+    this.bountyCoins = 0;
+    this.environment?.reset();
 
     this.ammo = this.magSize;
     this.isReloading = false;
@@ -1690,6 +1758,17 @@ export class CombatManager {
       }
     }
 
+    // Splash still damages a nearby turret or trap, so a rocket into a cluster
+    // of side targets is not wasted on the first sphere it touches.
+    if (this.environment) {
+      for (const target of this.environment.targets) {
+        if (!target.alive || target === hit?.target) continue;
+        if (target.position.distanceTo(point) > (missile.splash ?? 4) + target.hitRadius) continue;
+        this.environment.damageTarget(target, missile.damage ?? 32, point);
+        damaged = true;
+      }
+    }
+
     this._releaseMissile(missile);
     return damaged;
   }
@@ -1804,7 +1883,8 @@ export class CombatManager {
       enemy: best,
       distance: rel.length(),
       angle: leadAngle,
-      locked: leadAngle <= AIM_ASSIST_RAD,
+      // Jamming breaks the 6° micro-gimbal even when the pipper is centred.
+      locked: !this.radarJammed && leadAngle <= AIM_ASSIST_RAD,
     };
   }
 
@@ -1960,6 +2040,22 @@ export class CombatManager {
         bestT = t;
         bestKind = 'prop';
         bestTarget = c;
+      }
+    }
+
+    // Interactive side targets: player bolts and missiles can hit turrets,
+    // vents, transformers and ice spires. Enemy fire ignores them.
+    if (!p.isEnemy && this.environment) {
+      for (const target of this.environment.targets) {
+        if (!target.alive) continue;
+        const t = this._segmentSphereT(
+          from, dx, dy, dz, segSq, target.position, target.hitRadius
+        );
+        if (t >= 0 && t < bestT) {
+          bestT = t;
+          bestKind = 'environment';
+          bestTarget = target;
+        }
       }
     }
 
@@ -2426,6 +2522,9 @@ export class CombatManager {
             // by `_detonateEnemy` on impact (or after the fall timeout).
             this._beginEnemyDeath(enemy);
           }
+        } else if (hit.kind === 'environment') {
+          this.environment?.damageTarget(hit.target, p.damage, hit.point);
+          hitRegistered = true;
         } else if (hit.kind === 'player') {
           this.playerHealth = Math.max(0, this.playerHealth - Math.max(1, Math.round(p.damage * this.playerDamageScale)));
           playerHitRegistered = true;
@@ -2502,6 +2601,9 @@ export class CombatManager {
       const outside = Math.hypot(missile.position.x, missile.position.z) > this.arenaRadius + 30;
 
       if (hit) {
+        if (hit.kind === 'environment') {
+          this.environment?.damageTarget(hit.target, missile.damage ?? 32, hit.point);
+        }
         if (this._detonateMissile(missile, hit)) hitRegistered = true;
         this.missiles.splice(i, 1);
       } else if (missile.life <= 0) {
@@ -2650,6 +2752,12 @@ export class CombatManager {
     }
 
     this._updateFragments(delta);
+
+    // Interactive environment: turret tracking/fire, trap fields, geysers and
+    // updraft visuals. Runs after enemy AI so turret shots use this frame's
+    // player position.
+    this.tempJamTimer = Math.max(0, this.tempJamTimer - delta);
+    this.environment?.update(delta, playerPhysics, this);
 
     // 5. Player Respawn
     if (this.isPlayerDead) {
@@ -3492,8 +3600,14 @@ export class CombatManager {
   }
 
   getRadarEnemies() {
+    const range = this.radarRange;
+    const origin = this._playerPosition ?? this.initialPlayerPosition;
     return this.enemies
-      .filter((e) => !e.isDead)
+      .filter((e) => {
+        if (e.isDead) return false;
+        if (range >= 130) return true;
+        return Math.hypot(e.position.x - origin.x, e.position.z - origin.z) <= range;
+      })
       .map((e) => ({ x: e.position.x, z: e.position.z, y: e.position.y, boss: Boolean(e.isBoss) }));
   }
 
@@ -3541,5 +3655,7 @@ export class CombatManager {
     this.enemyBoltGeo.dispose();
     this.playerBoltMat.dispose();
     this.enemyBoltMat.dispose();
+    this.environment?.dispose();
+    this.environment = null;
   }
 }

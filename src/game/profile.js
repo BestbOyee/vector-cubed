@@ -7,8 +7,14 @@
  * All helpers are pure: they return a new profile and the caller persists it.
  */
 import { MAX_UPGRADE_LEVEL, SKINS, upgradeCost } from './upgrades';
+import { defaultProfile } from './profileDefaults';
+
+export { defaultProfile };
 
 const STORAGE_KEY = 'drone-combat-profile-v1';
+// Logging out restores the guest progress that was on this device before the
+// account took over the main slot. Both keys are still owned by this module.
+const GUEST_STORAGE_KEY = 'drone-combat-guest-v1';
 
 export const ACHIEVEMENTS = [
   {
@@ -65,56 +71,72 @@ export const ACHIEVEMENTS = [
   },
 ];
 
-export function defaultProfile() {
-  return {
-    coins: 0,
-    owned: ['quad-standard'],
-    equipped: 'quad-standard',
-    // mapId -> highest cleared level (0 means none)
-    campaign: {},
-    // Best runs: campaign is mapId -> level -> { time, kills }; endless is
-    // mapId -> { time, kills }. Times are seconds.
-    records: { campaign: {}, endless: {} },
-    stats: { kills: 0, runs: 0, cleared: 0 },
-    achievements: {},
-    // droneId -> { plating, weapons, motors } levels
-    upgrades: {},
-    skins: ['factory'],
-    skin: 'factory',
+/**
+ * Merge any saved/cloud object into the current starter shape. A corrupt or
+ * partial blob still produces a playable profile, and the same function is
+ * used for localStorage reads, cloud pulls and guest-backup restores.
+ */
+export function normalizeProfile(saved) {
+  const base = defaultProfile();
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return base;
+
+  const merged = {
+    ...base,
+    ...saved,
+    stats: { ...base.stats, ...(saved.stats || {}) },
+    campaign: { ...(saved.campaign || {}) },
+    records: {
+      campaign: { ...(saved.records?.campaign || {}) },
+      endless: { ...(saved.records?.endless || {}) },
+    },
+    achievements: { ...(saved.achievements || {}) },
+    upgrades: { ...(saved.upgrades || {}) },
+    skins: Array.isArray(saved.skins) ? [...saved.skins] : [...base.skins],
   };
+  if (!Array.isArray(merged.owned) || merged.owned.length === 0) merged.owned = base.owned;
+  if (!merged.owned.includes('quad-standard')) merged.owned.unshift('quad-standard');
+  if (!merged.owned.includes(merged.equipped)) merged.equipped = merged.owned[0];
+  // Saves from before paint jobs, or with a skin that no longer exists, fall
+  // back to the factory livery instead of rendering with no colour.
+  const knownSkins = new Set(SKINS.map((skin) => skin.id));
+  merged.skins = merged.skins.filter((id, index, list) => knownSkins.has(id) && list.indexOf(id) === index);
+  if (!merged.skins.includes('factory')) merged.skins.unshift('factory');
+  if (!merged.skins.includes(merged.skin)) merged.skin = 'factory';
+  return merged;
 }
 
 export function loadProfile() {
-  const base = defaultProfile();
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return base;
-    const saved = JSON.parse(raw);
-    const merged = {
-      ...base,
-      ...saved,
-      stats: { ...base.stats, ...(saved.stats || {}) },
-      campaign: { ...(saved.campaign || {}) },
-      records: {
-        campaign: { ...(saved.records?.campaign || {}) },
-        endless: { ...(saved.records?.endless || {}) },
-      },
-      achievements: { ...(saved.achievements || {}) },
-      upgrades: { ...(saved.upgrades || {}) },
-      skins: Array.isArray(saved.skins) ? [...saved.skins] : [...base.skins],
-    };
-    if (!Array.isArray(merged.owned) || merged.owned.length === 0) merged.owned = base.owned;
-    if (!merged.owned.includes('quad-standard')) merged.owned.unshift('quad-standard');
-    if (!merged.owned.includes(merged.equipped)) merged.equipped = merged.owned[0];
-    // Saves from before paint jobs, or with a skin that no longer exists, fall
-    // back to the factory livery instead of rendering with no colour.
-    const knownSkins = new Set(SKINS.map((skin) => skin.id));
-    merged.skins = merged.skins.filter((id, index, list) => knownSkins.has(id) && list.indexOf(id) === index);
-    if (!merged.skins.includes('factory')) merged.skins.unshift('factory');
-    if (!merged.skins.includes(merged.skin)) merged.skin = 'factory';
-    return merged;
+    if (!raw) return defaultProfile();
+    return normalizeProfile(JSON.parse(raw));
   } catch {
-    return base;
+    return defaultProfile();
+  }
+}
+
+export function loadGuestProfile() {
+  try {
+    const raw = window.localStorage.getItem(GUEST_STORAGE_KEY);
+    return raw ? normalizeProfile(JSON.parse(raw)) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveGuestProfile(profile) {
+  try {
+    window.localStorage.setItem(GUEST_STORAGE_KEY, JSON.stringify(profile));
+  } catch {
+    // Private mode: the account save still works, only the guest backup is lost.
+  }
+}
+
+export function clearGuestProfile() {
+  try {
+    window.localStorage.removeItem(GUEST_STORAGE_KEY);
+  } catch {
+    // ignore
   }
 }
 

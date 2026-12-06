@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { DronePhysics } from '../physics/DronePhysics';
 import { CombatManager } from '../physics/CombatManager';
+import { EnvironmentManager } from '../physics/EnvironmentManager';
 import { AbilityManager } from '../game/AbilityManager';
 import { skinColor } from '../game/upgrades';
 import mapModules from '../maps/registry.js';
@@ -620,6 +621,8 @@ export function useWorld({
       getGroundHeight: groundGetHeightAt,
       playerPosition: physics.position,
       arenaRadius: physics.arenaRadius,
+      // Dust storms and dense mist drop radar to 40 m and kill aim assist.
+      radarJamRange: selectedMap.radarJam ?? 0,
       // Bolts collide with the same prop spheres the drone and camera use,
       // through the same spatial hash (no second grid).
       propColliders: activeMapBuilt.colliders,
@@ -628,6 +631,21 @@ export function useWorld({
       hull: airframe.hull,
       weapon: airframe.weapon,
     });
+
+    // Interactive arenas: defense turrets, biome traps and thermal updrafts.
+    // Built after the map so its sites sit on the real heightfield, and before
+    // the CSM patch so every new material joins the shadow graph.
+    const environmentManager = new EnvironmentManager({
+      scene,
+      mapId: selectedMap.id,
+      getGroundHeight: groundGetHeightAt,
+      arenaRadius: physics.arenaRadius,
+      propColliders: activeMapBuilt.colliders,
+    });
+    combatManager.setEnvironment(environmentManager);
+    // Thermal columns lift any airframe at +12 m/s without throttle; the flight
+    // model samples the same zones the visual columns mark.
+    physics.updraftAt = (x, y, z) => environmentManager.getUpdraftAt(x, y, z);
 
     // Airframe special ability (F): the manager mutates the existing physics and
     // combat hooks, so no subsystem needs its own ability branches.
@@ -1096,7 +1114,7 @@ export function useWorld({
       aoSize, skyDome, environment, csm, baseExposure,
       activeMapModule, activeMapBuilt, hazardZones,
       groundGetHeightAt, particleField, cloudLayer, valleyMist, clutter, downwash,
-      physics, combatManager, abilityManager,
+      physics, combatManager, environmentManager, abilityManager,
       droneGroup, rotors, blurMat, heatMeshes, nacelles, gimbal,
       thrusterMat, thrusters, boostTrail, strobeMat, muzzleArmMat, beaconMat,
       rotorCount, heatEnabled, heatSources, heatVectors,

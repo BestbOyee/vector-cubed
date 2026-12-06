@@ -3,6 +3,8 @@ import { DRONES } from './config/dronesConfig';
 import { MAPS } from './config/mapsConfig';
 import HUD from './components/HUD';
 import HomeScreen from './components/HomeScreen';
+import LevelResultScreen from './components/LevelResultScreen';
+import AuthModal from './components/AuthModal';
 import { useGameShell } from './hooks/useGameShell';
 import { useWorld } from './hooks/useWorld';
 import { useFlightLoop } from './hooks/useFlightLoop';
@@ -41,17 +43,19 @@ export default function App() {
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-gray-950 font-sans select-none">
       <div ref={shell.containerRef} className="absolute inset-0" />
-      <HUD
-        telemetry={shell.telemetry}
-        combatState={shell.combatState}
-        selectedMap={shell.selectedMap}
-        cameraMode={shell.cameraMode}
-        visionMode={shell.visionMode}
-        campaign={shell.campaignState}
-        mode={shell.mode}
-        coins={shell.profile.coins}
-        onExit={shell.handleExit}
-      />
+      {shell.screen === 'game' && (
+        <HUD
+          telemetry={shell.telemetry}
+          combatState={shell.combatState}
+          selectedMap={shell.selectedMap}
+          cameraMode={shell.cameraMode}
+          visionMode={shell.visionMode}
+          campaign={shell.campaignState}
+          mode={shell.mode}
+          coins={shell.profile.coins}
+          onExit={shell.handleExit}
+        />
+      )}
 
       {shell.screen === 'home' && (
         <HomeScreen
@@ -68,9 +72,31 @@ export default function App() {
           onEquipSkin={shell.handleEquipSkin}
           onClose={() => shell.setScreen('game')}
           onReset={shell.handleReset}
-          result={shell.runResult}
-          onDismissResult={() => shell.setRunResult(null)}
+          authUser={shell.authUser}
+          syncStatus={shell.syncStatus}
+          onOpenAuth={shell.handleAuthOpen}
+          onLogout={shell.handleAuthLogout}
           defaultMode={shell.mode}
+        />
+      )}
+
+      <AuthModal
+        open={shell.authOpen}
+        onClose={shell.handleAuthClose}
+        onLogin={shell.handleAuthLogin}
+        onRegister={shell.handleAuthRegister}
+        choicePending={shell.authChoice}
+        onChoice={shell.handleAuthChoice}
+        guestProgress={shell.guestHasProgress}
+      />
+
+      {shell.screen === 'result' && (
+        <LevelResultScreen
+          result={shell.runResult}
+          mapName={shell.selectedMap.name}
+          onNext={shell.handleResultNext}
+          onRetry={shell.handleResultRetry}
+          onCommand={shell.handleResultCommand}
         />
       )}
 

@@ -18,6 +18,11 @@ export class DronePhysics {
 
     this.gravityScale = 1.0;
     this.getGroundHeight = () => 0;
+    // Thermal updraft sampler, installed with the world. Returns the upward
+    // airspeed (m/s) at a world point; `updraftStrength` is the 0..1 readout
+    // the HUD uses.
+    this.updraftAt = null;
+    this.updraftStrength = 0;
 
     // Base horizontal cruise speed multiplier
     this.cruiseThrustFactor = 3.0;
@@ -195,6 +200,24 @@ export class DronePhysics {
     const acceleration = netForce.divideScalar(this.mass);
 
     this.velocity.addScaledVector(acceleration, delta);
+
+    // --- Thermal updraft ---
+    // Converge the vertical airspeed toward the column's lift. This works
+    // against gravity without spending throttle, and it cannot sling the
+    // drone past +12 m/s; leaving the column hands control back to the model.
+    this.updraftStrength = 0;
+    if (this.updraftAt) {
+      const updraft = this.updraftAt(this.position.x, this.position.y, this.position.z);
+      if (updraft > 0.05) {
+        this.updraftStrength = Math.min(1, updraft / 12);
+        if (this.velocity.y < updraft) {
+          this.velocity.y = Math.min(
+            updraft,
+            this.velocity.y + (updraft - this.velocity.y) * Math.min(1, delta * 1.8)
+          );
+        }
+      }
+    }
 
     // Airbrake additional direct velocity dampening
     if (this.isBraking) {

@@ -1,7 +1,8 @@
 import { useEffect } from 'react';
 import * as THREE from 'three';
-import { CampaignRun } from '../game/CampaignRun';
+import { CampaignRun, LEVELS_PER_MAP } from '../game/CampaignRun';
 import { bestRun, recordKills, recordRun } from '../game/profile';
+import { flushProfileSync } from '../services/auth';
 import { updateTerrainShaders } from '../utils/terrainMaterial';
 import {
   BEACON_ARMED_COLOR,
@@ -145,33 +146,50 @@ export function useFlightLoop({
         let playerDeaths = 0;
         let wasDead = false;
 
-        const endRun = (status, { plan, elapsed, kills }) => {
+        const endRun = (status, { plan, elapsed, kills, wave }) => {
           const mode = modeRef.current;
+          const cleared = status === 'COMPLETE';
           const previousBest = bestRun(profileRef.current, mode, selectedMap.id, plan.level);
           const next = recordRun(profileRef.current, {
             mode,
             mapId: selectedMap.id,
             level: plan.level,
-            cleared: status === 'COMPLETE',
-            reward: status === 'COMPLETE' ? plan.reward : 0,
+            cleared,
+            reward: cleared ? plan.reward : 0,
             time: elapsed,
             kills,
           });
           grant(next);
+          // A finished sortie is a discrete save point: push immediately instead
+          // of waiting for the debounced profile effect.
+          flushProfileSync(profileRef.current);
           const best = bestRun(next, mode, selectedMap.id, plan.level);
           setRunResult({
             status,
+            mode,
+            mapId: selectedMap.id,
             level: plan.level,
-            reward: status === 'COMPLETE' ? plan.reward : 0,
+            reward: cleared ? plan.reward : 0,
             time: elapsed,
             kills,
+            wave,
             endless: mode === 'endless',
             best,
             isRecord: best !== previousBest,
+            // Campaign clears unlock the next level; the result screen uses this
+            // as its primary action instead of sending the player back to deploy.
+            nextLevel:
+              cleared && mode === 'campaign' && plan.level < LEVELS_PER_MAP
+                ? plan.level + 1
+                : null,
           });
+          // The sortie is over: stop the run, park the live combat state and show
+          // the debrief. The flight loop is already frozen because the screen is
+          // no longer 'game'
           setCampaignState(null);
-          setScreen('home');
+          setScreen('result');
           campaignRun = null;
+          combatManager.autoRespawn = false;
         };
 
         gameRef.current = {
@@ -309,21 +327,28 @@ export function useFlightLoop({
       const combatEvents = combatManager.update(delta, physics);
 
       // Kills pay out on the frame they happen; campaign pays more per hull the
-      // deeper the level, sandbox keeps a token rate.
-      if (combatManager.kills > lastKills) {
+      // deeper the level, sandbox keeps a token rate. Defense-turret bounties
+      // arrive through the same grant so the balance updates in one commit.
+      const bountyCoins = combatManager.consumeBountyCoins();
+      if (combatManager.kills > lastKills || bountyCoins > 0) {
         const gained = combatManager.kills - lastKills;
         lastKills = combatManager.kills;
-        grant(
-          recordKills(
-            profileRef.current,
+        let nextProfile = profileRef.current;
+        if (gained > 0) {
+          nextProfile = recordKills(
+            nextProfile,
             gained,
             modeRef.current === 'campaign'
               ? 20 + campaignLevelRef.current * 10
               : modeRef.current === 'endless'
                 ? 20
                 : 10
-          )
-        );
+          );
+        }
+        if (bountyCoins > 0) {
+          nextProfile = { ...nextProfile, coins: nextProfile.coins + bountyCoins };
+        }
+        grant(nextProfile);
       }
 
       // Three hulls per campaign run, then the run is over.
@@ -768,6 +793,9 @@ export function useFlightLoop({
           stabilized: physics.autoLevel,
           boostGauge: physics.boostGauge,
           boostReady: physics.boostReady,
+          radarRange: combatManager.radarRange,
+          radarJammed: combatManager.radarJammed,
+          updraft: physics.updraftStrength,
         });
 
         setCombatState({

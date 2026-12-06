@@ -1,4 +1,4 @@
-# Drone Combat Simulator — Architecture & Build Plan
+# Vector³ — Architecture & Build Plan
 
 **Status checked:** 2026-12-06 on the current working tree (`npm run build` passes).
 This document describes the code **as it exists**, not as it was originally intended. Where the
@@ -9,7 +9,7 @@ out in §5. Keep it that way: re-verify before trusting any number here.
 
 ## 1. What this is
 
-A browser-based 3D drone combat sim: one player quad/hex/octo rotor craft, a procedural
+Vector³ is a browser-based 3D drone combat sim: one player quad/hex/octo rotor craft, a procedural
 heightfield arena, AI drone squadrons, traveling laser bolts, and zero external assets. The procedural
 audio engine still lives in `src/audio/EngineSound.js` but is currently unwired — the game is
 silent. React owns the HUD; Three.js owns everything visible; a hand-written flight model owns
@@ -29,9 +29,12 @@ stylesheet (10.1 kB gzip; the exact size moves with what Tailwind scans).
 ├── docs/
 │   ├── architecture.md          # this file — as-built description + build plan
 │   └── AGENTS.md                # rules, contracts, ordered backlog
-├── public/
+├── server/
+│   ├── README.md                # companion API setup and endpoints
+│   ├── index.js                 # optional Express 5 + SQLite auth/profile API
+│   └── data/                    # game.db + WAL files (gitignored)
 ├── src/
-│   ├── App.jsx                  # 91 lines: composes the shell hooks and renders HUD/HomeScreen
+│   ├── App.jsx                  # composes shell hooks and renders HUD/Home/AuthModal/result
 │   ├── hooks/
 │   │   ├── useWorld.js          # 1011 lines: scene/renderer/post chain, map + player build, input, dispose
 │   │   ├── useFlightLoop.js     # 657 lines: animation frame, run/campaign lifecycle, camera, HUD push
@@ -41,10 +44,15 @@ stylesheet (10.1 kB gzip; the exact size moves with what Tailwind scans).
 │   ├── audio/
 │   │   └── EngineSound.js       # Web Audio: rotor hum, wind, laser, hit, explosion, thunder, impact
 │   ├── components/
-│   │   ├── HUD.jsx              # 979 lines: crosshair, compass tape, hull, telemetry, radar, map overlay, campaign + boss strip
-│   │   └── HomeScreen.jsx       # 733 lines: deploy (sandbox/campaign/endless + arena + level), shop, garage, awards, settings
+│   │   ├── HUD.jsx              # crosshair, compass tape, hull, telemetry, radar, map overlay, campaign + boss strip
+│   │   ├── HomeScreen.jsx       # deploy, shop, garage, awards, settings, account pill
+│   │   ├── AuthModal.jsx        # callsign/password modal + guest upload-vs-fresh choice
+│   │   └── LevelResultScreen.jsx # debrief: outcome, time, kills, payout, next/retry/command
+│   ├── services/
+│   │   └── auth.js              # JWT session, cloud profile pull/push, debounced sync
 │   ├── game/
-│   │   ├── profile.js           # localStorage save: coins, owned/equipped, campaign, records, stats, achievements, upgrades, skins
+│   │   ├── profile.js           # local save: coins, owned/equipped, campaign, records, stats, achievements, upgrades, skins
+│   │   ├── profileDefaults.js   # shared starter profile for browser and server
 │   │   ├── upgrades.js          # garage module data/costs, applyUpgrades, paint jobs
 │   │   ├── AbilityManager.js    # per-airframe special ability on F
 │   │   └── CampaignRun.js       # wave quota, difficulty curve, boss finale, extraction, win/fail
@@ -65,8 +73,9 @@ stylesheet (10.1 kB gzip; the exact size moves with what Tailwind scans).
 │   │   ├── flooded/index.js     # 800² drowned city, 920 m water, twin-tower bridge, module weather
 │   │   └── orbital/index.js     # 390 m octagon deck, station blocks + planet, 360 m arena
 │   ├── physics/
-│   │   ├── DronePhysics.js      # flight model, terrain/wall/arena/prop collision
+│   │   ├── DronePhysics.js      # flight model, terrain/wall/arena/prop collision, updrafts
 │   │   ├── CombatManager.js     # enemy + boss AI, projectiles, damage, hazards, respawn, explosions
+│   │   ├── EnvironmentManager.js# turrets, biome traps, updraft zones, bounty
 │   └── utils/
 │       ├── noise.js             # seeded 2D simplex + fbm + sampleHeight
 │       ├── terrainBuilder.js    # buildTerrain (PlaneGeometry heightfield) + scatterOnTerrain
@@ -105,6 +114,7 @@ stylesheet (10.1 kB gzip; the exact size moves with what Tailwind scans).
 | Flight assists | ✅ | STAB/ACRO on `G` (auto-level default, ACRO holds attitude). Altitude hold was removed 2026-12-06: it fought the stick and duplicated a throttle skill |
 | Game loop | ✅ | Five-level campaign per arena (2–3 waves of 3–5, extraction at the (0,0) beacon, Dreadnought finale), endless survival, three-hull runs |
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
+| Accounts & sync | ✅ Optional | Username/password JWT auth on a companion Express/SQLite server; local-first profile, guest backup, 5 s debounced cloud saves plus run-end/beforeunload flushes |
 
 **Playable today:** all ten arenas — verdant is the default. Every map fights a squad of 4 hostiles
 that spawn on a ring around the player and hunt by sight from 200 m out. All ten heightfields are procedurally textured and every map has a sky with
@@ -747,8 +757,8 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
 
 ### 4.14 Game shell, economy and campaign — `src/game/`, `HomeScreen.jsx`
 
-- **Profile** (`src/game/profile.js`) is the only persistence in the app: one JSON blob under
-  `drone-combat-profile-v1` holding coins, owned/equipped airframes, campaign progress per map,
+- **Profile** (`src/game/profile.js`) is the local persistence layer: one JSON blob under
+  `drone-combat-profile-v1` (plus a `drone-combat-guest-v1` backup) holding coins, owned/equipped airframes, campaign progress per map,
   lifetime stats, achievement timestamps, per-airframe upgrade levels, owned/equipped paint and
   best-run records (`records.campaign[mapId][level]` and `records.endless[mapId]`, each `{ time, kills }`).
   Every helper is pure (returns a new profile) so React state stays the source of truth and an
@@ -783,7 +793,8 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   campaign record only for a completed extraction (fastest time wins) and an endless record for any
   finished run (longest time, kills break ties); `bestRun` reads them back and `useFlightLoop`
   compares before/after to flag a new best. Home shows the best time on each level button and the
-  endless best under the mode cards; the result banner shows time, kills and a NEW BEST chip.
+  endless best under the mode cards; the debrief screen shows time, kills, payout and a NEW BEST
+  chip.
 - **Boss finale**: level 5 of every arena replaces its last wave with a single Dreadnought. It is a
   pooled hostile built (parked) when the world is constructed, so its materials are CSM-patched
   with everything else; `spawnBoss` revives it alone, because the normal `spawnWave` path skips
@@ -792,11 +803,26 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   faster orbit, four-bolt volleys, shorter cooldown). The HUD draws a Dreadnought bar from
   `bossSnapshot()` (amber → red when enraged) and a larger amber radar pip. The level reward adds
   a 450-coin boss bounty, so a level-5 clear pays 1,000.
-- **Screens**: `useGameShell` holds `screen` (`home` | `game`) and `mode` (`sandbox` | `campaign`). Home is a
-  full overlay over a live-but-paused scene: the loop still renders (sky drifts) but skips physics,
-  combat and the run clock, so returning to the menu is instant and leaks nothing. Deploy calls into
-  `gameRef` (assigned inside the flight-loop effect) to start a run on the already-built world; map or
-  airframe changes during a live campaign exit to the menu instead of desyncing the HUD.
+- **Screens**: `useGameShell` holds `screen` (`home` | `game` | `result`) and `mode` (`sandbox` |
+  `campaign`). Home is a full overlay over a live-but-paused scene: the loop still renders (sky
+  drifts) but skips physics, combat and the run clock, so returning to the menu is instant and leaks
+  nothing. Deploy calls into `gameRef` (assigned inside the flight-loop effect) to start a run on the
+  already-built world; map or airframe changes during a live campaign exit to the menu instead of
+  desyncing the HUD. When a campaign level clears or fails, `endRun` records the result, parks the
+  run (no respawn, `campaignRun = null`) and switches to `result`; `LevelResultScreen` owns next
+  level / retry / command and the loop stays frozen underneath it. The run is never resumed from the
+  debrief.
+- **Interactive environment** (`src/physics/EnvironmentManager.js`): one manager per world owns four
+  air-defense turrets on high, prop-free ground (140 hull, 175 m engagement range, two-shot flak
+  bursts, 90-coin bounty on destruction) plus one biome trap family per arena — volcanic magma vents
+  erupt into a 3.4 s geyser (12 m radius, kills chasing drones), cyber/storm transformers sustain a
+  9 s / 22 m EMP arc field (stuns hostiles and transiently jams the player's radar), and arctic ice
+  spires topple in 1.15 s and crush everything underneath. Player bolts and missiles resolve against
+  turrets/traps through the same swept projectile test as enemies, with missile splash carrying to
+  nearby side targets. Thermal columns in the volcanic channel and canyon chasms converge vertical
+  airspeed toward +12 m/s without throttle (`DronePhysics.updraftAt`). `selectedMap.radarJam` (dust,
+  storm, canyon) cuts `CombatManager.radarRange` to 40 m and forces `locked: false`, so the HUD radar
+  rescales and aim assist drops; the HUD marks `JAMMED` and shows a thermal-updraft chip when lifted.
 - **Economy**: kills pay 10 coins in sandbox and 20 + 10×level in campaign (endless pays 20), paid
   on the frame the kill counter advances; level clears pay 150 + 100×(level−1), plus a 450 boss
   bounty on level 5; achievements pay once. `HUD` shows the mode, coin balance and live level/wave/remaining strip, and a menu button;
@@ -867,6 +893,49 @@ plus 2 rim arrows and `1 contact +2 far`; 2.5 s later it was 2 pips + 1 arrow, a
 hostiles were inside 127 m with the arrows gone and `3 contacts`. The arrows sat on the rim at the
 contacts' true bearings and cleared with no console errors. Screenshots covered the spawn and
 closed-in states.
+
+### 4.15 Accounts & cloud sync — `server/`, `src/services/auth.js`
+
+Accounts are an **optional companion**, not a dependency: with no server the game boots and saves
+exactly like a guest. When the server is running, a pilot can register or sign in with a callsign
+(3–16 letters, numbers or `_`) and a password (6–72 characters). No email, verification code or
+third-party identity exists.
+
+- **Server** (`server/index.js`): Express 5, `better-sqlite3`, `bcrypt` (10 rounds) and JWT (30-day
+  default). `users.id/username/password_hash/created_at` with a `COLLATE NOCASE UNIQUE` callsign,
+  and `profiles.user_id/profile_data/updated_at` storing the exact profile JSON. Registration creates
+  the shared starter from `src/game/profileDefaults.js` in the same transaction as the user. Endpoints
+  are `POST /api/register`, `POST /api/login`, `GET /api/profile`, `PUT /api/profile` and
+  `GET /api/health`; profile reads/writes require `Authorization: Bearer <JWT>`. Profile JSON is
+  capped at 200 kB, JSON bodies at 256 kB, and CORS is limited to localhost origins.
+- **Configuration**: `PORT` (8787), `HOST` (127.0.0.1), `JWT_SECRET`,
+  `TOKEN_TTL` (30d) and `GAME_DB_PATH` (`server/data/game.db`). Without `JWT_SECRET` the server warns
+  and uses a development fallback; a deployed instance must set it. `server/data/` and `.env` are
+  gitignored, and `npm run server` / `npm run server:dev` (watch mode) start it.
+- **Local-first client** (`src/services/auth.js`): the profile still saves to
+  `drone-combat-profile-v1` first. Signed-in changes schedule a cloud PUT with a 5 s debounce;
+  `flushProfileSync` forces a save at run end and on `beforeunload`. Session keys are separate
+  (`drone-combat-token-v1`, `drone-combat-pilot-v1`). On boot with a token the cloud profile replaces
+  the local copy; a 401 clears the session and leaves the local save playable. Expired/offline pulls
+  mark sync `error` without blocking the menu.
+- **Guest transition**: registering with coins, unlocks or records on the device calls
+  `saveGuestProfile` first and shows the upload-vs-start-fresh choice. Upload keeps the local profile
+  and flushes it; fresh adopts the starter. Logout removes the token and restores the pre-account
+  guest backup. Logging into an existing account on a new device adopts that cloud save over the
+  blank/starter local one, exactly as specified in the account blueprint.
+- **UI**: `HomeScreen` has the account pill (`// PILOT: GUEST · LINK`, or callsign + sync status +
+  logout) and `AuthModal` is the cyan tactical dialog with `SIGN IN`, `CREATE`, inline error copy
+  (`CALLSIGN ALREADY REGISTERED`, `INVALID CALLSIGN OR PASSWORD`, `AUTH SERVER OFFLINE — RUN 'npm run server'`)
+  and the guest-progress choice. `vite.config.js` proxies `/api` to `127.0.0.1:8787` in both dev and
+  preview so normal play stays same-origin.
+
+Verified 2026-12-06 (accounts): a seeded 3,000-coin guest registered, chose upload, and the server
+returned 3,000 coins plus the starter airframe; buying the 500-coin Vector Nano Racer unlocked a
+50-coin achievement (2,550 net), and the debounced cloud save matched the local profile. Logout
+restored the 3,000-coin guest backup; a wrong password rendered `INVALID CALLSIGN OR PASSWORD`; the
+correct login adopted the 2,550-coin cloud save and a reload pulled it again. API checks covered
+case-insensitive duplicate rejection, bcrypt hashes, 401s, profile round-trips, invalid/oversize
+profiles and starter creation. No console errors.
 
 ---
 
@@ -1396,10 +1465,10 @@ enemy is ever inside terrain or a prop; the tactical map matches world coordinat
 3. ✅ Run state in `CampaignRun`, owned by the `useFlightLoop` run instance:
    `BRIEFING → ACTIVE → WAVE_CLEAR → EXTRACT → COMPLETE/FAILED`. HUD surface: the mode/wave strip,
    a cyan `WAVE CLEAR — NEXT WAVE INBOUND` line (2026-12-06), an emerald `BEACON ARMED` line and the
-   Dreadnought bar; BRIEFING lives on the deploy screen and COMPLETE/FAILED on the result banner.
+   Dreadnought bar; BRIEFING lives on the deploy screen and COMPLETE/FAILED on the debrief screen.
 4. ✅ **Best-run records:** 2026-12-05 — campaign clear time per map/level and endless survival
    time per map (kills stored alongside) in `profile.records`, shown on the deploy screen and in the
-   run-result banner.
+   run-result debrief.
 
 **Exit criteria:** ✅ verified 2026-12-06. A run starts, wins and loses through the real UI; every
 phase is visible in the HUD; `CombatManager.update` contains no wave cadence or win-condition logic
@@ -1582,7 +1651,8 @@ visible; C needs new hooks; E needs CSM and a light-budget answer.
 
 - No external models, textures, audio, or fonts (see AGENTS.md rule 1).
 - No third-party physics engine; the hand-written model is a feature.
-- No state-management library, TypeScript migration, or backend.
+- No state-management library, TypeScript migration, or hosted backend. The optional `server/`
+  companion is local-only and must stay disposable.
 - No multiplayer/netcode until the single-player loop in Phase 3 is complete.
 
 ---

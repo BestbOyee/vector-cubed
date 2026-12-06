@@ -2,14 +2,13 @@ import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Activity, Compass, BatteryCharging, Zap, Camera, Navigation, MapPin,
-  Shield, Crosshair, Skull, Award, Radar, Swords,
+  Shield, Crosshair, Skull, Award, Radar, Swords, Wind,
   Coins, Menu,
 } from 'lucide-react';
 
 const RADAR_RADIUS = 70;
 const RADAR_SIZE = RADAR_RADIUS * 2;
-const MAP_SCALE = 0.55;
-const RADAR_RANGE = Math.round(RADAR_RADIUS / MAP_SCALE);
+const RADAR_RANGE_FALLBACK = 130;
 const COMPASS_PX_PER_DEG = 2.2;
 
 const CARDINALS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
@@ -179,6 +178,14 @@ export default function HUD({
 
   const landingPadPos = { x: 0, z: 0 };
   const arenaRadius = telemetry.arenaRadius || 390;
+  // Radar range is live: dust storms and dense mist cut it to 40 m. The disc
+  // rescales instead of drawing contacts outside the scope.
+  const radarJammed = Boolean(telemetry.radarJammed);
+  const radarRange = Math.max(
+    20,
+    Math.round(telemetry.radarRange ?? RADAR_RANGE_FALLBACK)
+  );
+  const mapScale = RADAR_RADIUS / radarRange;
   // North-up map: +Z is up/north and -X is east/right, matching the compass
   // heading (heading 90° faces -X), so the player arrow and hostile pips agree.
   const toMapPercent = (x, z) => ({
@@ -197,8 +204,8 @@ export default function HUD({
     const right = -relX * Math.cos(yaw) + relZ * Math.sin(yaw);
 
     return {
-      x: RADAR_RADIUS + right * MAP_SCALE,
-      y: RADAR_RADIUS - forward * MAP_SCALE
+      x: RADAR_RADIUS + right * mapScale,
+      y: RADAR_RADIUS - forward * mapScale
     };
   };
   const isOnRadar = (coord) =>
@@ -962,6 +969,19 @@ export default function HUD({
               </div>
             </div>
 
+            {/* Thermal updraft: the world column is lifting the airframe, so
+                throttle is not doing the work. */}
+            {telemetry.updraft > 0.05 && (
+              <div className="mt-2 flex items-center justify-between rounded-md border border-cyan-400/30 bg-cyan-400/10 px-2.5 py-1.5">
+                <span className="flex items-center gap-1.5 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-cyan-300">
+                  <Wind className="h-3 w-3" /> Thermal Updraft
+                </span>
+                <span className="font-mono text-[8px] font-bold tracking-wider text-cyan-200">
+                  +{Math.round((telemetry.updraft ?? 0) * 12)} m/s
+                </span>
+              </div>
+            )}
+
             {/* Flight status */}
             <div className="mt-2 flex items-center justify-between rounded-md border border-slate-800/70 bg-slate-950/40 px-2.5 py-1.5">
               <span className="flex items-center gap-1.5 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-slate-500">
@@ -986,8 +1006,12 @@ export default function HUD({
               <span className="flex items-center gap-1.5 font-mono text-[9px] font-black uppercase tracking-[0.18em] text-cyan-300">
                 <Radar className="h-3 w-3" /> Radar
               </span>
-              <span className="hud-num font-mono text-[9px] font-bold text-slate-400">
-                {RADAR_RANGE} m
+              <span
+                className={`hud-num font-mono text-[9px] font-bold ${
+                  radarJammed ? 'text-amber-300' : 'text-slate-400'
+                }`}
+              >
+                {radarJammed ? `JAMMED · ${radarRange} m` : `${radarRange} m`}
               </span>
             </div>
 
@@ -1067,6 +1091,12 @@ export default function HUD({
                 FWD
               </span>
             </div>
+
+            {radarJammed && (
+              <div className="mt-1.5 rounded border border-amber-400/30 bg-amber-400/10 px-1.5 py-0.5 text-center font-mono text-[8px] font-bold uppercase tracking-[0.16em] text-amber-300">
+                Signal jammed · aim assist offline
+              </div>
+            )}
 
             <div className="mt-1.5 flex items-center justify-between font-mono text-[9px] uppercase tracking-wider">
               <span className={onRadarContacts > 0 ? 'text-red-400' : 'text-slate-500'}>

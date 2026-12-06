@@ -1,0 +1,6 @@
+# Local databases only; never commit player credentials or saves.
+server/data/
+*.db
+*.db-shm
+*.db-wal
+.env

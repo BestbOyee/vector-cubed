@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import {
-  Award,
   Check,
+  Cloud,
   Coins,
   Crosshair,
   Gauge,
   Layers,
   Lock,
+  LogOut,
   Paintbrush,
   Palette,
   Play,
@@ -16,6 +17,7 @@ import {
   ShoppingCart,
   Skull,
   Trophy,
+  UserRound,
   Wrench,
   X,
   Zap,
@@ -56,6 +58,21 @@ const CONTROLS = [
 ];
 
 const MODULE_ICONS = { plating: Shield, weapons: Crosshair, motors: Gauge };
+
+const SYNC_COPY = {
+  idle: 'LINKED',
+  pending: 'QUEUED',
+  syncing: 'SYNCING',
+  synced: 'SYNCED',
+  error: 'OFFLINE',
+};
+
+function syncTone(status) {
+  if (status === 'synced') return 'text-emerald-300';
+  if (status === 'error') return 'text-red-400';
+  if (status === 'idle') return 'text-cyan-300';
+  return 'text-amber-300';
+}
 
 function formatRunTime(seconds) {
   const total = Math.max(0, Math.floor(seconds || 0));
@@ -194,8 +211,10 @@ export default function HomeScreen({
   onEquipSkin,
   onClose,
   onReset,
-  result,
-  onDismissResult,
+  authUser = null,
+  syncStatus = 'idle',
+  onOpenAuth,
+  onLogout,
   defaultMode = 'sandbox',
 }) {
   const [tab, setTab] = useState('DEPLOY');
@@ -207,13 +226,6 @@ export default function HomeScreen({
   );
   const equipped = profile.owned.includes(profile.equipped) ? profile.equipped : profile.owned[0];
   const bestEndless = profile.records?.endless?.[selectedMap.id] ?? null;
-  const resultSummary = result
-    ? result.endless
-      ? `${selectedMap.name} · ${formatRunTime(result.time)} · ${result.kills} hostiles`
-      : `${selectedMap.name} · level ${result.level} · ${formatRunTime(result.time)} · ${result.kills} kills · ${
-          result.status === 'COMPLETE' ? `+${result.reward} coins` : 'hull lost'
-        }`
-    : '';
 
   return (
     <div className="absolute inset-0 z-50 overflow-y-auto bg-slate-950/95 backdrop-blur-md">
@@ -224,10 +236,47 @@ export default function HomeScreen({
               Drone Combat
             </div>
             <h1 className="mt-0.5 text-2xl font-black tracking-tight text-slate-100">
-              Flight Command
+              Vector³
             </h1>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {authUser ? (
+              <div className="flex items-center gap-2 rounded-lg border border-cyan-500/30 bg-cyan-500/5 px-2.5 py-1.5">
+                <UserRound className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                <span className="max-w-[104px] truncate font-mono text-[10px] font-bold uppercase tracking-wider text-cyan-200">
+                  {authUser.username}
+                </span>
+                <span
+                  className={`flex items-center gap-1 font-mono text-[8px] font-bold uppercase tracking-wider ${syncTone(syncStatus)}`}
+                  title="Cloud save status"
+                >
+                  <Cloud className="h-2.5 w-2.5" /> {SYNC_COPY[syncStatus] ?? 'LINKED'}
+                </span>
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  title="Log out of pilot account"
+                  aria-label="Log out"
+                  className="rounded border border-slate-700 p-1 text-slate-400 transition-colors hover:border-red-500/40 hover:text-red-300"
+                >
+                  <LogOut className="h-3 w-3" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={onOpenAuth}
+                className="flex items-center gap-1.5 rounded-lg border border-slate-700 px-2.5 py-1.5 transition-colors hover:border-cyan-500/50 hover:bg-slate-800"
+              >
+                <UserRound className="h-3.5 w-3.5 text-slate-400" />
+                <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-slate-400">
+                  // Pilot: <span className="text-slate-200">Guest</span>
+                </span>
+                <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[8px] font-bold uppercase tracking-wider text-cyan-300">
+                  Link
+                </span>
+              </button>
+            )}
             <span className="flex items-center gap-1.5 rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-1.5 font-mono text-sm font-bold text-amber-300">
               <Coins className="h-4 w-4" />
               {profile.coins.toLocaleString()}
@@ -242,53 +291,6 @@ export default function HomeScreen({
             </button>
           </div>
         </header>
-
-        {result && (
-          <div
-            className={`mt-4 flex items-center justify-between gap-3 rounded-xl border px-4 py-3 ${
-              result.status === 'COMPLETE'
-                ? 'border-emerald-500/40 bg-emerald-500/10'
-                : 'border-red-500/40 bg-red-500/10'
-            }`}
-          >
-            <div className="flex items-center gap-2">
-              {result.status === 'COMPLETE' ? (
-                <Award className="h-4 w-4 text-emerald-300" />
-              ) : (
-                <X className="h-4 w-4 text-red-300" />
-              )}
-              <div>
-                <div className="font-mono text-[11px] font-bold uppercase tracking-wider text-slate-100">
-                  {result.endless
-                    ? 'Survival over'
-                    : result.status === 'COMPLETE'
-                      ? 'Level clear'
-                      : 'Run failed'}
-                </div>
-                <div className="font-mono text-[10px] text-slate-400">{resultSummary}</div>
-                {result.best && !result.isRecord && (
-                  <div className="font-mono text-[9px] text-slate-500">
-                    Best {formatRunTime(result.best.time)} · {result.best.kills} kills
-                  </div>
-                )}
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              {result.isRecord && (
-                <span className="flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-400/10 px-2 py-1 font-mono text-[9px] font-bold uppercase tracking-wider text-amber-300">
-                  <Trophy className="h-3 w-3" /> New best
-                </span>
-              )}
-              <button
-                type="button"
-                onClick={onDismissResult}
-                className="rounded-md px-2 py-1 font-mono text-[9px] uppercase tracking-wider text-slate-400 hover:text-white"
-              >
-                Dismiss
-              </button>
-            </div>
-          </div>
-        )}
 
         <nav className="mt-4 flex gap-1 rounded-lg border border-slate-800 bg-slate-950/60 p-1">
           {TABS.map(({ id, label, icon: Icon }) => (
@@ -769,13 +771,20 @@ export default function HomeScreen({
                 Save data
               </h2>
               <p className="mt-2 text-[10px] leading-relaxed text-slate-400">
-                Coins, purchased airframes and campaign progress are stored in this browser only.
-                Resetting cannot be undone.
+                Guest progress is stored in this browser. Signed-in pilots also sync to the
+                commander's server, so a reset overwrites both copies on the next sync. Resetting
+                cannot be undone.
               </p>
               <button
                 type="button"
                 onClick={() => {
-                  if (window.confirm('Reset coins, purchases and campaign progress?')) onReset();
+                  if (
+                    window.confirm(
+                      'Reset coins, purchases and campaign progress? Signed-in progress will also be overwritten on the server.'
+                    )
+                  ) {
+                    onReset();
+                  }
                 }}
                 className="mt-3 rounded-lg border border-red-500/40 px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-red-300 transition-colors hover:bg-red-500/10"
               >

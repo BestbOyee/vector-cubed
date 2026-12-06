@@ -1,6 +1,6 @@
 # AGENTS.md — Rules & Working Backlog for AI Assistants
 
-This file governs development on the Drone Combat Simulator. Read it **and**
+This file governs development on Vector³. Read it **and**
 `docs/architecture.md` before writing code. `docs/architecture.md` is the as-built source of truth;
 this file is how to work on it and what to do next.
 
@@ -276,6 +276,20 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   restores every material on exit and must survive map switches, and the lead pipper solves the same
   assist cone as `firePlayerLaser` (24°, 115 m) from measured enemy motion. The DOM HUD stays
   outside the composer, so visor distortion never moves the HUD; masking that mismatch is accepted.
+- Interactive hazards are one layer, `EnvironmentManager`, built by `useWorld` after the map and
+  before the CSM patch: high-ground defense turrets, one biome trap family per arena (volcanic
+  geysers, cyber/storm EMP arc fields, arctic collapsing spires) and thermal updraft columns. It owns
+  its placements and meshes; `CombatManager` only routes player bolt/missile hits through
+  `damageTarget`, calls `environment.update` once per frame, and pays turret bounties through
+  `awardBounty` / `consumeBountyCoins` so the flight loop grants coins once. Never place a turret or
+  trap inside a prop sphere, and never let an environment effect kill an enemy without going through
+  `damageEnemy` (kill credit and the death spiral must stay identical to a bolt kill).
+- Radar jamming is data, not a shader trick: `selectedMap.radarJam` becomes
+  `CombatManager.radarJamRange`, `getRadarEnemies` filters to that radius and `getLeadSolution`
+  forces `locked: false` while jammed. The HUD rescales its disc from `telemetry.radarRange`; never
+  draw contacts outside the jammed scope. `tempJamTimer` is the transient version used by EMP arc
+  fields. Updrafts are sampled by `DronePhysics.updraftAt` and capped at +12 m/s; do not implement
+  them as an extra throttle term.
 - Surface reactions stay opt-in per map and owned by the module that knows the surface: water bodies
   expose `wakeAt(x, y, z, strength)` on their atmosphere (`useFlightLoop` calls it at 10 Hz, the module decides
   whether the point is over water), foliage wind is a canopy-only `onBeforeCompile` patch disposed
@@ -289,16 +303,26 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   additive trail/exhaust effects on Points (or Lines) for the same reason.
 - Bolt lighting is a fixed pool of three `PointLight`s created with `CombatManager` and left in the
   scene at intensity 0; each frame they are assigned to the muzzle flash and the nearest bolts.
-- `src/game/profile.js` is the only code that touches localStorage (`drone-combat-profile-v1`). Its
-  helpers are pure and return a new profile; React state is the source of truth and one effect saves
-  it. Never mutate the profile object in place, and never read the save directly from a component.
-  Best runs live in `profile.records` (campaign per map/level, endless per map, each `{ time, kills }`);
-  only `recordRun` writes them and only `bestRun` reads them for UI.
+- Profile persistence belongs to `src/game/profile.js` (`drone-combat-profile-v1`, plus the
+  `drone-combat-guest-v1` backup). Its helpers are pure and return a new profile; React state is the
+  source of truth and one effect saves it. Never mutate the profile object in place, and never read
+  the save directly from a component. Best runs live in `profile.records` (campaign per map/level,
+  endless per map, each `{ time, kills }`); only `recordRun` writes them and only `bestRun` reads them
+  for UI. The auth service owns only the session keys (`drone-combat-token-v1`,
+  `drone-combat-pilot-v1`); never put a token in the profile blob.
+- Cloud saves are optional and local-first. `src/services/auth.js` is the only network client: keep
+  the 5 s debounce (or call `flushProfileSync`) and never sync per frame or per hit. A logged-in boot
+  pulls the cloud save and replaces the local copy; logout restores the guest backup; registering
+  with local progress must ask upload-vs-fresh before changing it. The server is
+  `server/index.js` (`npm run server`); its DB and `.env` are gitignored, passwords are bcrypt
+  hashes, and a deployed server must set `JWT_SECRET`. Endpoints are `/api/register`, `/api/login`,
+  `GET/PUT /api/profile`; keep Vite's `/api` proxy in sync with the server port.
 - A level start is a fresh sortie. Both `startCampaign` and `startSandbox` must call
   `abilityManager.reset()` and `combatManager.resetForRun(physics)` **before** constructing the
   `CampaignRun`; reset hull, magazine, secondary rack, cooldowns, score/kills, pending damage, hazard
-  timer, boost gauge/cooldown, ability hooks/cooldown, pose and enemy pool. The reset-before-constructor
-  order is what makes `startKills` zero, so a new level on the same map never inherits the last one.
+  timer, boost gauge/cooldown, ability hooks/cooldown, pose, enemy pool and the environment layer
+  (`EnvironmentManager.reset()` revives turrets and spent traps). The reset-before-constructor order
+  is what makes `startKills` zero, so a new level on the same map never inherits the last one.
 - Campaign wave logic lives in `CampaignRun`, never in `CombatManager.update`. The manager only owns
   `spawnWave`, `spawnBoss`, `clearEnemies`, `liveEnemyCount`, `difficulty` and `autoRespawn`; adding
   spawn cadence or win conditions there is how the old endless loop grew back. The level-5 boss is
@@ -311,6 +335,11 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   ignored mid-run. Do not silently keep flying a dead run.
 - The home screen is an overlay over a paused world: the loop keeps rendering so the sky drifts, but
   physics, combat and the run clock are skipped. Never tear the scene down to show the menu.
+- A finished sortie is not a menu return. `useFlightLoop.endRun` records the result, parks the run
+  (`campaignRun = null`, no respawn) and sets `screen = 'result'`; `LevelResultScreen` is the debrief,
+  with next-level / retry / command as its only exits. Keep the loop frozen there and never
+  reintroduce the old "drop to home with a result banner" path — that made a finished run look like
+  a screen swap while the sortie was still live underneath.
 - Economy numbers live in code, not the profile: kills pay 10 in sandbox and 20 + 10×level in a
   campaign (endless pays 20), clears pay 150 + 100×(level−1) plus the 450 level-5 boss bounty,
   achievements pay once from `ACHIEVEMENTS`, and garage upgrades use the flat `UPGRADE_COSTS` ladder.
@@ -393,7 +422,11 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
 5. **Check your own change.** `npm run build` must pass. Map changes must be loaded and switched
    away from at least once (dispose path). Combat changes must be observed over a full
    respawn/death cycle. Say explicitly what you did not look at.
-6. **Record reality.** If you change a constant, a status, or a known defect, update
+6. **Account changes need both sides.** `npm run server` starts the companion API on
+   `127.0.0.1:8787`; `npm run dev` proxies `/api` to it. Verify register/login/profile with `curl`
+   and the guest-upload, logout and reload paths in the browser. The SQLite file is disposable;
+   delete `server/data/` to reset local accounts.
+7. **Record reality.** If you change a constant, a status, or a known defect, update
    `docs/architecture.md` in the same change. Stale docs are treated as bugs here.
 
 ### Verification checklist (map change)
@@ -500,7 +533,7 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 - [x] Boss finale (2026-12-04): level 5 of every arena ends in a single Dreadnought — 900 hull,
       orbit/strafe AI, three-bolt volleys, 50 % enrage, dedicated HUD bar and radar pip, +450 bounty
 - [x] Best-run records (2026-12-05): campaign clear time per map/level and endless survival time
-      per map (kills alongside), persisted in `profile.records` and shown on deploy + result banner
+      per map (kills alongside), persisted in `profile.records` and shown on deploy + debrief
 - [x] Fresh-sortie reset (2026-12-06): every campaign level and sandbox launch restores hull, ammo,
       missiles, boost, ability and score/kills before the next run; verified on a shared Verdant world
 
@@ -594,7 +627,7 @@ haze), D (visor optics, FLIR/NVG, damage glitch, lead pipper) shipped 2026-12-03
       it no longer reads as holes in the ceiling
 
 ### Deferred / do not start
-- Multiplayer, backend, accounts, leaderboards beyond `localStorage`
+- Multiplayer, hosted deployment, leaderboards (the `server/` auth companion is local-only)
 - TypeScript migration, state-management library, CSS framework change
 - Any asset pipeline
 
@@ -604,7 +637,7 @@ haze), D (visor optics, FLIR/NVG, damage glitch, lead pipper) shipped 2026-12-03
 
 When starting a new AI session on this project:
 
-> "Browser-based 3D Drone Combat Simulator: React 18, Three.js 0.186, Vite 5, Tailwind 4, plain JS.
+> "Vector³, a browser-based 3D drone combat simulator: React 18, Three.js 0.186, Vite 5, Tailwind 4, plain JS.
 > Read `docs/architecture.md` and `docs/AGENTS.md` first — they describe the code as-built, including
 > known defects, and hold the ordered plan. Constraints: zero external assets; decoupled lift/cruise
 > flight physics; yaw-only chase camera look-at; map modules follow the `createMapModule` contract

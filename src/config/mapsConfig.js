@@ -103,6 +103,8 @@ export const MAPS = [
     gravityScale: 1.0,
     hazardType: null,
     fogPulse: false,
+    // Dense chasm mist jams radar to 40 m and breaks aim assist.
+    radarJam: 40,
     // Mist pools in the chasm and vanishes as the drone climbs out.
     mist: { level: -58, opacity: 0.5, color: '#e0a875', drift: 0.005 },
   },
@@ -261,6 +263,8 @@ export const MAPS = [
     gravityScale: 1.0,
     hazardType: null,
     fogPulse: false,
+    // Storm-lashed ridges: radar is limited to 40 m in the squall.
+    radarJam: 40,
   },
   {
     id: 'dust',
@@ -294,6 +298,8 @@ export const MAPS = [
     gravityScale: 1.0,
     hazardType: null,
     fogPulse: true,
+    // Pulsing dust haze jams radar to 40 m and breaks aim assist.
+    radarJam: 40,
   },
   {
     id: 'jungle',
