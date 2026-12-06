@@ -202,6 +202,8 @@ export default function HUD({
   const hullText =
     hullPercent > 55 ? 'text-cyan-300' : hullPercent > 25 ? 'text-amber-300' : 'text-red-400';
   const hostiles = combatState.radarEnemies?.length ?? 0;
+  const proximity = telemetry.proximity;
+  const proximityTone = proximity?.level > 0.65 ? 'text-red-400' : 'text-amber-300';
 
   const altitude = Number(telemetry.altitude);
   const speed = Number(telemetry.speed);
@@ -354,6 +356,24 @@ export default function HUD({
               <div className="relative flex h-7 w-7 items-center justify-center">
                 <div className="absolute inset-0 rotate-45 border border-amber-300/80" />
                 <div className="h-1 w-1 rounded-full bg-amber-300 shadow-[0_0_6px_#fcd34d]" />
+              </div>
+            </div>
+          )}
+
+          {/* Proximity chevrons: velocity-path terrain/prop warning. The beep
+              waits for the audio re-add; this readout is independent of it. */}
+          {proximity && (
+            <div
+              className="pointer-events-none absolute left-1/2 top-[calc(50%+56px)] z-30 flex -translate-x-1/2 flex-col items-center gap-0.5"
+              style={{ opacity: 0.45 + proximity.level * 0.55 }}
+            >
+              <div className={`flex items-center gap-2 font-mono text-base font-black ${proximityTone}`}>
+                <span className={proximity.side <= 0 ? 'opacity-100' : 'opacity-25'}>««</span>
+                <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                <span className={proximity.side >= 0 ? 'opacity-100' : 'opacity-25'}>»»</span>
+              </div>
+              <div className={`bg-gray-950/65 px-2 py-0.5 font-mono text-[9px] font-black uppercase tracking-[0.22em] ${proximityTone}`}>
+                {proximity.kind} · {proximity.distance} m
               </div>
             </div>
           )}
@@ -521,6 +541,11 @@ export default function HUD({
                       }}
                     />
                   </div>
+                </div>
+              )}
+              {campaign?.phase === 'WAVE_CLEAR' && (
+                <div className="pt-0.5 font-mono text-[9px] font-bold uppercase tracking-wider text-cyan-300">
+                  Wave clear — next wave inbound
                 </div>
               )}
               {campaign?.phase === 'EXTRACT' && (

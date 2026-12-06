@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { createColliderGrid } from '../utils/colliderGrid';
 
 // A bolt is one mesh with one material, so its three visual stages (core,
 // envelope, sparks) are merged into a single geometry and told apart by the
@@ -39,6 +40,47 @@ const BOSS_HEALTH = 900;
 const BOSS_DAMAGE_SCALE = 1.4;
 const BOSS_ENRAGE_AT = 0.5;
 
+// Hostile AI: an explicit PATROL → SEARCH → CHASE → ATTACK → EVADE machine.
+// Reach is arena-scaled for the 800 m fields: 200 m of sight is a quarter of
+// the playable width and beyond the 127 m radar disc, so a hostile starts its
+// run while still a threat arrow and is not on the scope yet. Fire range sits
+// just under the player's 115 m assist cone, so anything that can shoot at you
+// can also be locked.
+const AI_DETECT_RANGE = 200;
+const AI_FIRE_RANGE = 110;
+// A hostile that has closed to fire range keeps attacking until the player is
+// clearly out of it; without the gap a 30 m orbit would flip states every frame.
+const AI_ATTACK_EXIT_RANGE = 135;
+// Sandbox keeps a full squad airborne with the usual 6 s respawn: four
+// hostiles is what a 10-minute session needs to keep contact across the arena.
+const SANDBOX_HOSTILES = 4;
+const AI_LOS_INTERVAL = 0.18;
+const AI_LOS_STEP = 3;
+const AI_LOS_MARGIN = 0.5;
+const AI_SEARCH_TIME = 6;
+const AI_EVADE_TIME = 2.2;
+// Below ~35 % (one hit from death on the 60 HP sandbox hull) a hostile breaks
+// off once, then re-engages after the cooldown.
+const AI_EVADE_HEALTH = 0.35;
+const AI_EVADE_COOLDOWN = 7;
+const AI_PATROL_SPEED = 10;
+const AI_SEARCH_SPEED = 10;
+const AI_STRAFE_SPEED = 10;
+const AI_EVADE_SPEED = 16;
+const AI_PATROL_ALTITUDE = 15;
+const AI_GROUND_CLEARANCE = 5;
+const AI_CLIMB_RATE = 8;
+const AI_TURN_RATE = 2.4;
+// Pitch and bank stay clamped: a hostile leans into a turn and pitches with
+// its climb, but never stands on its tail chasing a target overhead.
+const AI_PITCH_LIMIT = 0.35;
+const AI_ROLL_LIMIT = 0.5;
+const AI_BANK_GAIN = 0.9;
+const AI_PITCH_GAIN = 0.05;
+const AI_HULL_RADIUS = 3.0;
+const AI_AVOID_RADIUS = 16;
+const AI_AVOID_VERTICAL = 8;
+
 // Impact reactions are pooled: one world-space quad per slot, aged in the
 // shader from a spawn timestamp, so a hit only writes a few vertices and the
 // per-frame cost is one uniform update.
@@ -69,6 +111,15 @@ const FRAGMENT_PER_DEATH = 6;
 const FRAGMENT_LIFE = 4.0;
 const SMOKE_PUFF_COUNT = 12;
 const SMOKE_PUFF_LIFE = 1.4;
+
+// Shortest signed angle from `current` to `target`, so a hostile banks into
+// the turn it is actually making instead of spinning the long way round.
+function shortestAngle(target, current) {
+  let delta = target - current;
+  while (delta > Math.PI) delta -= Math.PI * 2;
+  while (delta < -Math.PI) delta += Math.PI * 2;
+  return delta;
+}
 
 // Every stage must expose the same attribute set for mergeGeometries to work.
 function withStage(geometry, stage) {
@@ -634,8 +685,11 @@ export class CombatManager {
     this.hazardZones = options.hazardZones || [];
     this.getGroundHeight = options.getGroundHeight || (() => 0);
     // Same collision spheres the drone and camera use: a bolt now stops on
-    // rocks, trees and buildings instead of flying through them.
+    // rocks, trees and buildings instead of flying through them. The shared
+    // grid is built once with the world; passing it in avoids a second copy.
     this.propColliders = options.propColliders || [];
+    this.colliderGrid = options.colliderGrid || createColliderGrid(this.propColliders);
+    this._nearColliders = [];
     this.arenaRadius = options.arenaRadius ?? 390;
     this.initialPlayerPosition = options.playerPosition
       ? options.playerPosition.clone()
@@ -649,7 +703,7 @@ export class CombatManager {
     this.playerWeapon = {
       damage: 20,
       cooldown: 0.16,
-      speed: 135,
+      speed: 165,
       ...(options.weapon || {}),
     };
     // Enemy scaling for campaign waves: health, damage and fire rate all
@@ -674,8 +728,12 @@ export class CombatManager {
     this.respawnTimer = 0;
 
     this.projectiles = [];
-    this.playerLaserSpeed = 135;
-    this.enemyLaserSpeed = 70;
+    // The lead pipper solves for `playerLaserSpeed`; derive it from the gun so
+    // a weapon swap can never make the marker disagree with the bolt.
+    this.playerLaserSpeed = this.playerWeapon.speed;
+    // Enemy bolts cover the new 110 m fire range in ~1.2 s instead of 1.6 s,
+    // which keeps the 30 m attack band dodgeable rather than trivial.
+    this.enemyLaserSpeed = 95;
     this.laserCooldown = 0;
 
     this.boltTime = 0;
@@ -864,6 +922,17 @@ export class CombatManager {
       speedScale: 1,
       // Set by an EMP: frozen and unable to fire until it ticks down.
       stunTimer: 0,
+      // AI state machine: PATROL → SEARCH → CHASE → ATTACK → EVADE.
+      aiState: 'PATROL',
+      aiStateTime: 0,
+      aiLosTimer: 0,
+      aiHasLos: false,
+      aiLastSeen: pos.clone(),
+      aiEvadeCooldown: 0,
+      aiSearchAngle: Math.random() * Math.PI * 2,
+      aiStrafeDir: Math.random() < 0.5 ? -1 : 1,
+      aiPitch: 0,
+      aiRoll: 0,
       isDead: false,
       respawnTimer: 0,
       fireCooldown: 1.5 + Math.random() * 1.5,
@@ -872,9 +941,9 @@ export class CombatManager {
   }
 
   initEnemies() {
-    const starts = this._ringSpawnPositions(this.initialPlayerPosition, 4);
+    const starts = this._ringSpawnPositions(this.initialPlayerPosition, SANDBOX_HOSTILES + 1);
     starts.forEach((pos, index) => {
-      const isBoss = index === 3;
+      const isBoss = index === SANDBOX_HOSTILES;
       const enemy = this._createEnemy(index + 1, pos, isBoss);
       if (isBoss) {
         // Parked from the first frame: the mesh exists so CSM has patched its
@@ -961,6 +1030,7 @@ export class CombatManager {
       enemy.speedScale = speed;
       enemy.stunTimer = 0;
       enemy.fireCooldown = 1.2 + Math.random() * 1.5;
+      this._resetEnemyAI(enemy, pos);
       enemy.mesh.position.copy(pos);
       enemy.mesh.visible = true;
     });
@@ -1036,6 +1106,9 @@ export class CombatManager {
     }
 
     group.userData.rotors = rotors;
+    // Aircraft order (yaw, then pitch, then bank) so the AI's attitude reads
+    // correctly instead of pitching in the world frame.
+    group.rotation.order = 'YXZ';
     // Thermal tag for the visor's FLIR material swap: the whole hostile drone
     // reads hot, not just its red eye.
     group.traverse((child) => { child.userData.thermal = true; });
@@ -1330,7 +1403,7 @@ export class CombatManager {
     let bestTarget = null;
 
     // Terrain: march even steps, then bisect the first crossing. A pure
-    // endpoint height test steps over ridges at 135 m/s.
+    // endpoint height test steps over ridges at 165 m/s.
     const segLen = Math.sqrt(segSq);
     const steps = Math.min(48, Math.max(1, Math.ceil(segLen / TERRAIN_SWEEP_STEP)));
     let prevT = 0;
@@ -1359,10 +1432,13 @@ export class CombatManager {
       prevT = t;
     }
 
-    // Props: one segment/sphere test per collider. A miss rejects on the
-    // discriminant, so even 500 colliders stay a few thousand multiply-adds.
-    for (let i = 0; i < this.propColliders.length; i++) {
-      const c = this.propColliders[i];
+    // Props: only the cells under this frame's swept segment are tested, so a
+    // bolt costs a handful of exact segment/sphere tests instead of one per
+    // collider in the arena.
+    const near = this._nearColliders;
+    const nearCount = this.colliderGrid.querySegment(from.x, from.z, to.x, to.z, BOLT_RADIUS, near);
+    for (let k = 0; k < nearCount; k++) {
+      const c = this.propColliders[near[k]];
       const t = this._segmentSphereT(from, dx, dy, dz, segSq, c, c.radius + BOLT_RADIUS);
       if (t >= 0 && t < bestT) {
         bestT = t;
@@ -1904,6 +1980,7 @@ export class CombatManager {
           enemy.patrolCenter.copy(spawn);
           enemy.patrolAngle = Math.random() * Math.PI * 2;
           enemy.fireCooldown = 1.5 + Math.random() * 1.5;
+          this._resetEnemyAI(enemy, spawn);
           enemy.mesh.position.copy(enemy.position);
           enemy.mesh.visible = true;
         }
@@ -1929,53 +2006,7 @@ export class CombatManager {
         continue;
       }
 
-      const distToPlayer = enemy.position.distanceTo(playerPhysics.position);
-      const playerIsHigh = playerPhysics.position.y > 28;
-
-      if (!this.isPlayerDead && !this.playerCloaked && distToPlayer < 140) {
-        const dirToPlayer = new THREE.Vector3().subVectors(playerPhysics.position, enemy.position).normalize();
-
-        const targetRotationY = Math.atan2(dirToPlayer.x, dirToPlayer.z);
-        enemy.rotation.y = THREE.MathUtils.lerp(enemy.rotation.y, targetRotationY, delta * (playerIsHigh ? 2.8 : 2.2));
-        enemy.mesh.rotation.y = enemy.rotation.y;
-
-        const desiredDistance = playerIsHigh ? 26 : 30;
-        const chaseSpeed = (playerIsHigh ? 13 : 11) * (enemy.speedScale ?? 1);
-
-        if (distToPlayer > desiredDistance + 8) {
-          enemy.position.addScaledVector(dirToPlayer, chaseSpeed * delta);
-        } else if (distToPlayer < desiredDistance - 8) {
-          enemy.position.addScaledVector(dirToPlayer, -chaseSpeed * 0.6 * delta);
-        }
-
-        if (playerIsHigh) {
-          enemy.position.y = THREE.MathUtils.lerp(enemy.position.y, playerPhysics.position.y - 3, delta * 1.4);
-        } else {
-          enemy.position.y = THREE.MathUtils.lerp(enemy.position.y, playerPhysics.position.y + 1.5, delta * 1.4);
-        }
-
-        enemy.fireCooldown -= delta;
-
-        const forward = new THREE.Vector3(0, 0, 1).applyEuler(enemy.mesh.rotation);
-        const aimAlignment = forward.dot(dirToPlayer);
-
-        if (enemy.fireCooldown <= 0 && aimAlignment > 0.93 && distToPlayer < 85) {
-          this._fireEnemyLaser(enemy.position, playerPhysics.position);
-          // Difficulty also tightens the trigger: 2.2 s baseline, floored at 1.1 s.
-          enemy.fireCooldown = Math.max(1.1, (2.2 + Math.random() * 1.4) / this.difficulty);
-        }
-      } else {
-        enemy.patrolAngle += delta * 0.45;
-        const targetX = enemy.patrolCenter.x + Math.cos(enemy.patrolAngle) * enemy.patrolRadius;
-        const targetZ = enemy.patrolCenter.z + Math.sin(enemy.patrolAngle) * enemy.patrolRadius;
-
-        const moveDir = new THREE.Vector3(targetX - enemy.position.x, 0, targetZ - enemy.position.z).normalize();
-        enemy.position.x += moveDir.x * 10 * delta;
-        enemy.position.z += moveDir.z * 10 * delta;
-        enemy.rotation.y = Math.atan2(moveDir.x, moveDir.z);
-        enemy.mesh.rotation.y = enemy.rotation.y;
-      }
-
+      this._updateEnemyAI(enemy, playerPhysics, delta);
       enemy.mesh.position.copy(enemy.position);
     }
 
@@ -2034,6 +2065,343 @@ export class CombatManager {
       isDead: this.isPlayerDead,
       respawnCountdown: Math.ceil(this.respawnTimer)
     };
+  }
+
+  _resetEnemyAI(enemy, pos) {
+    enemy.aiState = 'PATROL';
+    enemy.aiStateTime = 0;
+    enemy.aiLosTimer = 0;
+    enemy.aiHasLos = false;
+    enemy.aiLastSeen.copy(pos);
+    enemy.aiEvadeCooldown = 0;
+    enemy.aiSearchAngle = Math.random() * Math.PI * 2;
+    enemy.aiStrafeDir = Math.random() < 0.5 ? -1 : 1;
+    enemy.aiPitch = 0;
+    enemy.aiRoll = 0;
+    enemy.rotation.y = 0;
+    enemy.mesh.rotation.set(0, 0, 0);
+  }
+
+  _setAIState(enemy, state) {
+    enemy.aiState = state;
+    enemy.aiStateTime = 0;
+  }
+
+  // Terrain + prop sight test from a hostile to the player. The heightfield is
+  // sampled analytically (the same raycast the bolt sweep uses) and collider
+  // spheres are tested against the whole segment, so a ridge or a tower
+  // between the two breaks contact.
+  _hasLineOfSight(from, to) {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const dz = to.z - from.z;
+    const length = Math.hypot(dx, dy, dz);
+    const steps = Math.min(64, Math.max(2, Math.ceil(length / AI_LOS_STEP)));
+
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      if (from.y + dy * t <= this.getGroundHeight(from.x + dx * t, from.z + dz * t) + AI_LOS_MARGIN) {
+        return false;
+      }
+    }
+
+    const segSq = dx * dx + dy * dy + dz * dz;
+    const near = this._nearColliders;
+    const nearCount = this.colliderGrid.querySegment(from.x, from.z, to.x, to.z, 0, near);
+    for (let k = 0; k < nearCount; k++) {
+      const c = this.propColliders[near[k]];
+      if (this._segmentSphereT(from, dx, dy, dz, segSq, c, c.radius) >= 0) return false;
+    }
+
+    return true;
+  }
+
+  // Move a hostile along `dir` at `speed`, bending around nearby colliders,
+  // following `desiredY` at a limited climb rate, and resolving any prop or
+  // terrain penetration before the frame ends. Returns the climb rate (m/s)
+  // used so the attitude can pitch with it.
+  _moveEnemy(enemy, dir, speed, delta, desiredY) {
+    const px = enemy.position.x;
+    const py = enemy.position.y;
+    const pz = enemy.position.z;
+
+    // Avoidance pass: push away from obstacles that sit ahead of this step.
+    // The hard push-out below is the safety net; this is what makes the drone
+    // curve around a boulder instead of grinding along it.
+    let ax = 0;
+    let az = 0;
+    const avoidRange = AI_HULL_RADIUS + AI_AVOID_RADIUS;
+    const near = this._nearColliders;
+    const nearCount = this.colliderGrid.queryNear(px, pz, avoidRange, near);
+    for (let k = 0; k < nearCount; k++) {
+      const c = this.propColliders[near[k]];
+      const dy = py - c.y;
+      if (Math.abs(dy) > c.radius + AI_HULL_RADIUS + AI_AVOID_VERTICAL) continue;
+      const dx = px - c.x;
+      const dz = pz - c.z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq > avoidRange * avoidRange || distSq < 1e-6) continue;
+      // Ignore anything behind the intended step.
+      if ((c.x - px) * dir.x + (c.z - pz) * dir.z < 0) continue;
+      const dist = Math.sqrt(distSq);
+      const weight = (1 - dist / avoidRange) * 1.6;
+      ax += (dx / dist) * weight;
+      az += (dz / dist) * weight;
+    }
+
+    const steer = new THREE.Vector3(dir.x + ax, 0, dir.z + az);
+    if (steer.lengthSq() < 1e-6) steer.copy(dir);
+    steer.normalize();
+
+    enemy.position.x += steer.x * speed * delta;
+    enemy.position.z += steer.z * speed * delta;
+
+    const climb = THREE.MathUtils.clamp(
+      desiredY - py,
+      -AI_CLIMB_RATE * delta,
+      AI_CLIMB_RATE * delta
+    );
+    enemy.position.y += climb;
+
+    // Prop resolution: a sphere the hull ends up inside pushes it out along the
+    // contact normal, mirroring the drone's own collision response. The moved
+    // position is re-queried, so the push-out step still sees its own cell.
+    const resolveNear = this.colliderGrid.queryNear(
+      enemy.position.x,
+      enemy.position.z,
+      AI_HULL_RADIUS,
+      near
+    );
+    for (let k = 0; k < resolveNear; k++) {
+      const c = this.propColliders[near[k]];
+      const dx = enemy.position.x - c.x;
+      const dy = enemy.position.y - c.y;
+      const dz = enemy.position.z - c.z;
+      const reach = c.radius + AI_HULL_RADIUS;
+      const distSq = dx * dx + dy * dy + dz * dz;
+      if (distSq >= reach * reach) continue;
+
+      const dist = Math.sqrt(distSq);
+      if (dist < 1e-4) {
+        enemy.position.x += reach;
+      } else {
+        const push = (reach - dist) / dist;
+        enemy.position.x += dx * push;
+        enemy.position.y += dy * push;
+        enemy.position.z += dz * push;
+      }
+    }
+
+    // Stay inside the arena wall and above the local terrain.
+    const maxRadius = Math.max(60, this.arenaRadius - 20);
+    const radial = Math.hypot(enemy.position.x, enemy.position.z);
+    if (radial > maxRadius) {
+      const scale = maxRadius / radial;
+      enemy.position.x *= scale;
+      enemy.position.z *= scale;
+    }
+
+    const minY = this.getGroundHeight(enemy.position.x, enemy.position.z) + AI_GROUND_CLEARANCE;
+    if (enemy.position.y < minY) enemy.position.y = minY;
+
+    return climb / Math.max(delta, 1e-6);
+  }
+
+  // Yaw toward a heading and lean the airframe: pitch follows the commanded
+  // climb, roll follows the turn. Both are clamped, so a hostile banks into an
+  // orbit instead of sliding flat or standing on its tail.
+  _faceEnemy(enemy, targetYaw, delta, climbRate) {
+    const turn = shortestAngle(targetYaw, enemy.rotation.y);
+    enemy.rotation.y += turn * Math.min(1, delta * AI_TURN_RATE);
+
+    const targetPitch = THREE.MathUtils.clamp(-climbRate * AI_PITCH_GAIN, -AI_PITCH_LIMIT, AI_PITCH_LIMIT);
+    const targetRoll = THREE.MathUtils.clamp(-turn * AI_BANK_GAIN, -AI_ROLL_LIMIT, AI_ROLL_LIMIT);
+    enemy.aiPitch = THREE.MathUtils.lerp(enemy.aiPitch, targetPitch, delta * 4);
+    enemy.aiRoll = THREE.MathUtils.lerp(enemy.aiRoll, targetRoll, delta * 4);
+    enemy.mesh.rotation.set(enemy.aiPitch, enemy.rotation.y, enemy.aiRoll);
+  }
+
+  // Hostile state machine. Every transition is explicit: sight and distance
+  // gate engagement, health and a cooldown gate EVADE, and losing contact puts
+  // the drone on the player's last known position before it gives up.
+  _updateEnemyAI(enemy, playerPhysics, delta) {
+    const player = playerPhysics.position;
+    const targetable = !this.isPlayerDead && !this.playerCloaked;
+    const dist = enemy.position.distanceTo(player);
+
+    enemy.aiStateTime += delta;
+    enemy.aiEvadeCooldown = Math.max(0, enemy.aiEvadeCooldown - delta);
+
+    // Sight is sampled at ~5 Hz: the march itself is cheap, but it does not
+    // change meaningfully between frames and this keeps the collider sweep off
+    // the per-frame path for every hostile.
+    enemy.aiLosTimer -= delta;
+    if (enemy.aiLosTimer <= 0) {
+      enemy.aiLosTimer = AI_LOS_INTERVAL;
+      enemy.aiHasLos = targetable
+        && dist <= AI_DETECT_RANGE
+        && this._hasLineOfSight(enemy.position, player);
+      if (enemy.aiHasLos) enemy.aiLastSeen.copy(player);
+    }
+
+    const seesTarget = targetable && dist <= AI_DETECT_RANGE && enemy.aiHasLos;
+
+    if ((enemy.aiState === 'CHASE' || enemy.aiState === 'ATTACK')
+      && enemy.health <= enemy.maxHealth * AI_EVADE_HEALTH
+      && enemy.aiEvadeCooldown <= 0) {
+      this._setAIState(enemy, 'EVADE');
+      enemy.aiEvadeCooldown = AI_EVADE_COOLDOWN;
+    }
+
+    switch (enemy.aiState) {
+      case 'PATROL': {
+        if (seesTarget) {
+          this._setAIState(enemy, 'CHASE');
+          break;
+        }
+
+        enemy.patrolAngle += delta * 0.45;
+        const targetX = enemy.patrolCenter.x + Math.cos(enemy.patrolAngle) * enemy.patrolRadius;
+        const targetZ = enemy.patrolCenter.z + Math.sin(enemy.patrolAngle) * enemy.patrolRadius;
+        const dir = new THREE.Vector3(targetX - enemy.position.x, 0, targetZ - enemy.position.z);
+        if (dir.lengthSq() < 1e-6) dir.set(Math.cos(enemy.patrolAngle), 0, Math.sin(enemy.patrolAngle));
+        dir.normalize();
+
+        const groundY = this.getGroundHeight(enemy.position.x, enemy.position.z) + AI_PATROL_ALTITUDE;
+        const climb = this._moveEnemy(enemy, dir, AI_PATROL_SPEED, delta, groundY);
+        this._faceEnemy(enemy, Math.atan2(dir.x, dir.z), delta, climb);
+        break;
+      }
+
+      case 'SEARCH': {
+        if (seesTarget) {
+          this._setAIState(enemy, dist <= AI_FIRE_RANGE ? 'ATTACK' : 'CHASE');
+          break;
+        }
+
+        if (enemy.aiStateTime > AI_SEARCH_TIME) {
+          // Give up where it is, not where it spawned: re-centring the patrol
+          // here keeps the next sweep near the fight.
+          enemy.patrolCenter.set(enemy.position.x, 0, enemy.position.z);
+          this._setAIState(enemy, 'PATROL');
+          break;
+        }
+
+        const toLast = new THREE.Vector3().subVectors(enemy.aiLastSeen, enemy.position);
+        toLast.y = 0;
+        const lastDist = toLast.length();
+        let dir;
+
+        if (lastDist > 3) {
+          dir = toLast.divideScalar(lastDist);
+        } else {
+          // Arrived: sweep the nose around the last known point.
+          enemy.aiSearchAngle += delta * 1.1;
+          dir = new THREE.Vector3(Math.cos(enemy.aiSearchAngle), 0, Math.sin(enemy.aiSearchAngle));
+        }
+
+        const desiredY = Math.max(
+          enemy.aiLastSeen.y,
+          this.getGroundHeight(enemy.position.x, enemy.position.z) + AI_GROUND_CLEARANCE + 2
+        );
+        const climb = this._moveEnemy(enemy, dir, AI_SEARCH_SPEED, delta, desiredY);
+        const yaw = lastDist > 3 ? Math.atan2(dir.x, dir.z) : enemy.rotation.y + delta * 0.8;
+        this._faceEnemy(enemy, yaw, delta, climb);
+        break;
+      }
+
+      case 'CHASE': {
+        if (!seesTarget) {
+          this._setAIState(enemy, 'SEARCH');
+          break;
+        }
+        if (dist <= AI_FIRE_RANGE) {
+          this._setAIState(enemy, 'ATTACK');
+          break;
+        }
+
+        const playerIsHigh = player.y > 28;
+        const dir = new THREE.Vector3(player.x - enemy.position.x, 0, player.z - enemy.position.z).normalize();
+        const desiredY = playerIsHigh ? player.y - 3 : player.y + 1.5;
+        const climb = this._moveEnemy(
+          enemy,
+          dir,
+          (playerIsHigh ? 13 : 11) * (enemy.speedScale ?? 1),
+          delta,
+          desiredY
+        );
+        this._faceEnemy(enemy, Math.atan2(dir.x, dir.z), delta, climb);
+        break;
+      }
+
+      case 'ATTACK': {
+        if (!seesTarget) {
+          this._setAIState(enemy, 'SEARCH');
+          break;
+        }
+        if (dist > AI_ATTACK_EXIT_RANGE) {
+          this._setAIState(enemy, 'CHASE');
+          break;
+        }
+
+        const toPlayer = new THREE.Vector3().subVectors(player, enemy.position);
+        const dir = toPlayer.clone().normalize();
+        const playerIsHigh = player.y > 28;
+        const desiredDistance = playerIsHigh ? 26 : 30;
+
+        // Hold the firing band and slide sideways around the player, so an
+        // attack pass is a moving target rather than a hovering one.
+        const radial = dist > desiredDistance + 8 ? 1 : (dist < desiredDistance - 8 ? -0.6 : 0);
+        const strafe = new THREE.Vector3(-dir.z, 0, dir.x).multiplyScalar(enemy.aiStrafeDir * 0.7);
+        const move = new THREE.Vector3(dir.x * radial + strafe.x, 0, dir.z * radial + strafe.z);
+        if (move.lengthSq() < 1e-6) move.copy(strafe);
+        move.normalize();
+
+        const desiredY = playerIsHigh ? player.y - 3 : player.y + 1.5;
+        const climb = this._moveEnemy(
+          enemy,
+          move,
+          AI_STRAFE_SPEED * (enemy.speedScale ?? 1),
+          delta,
+          desiredY
+        );
+        this._faceEnemy(enemy, Math.atan2(dir.x, dir.z), delta, climb);
+
+        enemy.fireCooldown -= delta;
+        const forward = new THREE.Vector3(0, 0, 1).applyEuler(enemy.mesh.rotation);
+        if (enemy.fireCooldown <= 0 && forward.dot(dir) > 0.93) {
+          this._fireEnemyLaser(enemy.position, player);
+          // Difficulty also tightens the trigger: 2.2 s baseline, floored at 1.1 s.
+          enemy.fireCooldown = Math.max(1.1, (2.2 + Math.random() * 1.4) / this.difficulty);
+        }
+        break;
+      }
+
+      case 'EVADE': {
+        if (enemy.aiStateTime > AI_EVADE_TIME) {
+          this._setAIState(enemy, 'CHASE');
+          break;
+        }
+
+        const away = new THREE.Vector3(enemy.position.x - player.x, 0, enemy.position.z - player.z);
+        if (away.lengthSq() < 1e-6) away.set(1, 0, 0);
+        away.normalize();
+        // Jink across the escape line so the break is not a straight run.
+        const dir = away.add(new THREE.Vector3(-away.z, 0, away.x).multiplyScalar(enemy.aiStrafeDir * 0.55)).normalize();
+        const climb = this._moveEnemy(
+          enemy,
+          dir,
+          AI_EVADE_SPEED * (enemy.speedScale ?? 1),
+          delta,
+          enemy.position.y
+        );
+        this._faceEnemy(enemy, Math.atan2(dir.x, dir.z), delta, climb);
+        break;
+      }
+
+      default:
+        this._setAIState(enemy, 'PATROL');
+    }
   }
 
   // Boss AI: hold a 50 m orbit, strafe sideways, keep ~10 m above the player

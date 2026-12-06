@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createColliderGrid } from '../utils/colliderGrid';
 
 export class DronePhysics {
   constructor(droneProfile) {
@@ -40,6 +41,10 @@ export class DronePhysics {
     this.normalSampleDist = 0.5;
     this.arenaRadius = 390; // overridden per-map in App.jsx
     this.propColliders = [];
+    // Broadphase rebuilt with the map, queried every frame instead of walking
+    // all ~1 400 prop spheres. Reused array: the collision loop allocates none.
+    this.colliderGrid = createColliderGrid(this.propColliders);
+    this._nearColliders = [];
     // Temporary thrust multiplier from the airframe's special ability. 1 is
     // neutral; the Speed Boost ability raises it while active.
     this.abilityThrustMult = 1;
@@ -64,6 +69,13 @@ export class DronePhysics {
     this.maxThrust = profile.maxThrust;
     this.dragCoeff = profile.dragCoeff;
     this.agility = profile.agility;
+  }
+
+  /** Replace the map's prop spheres and rebuild the broadphase once. */
+  setPropColliders(colliders) {
+    this.propColliders = colliders || [];
+    this.colliderGrid = createColliderGrid(this.propColliders);
+    this._nearColliders.length = 0;
   }
 
   update(delta, keys) {
@@ -238,9 +250,13 @@ export class DronePhysics {
     }
 
     // --- Prop Collision (rocks, spires, buildings, landmarks) ---
+    // Only the cells under the hull are tested; the exact sphere response is
+    // unchanged, so this is a broadphase win with identical contacts.
     const droneRadius = 1.0;
-    for (let i = 0; i < this.propColliders.length; i++) {
-      const c = this.propColliders[i];
+    const near = this._nearColliders;
+    const nearCount = this.colliderGrid.queryNear(this.position.x, this.position.z, droneRadius, near);
+    for (let k = 0; k < nearCount; k++) {
+      const c = this.propColliders[near[k]];
       const dx = this.position.x - c.x;
       const dy = this.position.y - c.y;
       const dz = this.position.z - c.z;

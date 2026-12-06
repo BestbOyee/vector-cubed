@@ -23,6 +23,84 @@ const BEACON_OPACITY = 0.28;
 const BEACON_FADE_START = 22;
 const BEACON_FADE_END = 70;
 
+// Chase camera bank: a cosmetic roll on top of the yaw-only look-at, not a
+// change to the look-at target. 4° max keeps the horizon readable; the gain
+// turns the airframe's 0..~0.5 rad quaternion bank into that clamp.
+const CAMERA_BANK_MAX = THREE.MathUtils.degToRad(4);
+const CAMERA_BANK_GAIN = 0.16;
+const CAMERA_BANK_RESPONSE = 4;
+
+// Proximity warning: march the current velocity vector and report an imminent
+// terrain or prop contact. The beep stays off until audio is re-enabled, but
+// the HUD chevrons are independent of it.
+const PROXIMITY_MIN_SPEED = 6;
+const PROXIMITY_HORIZON = 2.4; // seconds to impact
+const PROXIMITY_HULL = 2.4; // metres
+const PROXIMITY_STEP = 2.5;
+
+function evaluateProximity(position, velocity, getGroundHeight, grid, colliders, near, dir) {
+  const speed = velocity.length();
+  if (speed < PROXIMITY_MIN_SPEED || !grid) return null;
+
+  dir.copy(velocity).divideScalar(speed);
+  const reach = Math.min(80, Math.max(14, speed * 1.6));
+  let bestDist = Infinity;
+  let kind = null;
+  let side = 0;
+
+  // Terrain: sample the path, not the ground under the drone, so skimming a
+  // flat field does not warn while a dive into a ridge does.
+  const steps = Math.max(2, Math.ceil(reach / PROXIMITY_STEP));
+  for (let i = 1; i <= steps; i++) {
+    const d = (i / steps) * reach;
+    const x = position.x + dir.x * d;
+    const y = position.y + dir.y * d;
+    const z = position.z + dir.z * d;
+    if (y <= getGroundHeight(x, z) + 1.2) {
+      bestDist = d;
+      kind = 'TERRAIN';
+      break;
+    }
+  }
+
+  // Props: the broadphase narrows the path to a handful of spheres; the exact
+  // segment test gives the contact distance and which side of the nose it is on.
+  const ex = position.x + dir.x * reach;
+  const ez = position.z + dir.z * reach;
+  const nearCount = grid.querySegment(position.x, position.z, ex, ez, PROXIMITY_HULL, near);
+  const rx = dir.z;
+  const rz = -dir.x;
+  for (let k = 0; k < nearCount; k++) {
+    const c = colliders[near[k]];
+    const cx = c.x - position.x;
+    const cy = c.y - position.y;
+    const cz = c.z - position.z;
+    const along = cx * dir.x + cy * dir.y + cz * dir.z;
+    if (along < 0 || along > reach) continue;
+    const px = cx - dir.x * along;
+    const py = cy - dir.y * along;
+    const pz = cz - dir.z * along;
+    const radius = c.radius + PROXIMITY_HULL;
+    if (px * px + py * py + pz * pz > radius * radius) continue;
+    const entry = Math.max(0, along - Math.sqrt(Math.max(0, radius * radius - (px * px + py * py + pz * pz))));
+    if (entry < bestDist) {
+      bestDist = entry;
+      kind = 'OBSTACLE';
+      side = Math.sign(cx * rx + cz * rz);
+    }
+  }
+
+  if (!kind) return null;
+  const tti = bestDist / speed;
+  if (tti > PROXIMITY_HORIZON) return null;
+  return {
+    kind,
+    side,
+    level: Math.min(1, 1 - tti / PROXIMITY_HORIZON),
+    distance: Math.max(0, Math.round(bestDist)),
+  };
+}
+
 export function useFlightLoop({
   world,
   worldRef,
@@ -49,7 +127,7 @@ export function useFlightLoop({
       particleField, cloudLayer, valleyMist, clutter, downwash,
       physics, probeManager, combatManager, abilityManager,
       droneGroup, rotors, blurMat, heatMeshes, nacelles, gimbal,
-      thrusterMat, thrusters, strobeMat, muzzleArmMat, beaconMat,
+      thrusterMat, thrusters, boostTrail, strobeMat, muzzleArmMat, beaconMat,
       heatEnabled, heatSources, heatVectors,
       keys, cameraShake, addShake, rotorCount,
     } = world;
@@ -138,6 +216,7 @@ export function useFlightLoop({
 
         // Camera spring-damper + FOV-on-speed state
         const cameraVelocity = new THREE.Vector3();
+        const cameraNear = [];
         const BASE_FOV = 60;
         const MAX_FOV = 92;
         const FOV_SPEED_FACTOR = 0.6;
@@ -145,6 +224,7 @@ export function useFlightLoop({
         const CAMERA_SPRING_DAMPING = 12;
         const CAMERA_PROP_CLEARANCE = 0.6;
         let currentFov = BASE_FOV;
+        let currentBank = 0;
         // CSM cascade slices are derived from the projection matrix, so they
         // have to be rebuilt when FOV-on-speed changes it. The 1.5° step keeps
         // that off the every-frame path during a long acceleration.
@@ -154,10 +234,14 @@ export function useFlightLoop({
     const motorHeat = new Float32Array(rotorCount);
     const heatColor = new THREE.Color();
     let rotorFlex = 0;
+    let armPitch = 0;
+    let armRoll = 0;
     let previousYaw = physics.rotation.y;
     let gimbalYaw = 0;
     let gimbalPitch = 0;
     const localVelocity = new THREE.Vector3();
+    const localAccel = new THREE.Vector3();
+    const previousVelocity = physics.velocity.clone();
     const droneQuatInverse = new THREE.Quaternion();
 
     // Water wakes are spawned on a fixed cadence, not per frame: one pooled
@@ -167,6 +251,8 @@ export function useFlightLoop({
     const heatNdc = new THREE.Vector3();
     const leadView = new THREE.Vector3();
     const leadNdc = new THREE.Vector3();
+    const proximityNear = [];
+    const proximityDir = new THREE.Vector3();
 
     const animate = () => {
       // A world rebuild tears the scene down before the next effect starts;
@@ -283,13 +369,35 @@ export function useFlightLoop({
       previousYaw = physics.rotation.y;
       const flexTarget = THREE.MathUtils.clamp(yawRate * physics.velocity.length() * 0.006, -0.09, 0.09);
       rotorFlex += (flexTarget - rotorFlex) * Math.min(1, delta * 6);
+
+      // Arm tilt: forward load pitches the front arms down, lateral load rolls
+      // the pair into the corner, and stick input adds a small lead. Measured
+      // in the drone frame so a yawed airframe still tilts along its own axes.
+      droneQuatInverse.copy(droneGroup.quaternion).invert();
+      localAccel
+        .copy(physics.velocity)
+        .sub(previousVelocity)
+        .divideScalar(Math.max(delta, 1e-4))
+        .applyQuaternion(droneQuatInverse);
+      previousVelocity.copy(physics.velocity);
+      const armPitchTarget = THREE.MathUtils.clamp(
+        localAccel.z * 0.012 + physics.currentPitch * 0.03,
+        -0.16,
+        0.16
+      );
+      const armRollTarget = THREE.MathUtils.clamp(
+        localAccel.x * 0.012 - physics.currentRoll * 0.035,
+        -0.16,
+        0.16
+      );
+      armPitch += (armPitchTarget - armPitch) * Math.min(1, delta * 7);
+      armRoll += (armRollTarget - armRoll) * Math.min(1, delta * 7);
       nacelles.forEach((nacelle) => {
-        nacelle.rotation.y = rotorFlex * nacelle.userData.side;
+        nacelle.rotation.set(armPitch, rotorFlex * nacelle.userData.side, -armRoll);
       });
 
       // Nose gimbal tracks the velocity vector in drone space. Only the pod
       // turns; the chase look-at stays yaw-only.
-      droneQuatInverse.copy(droneGroup.quaternion).invert();
       localVelocity.copy(physics.velocity).applyQuaternion(droneQuatInverse);
       const planarSpeed = Math.hypot(localVelocity.x, localVelocity.z);
       const tracking = planarSpeed > 1.5;
@@ -342,6 +450,7 @@ export function useFlightLoop({
       valleyMist?.update(delta, elapsed, physics.position);
       clutter?.update(physics.position);
       downwash?.update(delta, physics.position, physics.throttle, physics.isBoosting);
+      boostTrail.update(delta, physics.position, droneGroup.quaternion, physics.velocity, physics.isBoosting);
 
       wakeTimer += delta;
       if (wakeTimer >= 0.1) {
@@ -418,8 +527,16 @@ export function useFlightLoop({
                             // at the first surface it would enter. This may pull the
                             // camera inside MIN_CAMERA_DIST when a rock is right
                             // behind the drone, which beats clipping through it.
-                            for (let i = 0; i < physics.propColliders.length; i++) {
-                              const c = physics.propColliders[i];
+                            const nearCount = physics.colliderGrid.querySegment(
+                              lookAtPoint.x,
+                              lookAtPoint.z,
+                              camera.position.x,
+                              camera.position.z,
+                              CAMERA_PROP_CLEARANCE,
+                              cameraNear
+                            );
+                            for (let k = 0; k < nearCount; k++) {
+                              const c = physics.propColliders[cameraNear[k]];
                               const ox = lookAtPoint.x - c.x;
                               const oy = lookAtPoint.y - c.y;
                               const oz = lookAtPoint.z - c.z;
@@ -460,11 +577,22 @@ export function useFlightLoop({
                           }
 
                           camera.lookAt(lookAtPoint);
+                          // Cosmetic bank after the look-at: the target and its
+                          // yaw-only heading are untouched, only the camera up
+                          // vector rolls with the airframe.
+                          const bankTarget = THREE.MathUtils.clamp(
+                            physics.rotation.z * CAMERA_BANK_GAIN,
+                            -CAMERA_BANK_MAX,
+                            CAMERA_BANK_MAX
+                          );
+                          currentBank = THREE.MathUtils.lerp(currentBank, bankTarget, Math.min(1, delta * CAMERA_BANK_RESPONSE));
+                          camera.rotation.z += currentBank;
                         } else {
                           const fpvOffset = new THREE.Vector3(0, 0.4, 0.4).applyEuler(physics.rotation);
                           camera.position.copy(physics.position).add(fpvOffset);
                           camera.lookAt(physics.position.clone().add(new THREE.Vector3(0, 0.4, 10).applyEuler(physics.rotation)));
                           cameraVelocity.set(0, 0, 0);
+                          currentBank = 0;
                         }
 
                         // Camera shake: a short random rotation offset on top
@@ -584,8 +712,19 @@ export function useFlightLoop({
         }
       }
 
+      const proximity = evaluateProximity(
+        physics.position,
+        physics.velocity,
+        groundGetHeightAt,
+        physics.colliderGrid,
+        physics.propColliders,
+        proximityNear,
+        proximityDir
+      );
+
       setTelemetry({
         lead: leadPipper,
+        proximity,
         altitude: physics.position.y.toFixed(1),
         speed: physics.velocity.length().toFixed(1),
         throttle: Math.round(physics.throttle * 100),

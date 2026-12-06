@@ -16,6 +16,7 @@ import {
 import { generateCarbonWeave, generateRotorBlurTexture } from '../utils/proceduralTextures';
 import { createGroundClutter } from '../utils/clutter';
 import { createRotorDownwash } from '../utils/downwash';
+import { createBoostTrail } from '../utils/boostTrail';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -196,6 +197,21 @@ const FinalGradeShader = {
           accumulated += texture2D( tDiffuse, visorUv - smear * float( i ) ).rgb;
         }
         color = mix( color, accumulated / 5.0, smoothstep( 0.35, 1.05, radius ) * uBoost * 0.55 );
+      }
+
+      // Speed lines: thin radial streaks in the outer frame, one per angular
+      // slot, travelling outward with a per-slot phase offset. Same uBoost
+      // branch as the smear, so a stationary frame pays nothing.
+      if ( uBoost > 0.01 ) {
+        float angle01 = atan( p.y, p.x ) / 6.2831853 + 0.5;
+        float slot = floor( angle01 * 48.0 );
+        float slotLocal = fract( angle01 * 48.0 );
+        float slotSeed = fract( sin( slot * 91.733 ) * 43758.5453 );
+        float thin = smoothstep( 0.44, 0.5, slotLocal ) * ( 1.0 - smoothstep( 0.5, 0.56, slotLocal ) );
+        float travel = fract( radius * 1.6 - uTime * ( 1.4 + slotSeed * 1.2 ) + slotSeed * 7.0 );
+        float streak = smoothstep( 0.0, 0.1, travel ) * ( 1.0 - smoothstep( 0.35, 0.85, travel ) );
+        float outer = smoothstep( 0.6, 1.1, radius );
+        color += vec3( 0.75, 0.9, 1.0 ) * thin * streak * outer * uBoost * 0.5;
       }
 
       // Lens fringing toward the corners, stronger under boost.
@@ -596,7 +612,8 @@ export function useWorld({
     physics.gravityScale = selectedMap.gravityScale ?? 1.0;
     physics.getGroundHeight = groundGetHeightAt;
     physics.arenaRadius = activeMapModule.arenaRadius ?? 390;
-    physics.propColliders = activeMapBuilt.colliders;
+    // One broadphase for the drone, camera and combat: built with the map.
+    physics.setPropColliders(activeMapBuilt.colliders);
     const probeManager = new ProbeManager(scene, {
       getGroundHeight: groundGetHeightAt,
     });
@@ -605,8 +622,10 @@ export function useWorld({
       getGroundHeight: groundGetHeightAt,
       playerPosition: physics.position,
       arenaRadius: physics.arenaRadius,
-      // Bolts collide with the same prop spheres the drone and camera use.
+      // Bolts collide with the same prop spheres the drone and camera use,
+      // through the same spatial hash (no second grid).
       propColliders: activeMapBuilt.colliders,
+      colliderGrid: physics.colliderGrid,
       // Airframe trade-offs: hull size and gun profile come from the shop.
       hull: airframe.hull,
       weapon: airframe.weapon,
@@ -844,6 +863,12 @@ export function useWorld({
 
     scene.add(droneGroup);
 
+    // Boost trail: world-space exhaust motes behind the thrusters. Points are
+    // skipped by the GTAO G-buffer pass, which is why this is not a ribbon mesh
+    // (an invisible mesh would still occlude the AO depth buffer).
+    const boostTrail = createBoostTrail();
+    scene.add(boostTrail.points);
+
     // Everything lit exists now (map, props, enemy drones, probes, player
     // drone), so opt the whole graph into CSM in one pass before the first
     // frame compiles any material.
@@ -932,7 +957,7 @@ export function useWorld({
       groundGetHeightAt, particleField, cloudLayer, valleyMist, clutter, downwash,
       physics, probeManager, combatManager, abilityManager,
       droneGroup, rotors, blurMat, heatMeshes, nacelles, gimbal,
-      thrusterMat, thrusters, strobeMat, muzzleArmMat, beaconMat,
+      thrusterMat, thrusters, boostTrail, strobeMat, muzzleArmMat, beaconMat,
       rotorCount, heatEnabled, heatSources, heatVectors,
       keys, cameraShake, addShake, applyVision,
     };
@@ -977,6 +1002,8 @@ export function useWorld({
         scene.remove(downwash.points);
         downwash.dispose();
       }
+      scene.remove(boostTrail.points);
+      boostTrail.dispose();
       environment.dispose();
       // Spot shadow maps are not owned by the scene sweep or by the lights.
       for (const spot of searchlights) spot.shadow?.map?.dispose();

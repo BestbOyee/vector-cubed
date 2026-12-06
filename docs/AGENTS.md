@@ -122,6 +122,22 @@ Non-negotiable details:
   ACRO, which holds pitch/roll on release) and `altitudeHold` starts false (`H` captures altitude,
   `W`/`S` cancels). They are rebuilt with the world. Add assist readouts through telemetry, and keep
   `e.repeat` blocked on their keys.
+- Presentation thresholds stay with their systems: camera bank (4° max, gain 0.16) and proximity
+  horizon (2.4 s, 2.4 m hull margin) are constants at the top of `useFlightLoop.js`, next to the
+  effects they drive.
+- The hostile AI FSM lives in `CombatManager` (`_updateEnemyAI`, `_moveEnemy`, `_hasLineOfSight`), with
+  its constants at the top of that file. Detection (200 m), fire range (110 m) and the 135 m attack
+  exit were tuned for the 800 m fields on 2026-12-05, together with a 4-hostile sandbox squad
+  (`SANDBOX_HOSTILES`); the campaign wave size stays in `CampaignRun`. `playerLaserSpeed` is derived
+  from `playerWeapon.speed` so the lead pipper cannot drift from the gun. The Dreadnought keeps its
+  own `_updateBoss` routine and is not on the FSM.
+- Prop colliders are broadphased by `src/utils/colliderGrid.js`. Build it once per world with
+  `physics.setPropColliders(colliders)` and hand `physics.colliderGrid` to `CombatManager`; query
+  with a reused array (`queryNear` / `querySegment`). Do not reintroduce full
+  `for (…propColliders…)` loops: jungle has 1,408 spheres and the drone, camera, every bolt, LOS and
+  AI steering all ran that loop every frame. The grid is XZ-only by design; keep the exact 3D
+  sphere/segment tests downstream, and rebuild the grid (never mutate colliders in place) when a map
+  or prop layout changes.
 
 ### 2.5 Audio
 
@@ -196,7 +212,7 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   chase distance.
 - Projectiles are swept from last frame's position to this frame's (terrain sampled + bisected, prop
   collider spheres, enemy 4.5 m, player 2.0 m) and resolve against the earliest contact. Do not go
-  back to an endpoint distance test: at 135 m/s a bolt crosses ~2 m per frame and steps over ridges
+  back to an endpoint distance test: at 165 m/s a bolt crosses ~2.75 m per frame and steps over ridges
   and rocks. In the sphere test, a negative entry time is only a hit if the segment starts inside
   the sphere — clamping every negative root to zero lets colliders behind the bolt swallow shots.
 - Impacts are pooled into one 24-slot decal mesh: a 3×3 patch lifted flat above the highest ground
@@ -215,6 +231,10 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   `useFlightLoop`, and heat haze is a grade-pass warp fed by the module's `heatSources`. Never reach
   into water/foliage internals from a hook, and
   never add a per-frame attribute upload when a spawn-time one will do.
+- The boost trail (`utils/boostTrail.js`) is a world-space `Points` pool spawned at the thruster
+  mouths while boosting, not a ribbon. GTAO's G-buffer pass skips only points/lines; a transparent
+  mesh still writes AO depth/normals even at alpha 0, which painted dark bars behind the drone. Keep
+  additive trail/exhaust effects on Points (or Lines) for the same reason.
 - Bolt lighting is a fixed pool of three `PointLight`s created with `CombatManager` and left in the
   scene at intensity 0; each frame they are assigned to the muzzle flash and the nearest bolts.
 - `src/game/profile.js` is the only code that touches localStorage (`drone-combat-profile-v1`). Its
@@ -363,17 +383,23 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       planet; 0.35 low gravity documented
 - [x] Delete every legacy `generateX()` branch from `App.jsx`; registry is the only path
 
-### Phase 2 — Combat at arena scale
+### Phase 2 — Combat at arena scale — ✅ completed 2026-12-05
 - [x] Terrain-height enemy spawn ring 120–220 m from player, clamped to `arenaRadius − 40`,
       re-rung on respawn
-- [ ] Explicit AI FSM (`PATROL/SEARCH/CHASE/ATTACK/EVADE`) with LOS + prop avoidance
+- [x] Explicit AI FSM (`PATROL/SEARCH/CHASE/ATTACK/EVADE`) with LOS + prop avoidance
+      (2026-12-05): ~5.5 Hz terrain/collider sight test, obstacle steering with a hard prop push-out,
+      terrain-following patrol altitude and clamped pitch/bank; ranges were left at their pre-FSM
+      values here and tuned in the arena-scale item below
 - [x] Projectile sweep against terrain, props and enemies; pooled bolts; impact FX (2026-12-03:
       per-frame segment sweep with terrain bisection, prop/enemy/player spheres, pooled bolt meshes,
       pooled scorch decals on terrain and 0.22 s flares on the other hits)
 - [x] Collision damage from impact speed (surface-normal impacts > 8 m/s)
 - [x] Damage direction for bolts, collisions and hazards (`{ kind, amount, angle }` relative to
       heading; HUD arc + side label, `null` angle for floor slams/hazards)
-- [ ] Re-tune engagement radii, bolt speeds, enemy count for 800 m
+- [x] Re-tune engagement radii, bolt speeds, enemy count for 800 m (2026-12-05): sight 200 m, fire
+      110 m, attack exit 135 m, player bolt 165 m/s, enemy bolt 95 m/s, sandbox squad of 4; verified
+      with a 26-check Node harness (state thresholds, bolt speeds, pipper/bolt agreement, kill →
+      respawn, 3-minute sessions) and the build
 - [x] HUD tactical map uses real world coordinates (active arena radius, heading, hostiles, pad)
 - [x] HUD console pass: live compass tape, centred radar pips, hull points/status, drone top-speed
       and agility readouts, live camera chip, responsive tactical map, photo-mode and respawn cards
@@ -381,12 +407,13 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 - [x] HUD lead indicator (2026-12-03) and long-range threat arrows (2026-12-05): contacts beyond
       the 127 m radar disc are pinned to the rim at their true bearing, with a `+N far` footer count
 
-### Phase 3 — Game loop
+### Phase 3 — Game loop — ✅ completed 2026-12-06
 - [x] `WaveManager` with quota and escalation (`src/game/CampaignRun.js`, 2026-12-04): five levels
       per arena, 2–3 waves of 3–5 hostiles, health/speed/damage scaling per level
 - [x] Extraction at the (0,0) beacon after clearing the quota (beacon turns green and arms)
 - [x] Run states `ACTIVE → WAVE_CLEAR → EXTRACT → COMPLETE/FAILED` in HUD (BRIEFING lives on the
-      home screen); three hulls per run
+      home screen; 2026-12-06 added the cyan WAVE CLEAR line and re-verified win/loss in Chrome);
+      three hulls per run
 - [x] Endless survival (2026-12-04): `CampaignRun` with `endless: true`, growing waves, no
       extraction, three-hull limit, 20 coins per kill
 - [x] Garage upgrades and cosmetics (2026-12-04): per-airframe Plating/Weapon Core/Motors (5 levels,
@@ -396,7 +423,7 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 - [x] Best-run records (2026-12-05): campaign clear time per map/level and endless survival time
       per map (kills alongside), persisted in `profile.records` and shown on deploy + result banner
 
-### Phase 4 — Flight feel & juice
+### Phase 4 — Flight feel & juice — safe items complete 2026-12-06; audio/blur deferred
 - [x] Auto-level/ACRO on `G` and altitude hold on `H` (2026-12-05): STAB is the default feel,
       ACRO holds attitude, hold trims to the captured altitude and cancels on throttle input; HUD chips
 - [x] World-look pass (2026-12-01): shader sky with sun disc/halo, terrain slope splatting, macro
@@ -405,7 +432,11 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 - [x] Camera collision against props (done 2026-11-30)
 - [x] Post-processing pass (2026-12-02): HDR bloom on bolts/thrusters/beacon/lava, ACES OutputPass,
       boost speed vignette, 4× MSAA half-float composer target
-- [ ] Rotor/arm tilt, boost trail, speed lines, prop wash, hit shake
+- [x] Rotor/arm tilt, boost trail, speed lines, prop wash, hit shake (2026-12-06): nacelle
+      pitch/roll load tilt from local acceleration + stick input; 160-mote additive boost trail;
+      48-slot speed lines in the `uBoost` grade branch. Prop wash (`utils/downwash.js`) and camera
+      hit shake had already shipped, so this pass added the missing three. Verified in headless
+      Chrome on Verdant at idle, boost and release with zero console errors.
 - [x] Height-fog altitude falloff + firing/damage camera shake (2026-12-02)
 - [x] Camera motion smear (2026-12-02): 8-tap pan + airspeed radial in `MotionBlurShader`
 - [ ] True velocity-buffer motion blur (needs a depth/velocity pipeline and a depth target that
@@ -415,14 +446,20 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 - [x] Camera-centred micro-clutter clipmap (2026-12-02): `utils/clutter.js`, 8 maps opted in
 - [x] Triplanar terrain projection for zero cliff stretching (2026-12-02): `TERRAIN_TRIPLANAR`
       albedo/roughness/normal projection on all nine heightfields; props stay planar
-- [ ] Camera bank roll (3–6°) — blocked by the yaw-only look-at rule until someone flies it and
-      confirms it doesn't invert the feel
+- [x] Camera bank roll (2026-12-06): up to 4° applied after the yaw-only look-at from the airframe
+      roll (gain 0.16, 4/s smoothing); target and heading unchanged, FPV has no bank. Human feel was
+      not judged; the cap keeps the horizon readable
 - [ ] Re-enable audio (explicit request only): rebuild the `EngineSound` wiring, acceleration-driven
       pitch, `playAmbience` + `ambienceTrackId`, rotor rebuild on drone change
-- [ ] Proximity warning chevrons + beep
+- [x] Proximity warning chevrons (2026-12-06): velocity-path terrain march + grid prop test within
+      2.4 s, side-aware chevrons with `TERRAIN`/`OBSTACLE` and distance. The beep is deferred with
+      audio; do not create an `AudioContext` for it while audio is disabled
 
 ### Phase 5 — Performance & structure
-- [ ] Instance culling/LOD and a collider spatial hash before dense maps land
+- [x] Collider spatial hash (2026-12-06): `utils/colliderGrid.js`, built once per map and shared by
+      the drone, camera, bolt sweep, LOS and AI steering. 14–15× faster synthetic queries; jungle
+      (1,408 colliders) verified in Chrome, including a prop push-out and a map switch
+- [ ] Instance culling/LOD before dense maps land
 - [ ] Code-split `three` and lazy-load HUD; DPR and shadow caps; pause on tab hidden
 - [x] Split `App.jsx` into `useWorld` / `useFlightLoop` / `useGameShell` (2026-12-04); `App.jsx`
       is now composition only at 91 lines
