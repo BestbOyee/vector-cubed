@@ -26,7 +26,6 @@ const KEYBINDS = [
   ['↑ ↓', 'PITCH'],
   ['SHIFT', 'BOOST'],
   ['X', 'BRAKE'],
-  ['E', 'PROBE'],
   ['F', 'ABILITY'],
   ['C', 'CAMERA'],
   ['V', 'VISOR'],
@@ -112,13 +111,20 @@ export default function HUD({
 
   // Directional indicator. CombatManager emits one hit per frame; the arrow
   // lingers for 900 ms and a new hit restarts the timer.
+  // A damage event is a single publish at 24 Hz; the indicator outlives it for
+  // 900 ms. Keep those concerns separate: one effect records the hit, the other
+  // owns the expiry timer. Clearing on the next null publish (or cancelling the
+  // timer in that cleanup) either pinned the label forever or made it flash for
+  // one frame.
   useEffect(() => {
-    const event = combatState?.damageEvent;
-    if (!event) return;
-    setDamageIndicator(event);
+    if (combatState?.damageEvent) setDamageIndicator(combatState.damageEvent);
+  }, [combatState?.damageEvent]);
+
+  useEffect(() => {
+    if (!damageIndicator) return;
     const timer = setTimeout(() => setDamageIndicator(null), 900);
     return () => clearTimeout(timer);
-  }, [combatState?.damageEvent]);
+  }, [damageIndicator]);
 
   const getCardinal = (heading) => CARDINALS[Math.round(heading / 45) % 8];
 
@@ -250,7 +256,7 @@ export default function HUD({
       {/* Respawn death screen */}
       {combatState.isDead && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-red-950/70 backdrop-blur-md">
-          <div className="hud-panel w-[min(420px,90vw)] rounded-2xl border-red-500/25 p-8 text-center">
+          <div className="hud-panel hud-cut w-[min(420px,90vw)] border-red-500/30 p-8 text-center">
             <div className="relative mx-auto mb-5 flex h-16 w-16 items-center justify-center">
               <div className="absolute inset-0 rounded-full border border-red-500/30" />
               <div className="absolute inset-0 animate-ping rounded-full border border-red-500/30" />
@@ -317,46 +323,106 @@ export default function HUD({
 
       {!isPhotoMode && (
         <>
-          {/* Central combat crosshair */}
+          {/* Cockpit viewport brackets: a fixed, low-contrast frame that makes
+              the HUD read as one visor rather than four separate cards. */}
+          <div className="pointer-events-none fixed inset-2 z-0">
+            <span className="absolute left-0 top-0 h-8 w-8 border-l-2 border-t-2 border-cyan-400/30" />
+            <span className="absolute right-0 top-0 h-8 w-8 border-r-2 border-t-2 border-cyan-400/30" />
+            <span className="absolute bottom-0 left-0 h-8 w-8 border-b-2 border-l-2 border-cyan-400/30" />
+            <span className="absolute bottom-0 right-0 h-8 w-8 border-b-2 border-r-2 border-cyan-400/30" />
+            <span className="absolute left-1/2 top-0 h-px w-28 -translate-x-1/2 bg-gradient-to-r from-transparent via-cyan-300/30 to-transparent" />
+            <span className="absolute bottom-0 left-1/2 h-px w-28 -translate-x-1/2 bg-gradient-to-r from-transparent via-cyan-300/25 to-transparent" />
+          </div>
+
+          {/* Central combat crosshair: segmented outer rings around the fixed
+              boresight, with the hit marker inside the reticle. */}
           <div className="pointer-events-none absolute left-1/2 top-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center">
             <div
-              className={`relative flex h-16 w-16 items-center justify-center transition-transform duration-150 ${
+              className={`relative flex h-24 w-24 items-center justify-center transition-transform duration-150 ${
                 showHitMarker ? 'scale-110' : 'scale-100'
               }`}
             >
+              <div className="absolute inset-0 rounded-full border border-cyan-400/25" />
+              <div className="hud-reticle-ring absolute inset-1 rounded-full border border-dashed border-cyan-400/35" />
+              <div className="absolute inset-[18px] rounded-full border border-cyan-300/20" />
+
+              {/* Four bright arc segments outside the dashed ring. */}
+              <div className="absolute inset-3 rounded-full border-t-2 border-cyan-300/45" />
+              <div className="absolute inset-3 rotate-90 rounded-full border-t-2 border-cyan-300/45" />
+              <div className="absolute inset-3 rotate-180 rounded-full border-t-2 border-cyan-300/45" />
+              <div className="absolute inset-3 -rotate-90 rounded-full border-t-2 border-cyan-300/45" />
+
               {/* Corner brackets */}
               <div className="absolute left-0 top-0 h-3 w-3 border-l border-t border-cyan-400/60" />
               <div className="absolute right-0 top-0 h-3 w-3 border-r border-t border-cyan-400/60" />
               <div className="absolute bottom-0 left-0 h-3 w-3 border-b border-l border-cyan-400/60" />
               <div className="absolute bottom-0 right-0 h-3 w-3 border-b border-r border-cyan-400/60" />
 
+              {/* Axis ticks */}
+              <div className="absolute left-1/2 top-0 h-2.5 w-px -translate-x-1/2 bg-cyan-300/50" />
+              <div className="absolute bottom-0 left-1/2 h-2.5 w-px -translate-x-1/2 bg-cyan-300/50" />
+              <div className="absolute left-0 top-1/2 h-px w-2.5 -translate-y-1/2 bg-cyan-300/50" />
+              <div className="absolute right-0 top-1/2 h-px w-2.5 -translate-y-1/2 bg-cyan-300/50" />
+
               {/* Reticle */}
-              <div className="absolute h-1.5 w-1.5 rounded-full bg-cyan-300/90 shadow-[0_0_6px_#22d3ee]" />
+              <div className="absolute h-1.5 w-1.5 rounded-full bg-cyan-200 shadow-[0_0_10px_#22d3ee]" />
               <div className="absolute h-px w-4 -translate-y-3 bg-cyan-400/70" />
               <div className="absolute h-px w-4 translate-y-3 bg-cyan-400/70" />
               <div className="absolute h-4 w-px -translate-x-3 bg-cyan-400/70" />
               <div className="absolute h-4 w-px translate-x-3 bg-cyan-400/70" />
+              <div className="absolute -bottom-4 font-mono text-[7px] font-bold tracking-[0.34em] text-cyan-300/40">
+                FCS
+              </div>
 
               {/* Hit confirmation */}
               {showHitMarker && (
                 <>
-                  <div className="hud-hit-ring absolute inset-2 rounded-full border-2 border-red-400" />
+                  <div className="hud-hit-ring absolute inset-6 rounded-full border-2 border-red-400" />
                   <div className="absolute font-mono text-lg font-black text-red-400">✕</div>
                 </>
               )}
             </div>
           </div>
 
-          {/* In-world lead pipper: intercept point for the assisted shot */}
+          {/* Predictive pipper: the intercept point, not the target's body.
+              Amber while acquiring, green once the 6° micro-gimbal can help. */}
           {telemetry.lead && (
             <div
               className="pointer-events-none absolute z-20 -translate-x-1/2 -translate-y-1/2"
               style={{ left: `${telemetry.lead.x}%`, top: `${telemetry.lead.y}%` }}
             >
-              <div className="relative flex h-7 w-7 items-center justify-center">
-                <div className="absolute inset-0 rotate-45 border border-amber-300/80" />
-                <div className="h-1 w-1 rounded-full bg-amber-300 shadow-[0_0_6px_#fcd34d]" />
+              <div
+                className={`relative flex h-10 w-10 items-center justify-center transition-transform duration-100 ${
+                  telemetry.lead.locked
+                    ? 'scale-110 text-emerald-300'
+                    : 'scale-100 text-amber-300'
+                }`}
+              >
+                <div className="absolute inset-0 rounded-full border-2 border-current opacity-90 shadow-[0_0_10px_currentColor]" />
+                <div className="absolute inset-1.5 rounded-full border border-dashed border-current opacity-55" />
+                <div className="absolute left-0 top-0 h-2 w-2 border-l border-t border-current" />
+                <div className="absolute right-0 top-0 h-2 w-2 border-r border-t border-current" />
+                <div className="absolute bottom-0 left-0 h-2 w-2 border-b border-l border-current" />
+                <div className="absolute bottom-0 right-0 h-2 w-2 border-b border-r border-current" />
+                <div className="h-1.5 w-1.5 rotate-45 border border-current bg-gray-950/40" />
+                <div className="absolute -bottom-3.5 font-mono text-[7px] font-black tracking-[0.22em]">
+                  {telemetry.lead.locked ? 'LOCK' : 'LEAD'}
+                </div>
               </div>
+            </div>
+          )}
+
+          {/* Incoming-lock chevron: tracks the hostile currently painting the
+              player with a red aim beam. Direction is relative to the nose. */}
+          {telemetry.incoming && !combatState.isDead && (
+            <div className="pointer-events-none absolute left-1/2 top-1/2 z-30 h-[240px] w-[240px] -translate-x-1/2 -translate-y-1/2">
+              <div
+                className="absolute inset-0 animate-pulse"
+                style={{ transform: `rotate(${telemetry.incoming.angle}deg)` }}
+              >
+                <div className="absolute left-1/2 top-0 h-0 w-0 -translate-x-1/2 border-x-[7px] border-t-[11px] border-x-transparent border-t-red-500 drop-shadow-[0_0_7px_#ef4444]" />
+              </div>
+              <div className="absolute inset-3 rounded-full border border-red-500/10" />
             </div>
           )}
 
@@ -412,7 +478,7 @@ export default function HUD({
           )}
 
           {/* Top center: compass tape */}
-          <div className="hud-panel absolute left-1/2 top-4 z-20 w-[340px] -translate-x-1/2 rounded-xl px-4 pb-1.5 pt-2">
+          <div className="hud-panel hud-cut absolute left-1/2 top-4 z-20 w-[340px] -translate-x-1/2 px-4 pb-1.5 pt-2">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5">
                 <Navigation
@@ -467,12 +533,12 @@ export default function HUD({
           </div>
 
           {/* Left: command / loadout */}
-          <div className="hud-panel absolute left-4 top-4 z-10 w-[300px] overflow-hidden rounded-xl">
+          <div className="hud-panel hud-cut absolute left-4 top-4 z-10 w-[300px] overflow-hidden">
             <div className="flex items-center justify-between px-3.5 pt-3">
               <div className="flex items-center gap-2">
-                <Swords className="h-4 w-4 text-cyan-400" />
-                <span className="font-mono text-[11px] font-black tracking-[0.2em] text-cyan-300">
-                  COMMAND
+                <Swords className="h-4 w-4 text-amber-300" />
+                <span className="font-mono text-[11px] font-black tracking-[0.2em] text-amber-200">
+                  <span className="mr-1 text-amber-400/60">//</span>COMMAND
                 </span>
               </div>
               <div className="flex items-center gap-1">
@@ -736,7 +802,7 @@ export default function HUD({
           {showFullMap &&
             createPortal(
               <div className="pointer-events-none fixed inset-0 z-[60] flex items-center justify-center bg-gray-950/70 p-4 backdrop-blur-md">
-                <div className="hud-panel pointer-events-auto relative flex w-[min(680px,94vw)] flex-col overflow-hidden rounded-2xl">
+                <div className="hud-panel hud-cut pointer-events-auto relative flex w-[min(680px,94vw)] flex-col overflow-hidden">
                   <div className="flex items-center justify-between border-b border-slate-800/80 bg-gradient-to-r from-cyan-950/50 to-blue-950/40 px-4 py-2.5">
                     <div className="flex items-center gap-2">
                       <MapPin className="h-3.5 w-3.5 text-cyan-400" />
@@ -849,10 +915,11 @@ export default function HUD({
             )}
 
           {/* Right: flight systems */}
-          <div className="hud-panel absolute right-4 top-4 z-10 w-[268px] rounded-xl p-3.5">
+          <div className="hud-panel hud-cut absolute right-4 top-4 z-10 w-[268px] p-3.5">
             <div className="flex items-center justify-between border-b border-slate-800/80 pb-2">
-              <span className="flex items-center gap-1.5 font-mono text-[10px] font-black uppercase tracking-[0.16em] text-cyan-300">
-                <Crosshair className="h-3.5 w-3.5" /> Flight Systems
+              <span className="flex items-center gap-1.5 font-mono text-[10px] font-black uppercase tracking-[0.16em] text-amber-200">
+                <Crosshair className="h-3.5 w-3.5 text-amber-300" />
+                <span className="text-amber-400/60">//</span>Flight Systems
               </span>
               <span className="rounded border border-slate-700/70 bg-slate-800/50 px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-300">
                 {cameraMode}
@@ -948,7 +1015,7 @@ export default function HUD({
           </div>
 
           {/* Bottom right: proximity radar */}
-          <div className="hud-panel absolute bottom-4 right-4 z-10 rounded-xl p-2.5">
+          <div className="hud-panel hud-cut absolute bottom-4 right-4 z-10 p-2.5">
             <div className="mb-2 flex items-center justify-between gap-3">
               <span className="flex items-center gap-1.5 font-mono text-[9px] font-black uppercase tracking-[0.18em] text-cyan-300">
                 <Radar className="h-3 w-3" /> Radar
@@ -1049,7 +1116,7 @@ export default function HUD({
           </div>
 
           {/* Bottom center: compact keybind strip */}
-          <div className="hud-panel absolute bottom-4 left-1/2 z-10 hidden -translate-x-1/2 items-center rounded-lg px-1.5 py-2 xl:flex">
+          <div className="hud-panel hud-cut absolute bottom-4 left-1/2 z-10 hidden -translate-x-1/2 items-center px-1.5 py-2 xl:flex">
             {KEYBINDS.map(([key, label]) => (
               <div
                 key={key}

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { DronePhysics } from '../physics/DronePhysics';
-import { ProbeManager } from '../physics/ProbeManager';
 import { CombatManager } from '../physics/CombatManager';
 import { AbilityManager } from '../game/AbilityManager';
 import { skinColor } from '../game/upgrades';
@@ -17,6 +16,8 @@ import { generateCarbonWeave, generateRotorBlurTexture } from '../utils/procedur
 import { createGroundClutter } from '../utils/clutter';
 import { createRotorDownwash } from '../utils/downwash';
 import { createBoostTrail } from '../utils/boostTrail';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
@@ -607,16 +608,13 @@ export function useWorld({
       : null;
     if (downwash) scene.add(downwash.points);
 
-    // 6. Physics, Probe & Combat Manager Systems
+    // 6. Physics & Combat Manager Systems
     const physics = new DronePhysics(airframe);
     physics.gravityScale = selectedMap.gravityScale ?? 1.0;
     physics.getGroundHeight = groundGetHeightAt;
     physics.arenaRadius = activeMapModule.arenaRadius ?? 390;
     // One broadphase for the drone, camera and combat: built with the map.
     physics.setPropColliders(activeMapBuilt.colliders);
-    const probeManager = new ProbeManager(scene, {
-      getGroundHeight: groundGetHeightAt,
-    });
     const combatManager = new CombatManager(scene, {
       hazardZones,
       getGroundHeight: groundGetHeightAt,
@@ -671,10 +669,120 @@ export function useWorld({
         );
     };
 
+    // Secondary airframe materials: matte structural carbon, a dark canopy,
+    // and an emissive trim that feeds the bloom pass without a light.
+    const darkMat = new THREE.MeshStandardMaterial({
+      color: '#0b141f',
+      metalness: 0.72,
+      roughness: 0.3,
+    });
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: '#08131f',
+      metalness: 0.9,
+      roughness: 0.12,
+      emissive: new THREE.Color('#0e7490'),
+      emissiveIntensity: 0.18,
+    });
+    const trimMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#22d3ee').multiplyScalar(1.7),
+    });
+
     const hubWidth = selectedDrone.rotorCount > 6 ? 2.0 : (selectedDrone.rotorCount > 4 ? 1.6 : 1.8);
-    const hub = new THREE.Mesh(new THREE.BoxGeometry(hubWidth, 0.35, 1.0), bodyMat);
-    hub.castShadow = true;
-    droneGroup.add(hub);
+
+    // Layered chassis: rounded hull, tapered nose, canopy, belly plate and tail.
+    // Each layer is a separate rounded box so the silhouette reads as an
+    // airframe rather than a single slab, while keeping the collision hull at
+    // the centre of the drone unchanged.
+    const hull = new THREE.Mesh(
+      new RoundedBoxGeometry(hubWidth, 0.34, 1.05, 2, 0.08),
+      bodyMat
+    );
+    hull.position.y = 0.02;
+
+    const nose = new THREE.Mesh(
+      new RoundedBoxGeometry(hubWidth * 0.54, 0.25, 0.56, 2, 0.07),
+      bodyMat
+    );
+    nose.position.set(0, -0.01, 0.62);
+
+    const canopy = new THREE.Mesh(
+      new RoundedBoxGeometry(hubWidth * 0.58, 0.17, 0.54, 3, 0.075),
+      glassMat
+    );
+    canopy.position.set(0, 0.23, 0.02);
+
+    const belly = new THREE.Mesh(
+      new RoundedBoxGeometry(hubWidth * 0.7, 0.09, 0.86, 2, 0.03),
+      darkMat
+    );
+    belly.position.set(0, -0.2, -0.02);
+
+    const tail = new THREE.Mesh(
+      new RoundedBoxGeometry(hubWidth * 0.92, 0.15, 0.34, 2, 0.05),
+      bodyMat
+    );
+    tail.position.set(0, 0.01, -0.63);
+
+    const intakeGeo = new RoundedBoxGeometry(0.2, 0.24, 0.62, 2, 0.05);
+    const intakeL = new THREE.Mesh(intakeGeo, darkMat);
+    intakeL.position.set(hubWidth / 2 + 0.07, -0.02, -0.16);
+    const intakeR = new THREE.Mesh(intakeGeo, darkMat);
+    intakeR.position.set(-hubWidth / 2 - 0.07, -0.02, -0.16);
+
+    [hull, nose, canopy, belly, tail, intakeL, intakeR].forEach((part) => {
+      part.castShadow = true;
+      droneGroup.add(part);
+    });
+
+    // Side light bars and a nose chevron. Thin basic-material strips: they are
+    // the only chassis parts that glow, so the paint and carbon stay readable.
+    const sideTrimGeo = new THREE.BoxGeometry(0.018, 0.028, 0.62);
+    for (const side of [-1, 1]) {
+      const strip = new THREE.Mesh(sideTrimGeo, trimMat);
+      strip.position.set(side * (hubWidth / 2 + 0.012), 0.09, 0.02);
+      droneGroup.add(strip);
+    }
+    const chevronGeo = new THREE.BoxGeometry(0.34, 0.016, 0.03);
+    for (const side of [-1, 1]) {
+      const chevron = new THREE.Mesh(chevronGeo, trimMat);
+      chevron.position.set(side * 0.17, 0.12, 0.79);
+      chevron.rotation.y = side * -0.35;
+      droneGroup.add(chevron);
+    }
+
+    // Landing gear: two skids on four canted struts. They sit outside the
+    // collision sphere, so this is silhouette-only detail.
+    const railGeo = new RoundedBoxGeometry(0.07, 0.05, 1.0, 2, 0.02);
+    const strutGeo = new THREE.CylinderGeometry(0.02, 0.03, 0.32, 6);
+    for (const side of [-1, 1]) {
+      const rail = new THREE.Mesh(railGeo, darkMat);
+      rail.position.set(side * 0.66, -0.5, -0.02);
+      rail.castShadow = true;
+      droneGroup.add(rail);
+
+      for (const z of [-0.3, 0.3]) {
+        const strut = new THREE.Mesh(strutGeo, darkMat);
+        strut.position.set(side * 0.55, -0.34, z);
+        strut.rotation.z = -side * 0.28;
+        droneGroup.add(strut);
+      }
+    }
+
+    // Belly beacon: a soft cyan pool under the hull, visible in chase view.
+    const bellyGlow = new THREE.Mesh(
+      new THREE.CircleGeometry(0.16, 18),
+      new THREE.MeshBasicMaterial({
+        color: trimMat.color,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+      })
+    );
+    bellyGlow.rotation.x = Math.PI / 2;
+    bellyGlow.position.y = -0.255;
+    droneGroup.add(bellyGlow);
 
     const bladeMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.5, roughness: 0.4 });
     // Shared blur material: one opacity change fades every disc on the frame.
@@ -713,14 +821,18 @@ export function useWorld({
     }
 
     const bladeLength = rotorCount > 6 ? 1.2 : 1.6;
-    const bladeGeo = new THREE.BoxGeometry(bladeLength, 0.04, 0.22);
+    // Crossed blades read as a spinning rotor at rest; one merged geometry
+    // keeps each rotor a single draw call.
+    const bladeGeo = mergeGeometries([
+      new THREE.BoxGeometry(bladeLength, 0.035, 0.2),
+      new THREE.BoxGeometry(0.2, 0.035, bladeLength),
+    ]);
     const blurGeo = new THREE.CircleGeometry(bladeLength * 0.56, 28);
     const heatGeo = new THREE.CircleGeometry(0.2, 14);
     heatGeo.rotateX(-Math.PI / 2);
 
     motorOffsets.forEach((pos) => {
       const dist = Math.hypot(pos.x, pos.z);
-      const angle = Math.atan2(pos.x, pos.z);
 
       // One pivot per motor, so the arm can flex under load without the rotor
       // drifting off its mount.
@@ -729,19 +841,40 @@ export function useWorld({
       droneGroup.add(nacelle);
       nacelles.push(nacelle);
 
-      const armGeo = new THREE.CylinderGeometry(0.06, 0.06, dist, 8);
+      // Flat carbon arm with an inset light bar, rather than a round tube.
+      const armGeo = new RoundedBoxGeometry(dist - 0.12, 0.11, 0.22, 2, 0.045);
       const arm = new THREE.Mesh(armGeo, bodyMat);
       arm.position.set(pos.x / 2, 0, pos.z / 2);
-      arm.rotation.x = Math.PI / 2;
-      arm.rotation.z = -angle;
+      arm.rotation.y = Math.atan2(-pos.z, pos.x);
       arm.castShadow = true;
       nacelle.add(arm);
 
-      const motorMountGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.15, 12);
-      const motorMount = new THREE.Mesh(motorMountGeo, bodyMat);
-      motorMount.position.set(pos.x, 0.05, pos.z);
+      const armTrim = new THREE.Mesh(
+        new THREE.BoxGeometry(dist * 0.72, 0.012, 0.035),
+        trimMat
+      );
+      armTrim.position.y = 0.065;
+      arm.add(armTrim);
+
+      // Tapered motor can with a paint collar and a cyan trim ring under the blade.
+      const motorMountGeo = new THREE.CylinderGeometry(0.23, 0.19, 0.2, 12);
+      const motorMount = new THREE.Mesh(motorMountGeo, darkMat);
+      motorMount.position.set(pos.x, 0.04, pos.z);
       motorMount.castShadow = true;
       nacelle.add(motorMount);
+
+      const collar = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.255, 0.235, 0.06, 12),
+        bodyMat
+      );
+      collar.position.set(pos.x, 0.1, pos.z);
+      collar.castShadow = true;
+      nacelle.add(collar);
+
+      const trimRing = new THREE.Mesh(new THREE.TorusGeometry(0.205, 0.014, 6, 24), trimMat);
+      trimRing.rotation.x = Math.PI / 2;
+      trimRing.position.set(pos.x, 0.14, pos.z);
+      nacelle.add(trimRing);
 
       const rotor = new THREE.Mesh(bladeGeo, bladeMat);
       rotor.position.set(pos.x, 0.18, pos.z);
@@ -754,7 +887,7 @@ export function useWorld({
       const blur = new THREE.Mesh(blurGeo, blurMat);
       blur.name = 'rotor-blur';
       blur.rotation.x = -Math.PI / 2;
-      blur.position.set(pos.x, 0.205, pos.z);
+      blur.position.set(pos.x, 0.215, pos.z);
       nacelle.add(blur);
 
       // Motor heat: an additive disc under the blade. Its colour is driven per
@@ -770,7 +903,7 @@ export function useWorld({
         })
       );
       heat.name = 'motor-heat';
-      heat.position.set(pos.x, 0.145, pos.z);
+      heat.position.set(pos.x, 0.16, pos.z);
       nacelle.add(heat);
       heatMeshes.push(heat);
 
@@ -799,7 +932,7 @@ export function useWorld({
     // rotates, so the yaw-only chase look-at is untouched.
     const gimbal = new THREE.Group();
     gimbal.name = 'sensor-gimbal';
-    gimbal.position.set(0, 0.02, 0.52);
+    gimbal.position.set(0, -0.2, 0.6);
     const pod = new THREE.Mesh(
       new THREE.SphereGeometry(0.16, 14, 10),
       new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.7, roughness: 0.35 })
@@ -930,9 +1063,6 @@ export function useWorld({
         combatManager.firePlayerLaser(physics.position, physics.rotation, physics.velocity);
         addShake(0.12);
       }
-      if (e.code === 'KeyE') {
-        probeManager.ejectProbe(physics.position, physics.velocity, physics.rotation, 18);
-      }
       if (e.code === 'KeyF') {
         abilityManager.trigger();
       }
@@ -955,7 +1085,7 @@ export function useWorld({
       aoSize, skyDome, environment, csm, baseExposure,
       activeMapModule, activeMapBuilt, hazardZones,
       groundGetHeightAt, particleField, cloudLayer, valleyMist, clutter, downwash,
-      physics, probeManager, combatManager, abilityManager,
+      physics, combatManager, abilityManager,
       droneGroup, rotors, blurMat, heatMeshes, nacelles, gimbal,
       thrusterMat, thrusters, boostTrail, strobeMat, muzzleArmMat, beaconMat,
       rotorCount, heatEnabled, heatSources, heatVectors,

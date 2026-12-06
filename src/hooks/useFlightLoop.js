@@ -125,7 +125,7 @@ export function useFlightLoop({
       scene, camera, renderer, composer, motionBlurPass, gradePass, visionPass,
       skyDome, csm, baseExposure, activeMapBuilt, groundGetHeightAt,
       particleField, cloudLayer, valleyMist, clutter, downwash,
-      physics, probeManager, combatManager, abilityManager,
+      physics, combatManager, abilityManager,
       droneGroup, rotors, blurMat, heatMeshes, nacelles, gimbal,
       thrusterMat, thrusters, boostTrail, strobeMat, muzzleArmMat, beaconMat,
       heatEnabled, heatSources, heatVectors,
@@ -237,6 +237,15 @@ export function useFlightLoop({
     let armPitch = 0;
     let armRoll = 0;
     let previousYaw = physics.rotation.y;
+    // The HUD does not need 60 Hz React commits: 24 Hz keeps numbers and the
+    // radar readable while cutting the reconciliation work by ~60 %. Hit and
+    // damage flags are latched below so a 1-frame event cannot fall between
+    // publishes.
+    const HUD_PUBLISH_INTERVAL = 1 / 24;
+    let hudPublishIn = HUD_PUBLISH_INTERVAL;
+    let hudHitMarker = false;
+    let hudPlayerHit = false;
+    let hudDamageEvent = null;
     let gimbalYaw = 0;
     let gimbalPitch = 0;
     const localVelocity = new THREE.Vector3();
@@ -253,6 +262,7 @@ export function useFlightLoop({
     const leadNdc = new THREE.Vector3();
     const proximityNear = [];
     const proximityDir = new THREE.Vector3();
+    let menuFrame = false;
 
     const animate = () => {
       // A world rebuild tears the scene down before the next effect starts;
@@ -262,8 +272,12 @@ export function useFlightLoop({
       const delta = Math.min(clock.getDelta(), 0.1);
 
       // The menu is a live backdrop: the scene keeps rendering but physics,
-      // combat and the run clock are frozen underneath it.
+      // combat and the run clock are frozen underneath it. Render it at half
+      // rate — half the GPU heat while browsing, and the still camera does not
+      // make the 30 fps obvious.
       if (screenRef.current !== 'game') {
+        menuFrame = !menuFrame;
+        if (!menuFrame) return;
         skyDome.update(clock.getElapsedTime());
         composer.render(delta);
         return;
@@ -282,7 +296,6 @@ export function useFlightLoop({
         collisionImpactNormal,
         physics.rotation.y
       );
-      probeManager.update(delta);
       abilityManager.update(delta);
       const combatEvents = combatManager.update(delta, physics);
 
@@ -335,6 +348,12 @@ export function useFlightLoop({
 
       if (collisionHit) addShake(0.7);
       if (combatEvents.playerHitRegistered) addShake(0.45);
+
+      if (combatEvents.hitRegistered) hudHitMarker = true;
+      if (combatEvents.playerHitRegistered || combatEvents.hazardHit || collisionHit) {
+        hudPlayerHit = true;
+      }
+      if (combatEvents.damageEvent) hudDamageEvent = combatEvents.damageEvent;
 
       droneGroup.visible = !combatManager.isPlayerDead;
       droneGroup.position.copy(physics.position);
@@ -688,67 +707,78 @@ export function useFlightLoop({
         radial.value = 0;
       }
 
-      let headingDeg = Math.round((-physics.rotation.y * (180 / Math.PI)) % 360);
-      if (headingDeg < 0) headingDeg += 360;
+      hudPublishIn += delta;
+      if (hudPublishIn >= HUD_PUBLISH_INTERVAL) {
+        hudPublishIn %= HUD_PUBLISH_INTERVAL;
 
-      // In-world lead pipper: project the intercept point so the HUD marker sits
-      // on the spot the bolt would actually cross, not on the target.
-      let leadPipper = null;
-      if (!combatManager.isPlayerDead) {
-        const solution = combatManager.getLeadSolution(physics.position, physics.rotation, delta);
-        if (solution) {
-          camera.updateMatrixWorld();
-          leadView.copy(solution.point).applyMatrix4(camera.matrixWorldInverse);
-          if (leadView.z < -2) {
-            leadNdc.copy(solution.point).project(camera);
-            if (Math.abs(leadNdc.x) < 1.02 && Math.abs(leadNdc.y) < 1.02) {
-              leadPipper = {
-                x: (leadNdc.x + 1) * 50,
-                y: (1 - leadNdc.y) * 50,
-                time: solution.time,
-              };
+        let headingDeg = Math.round((-physics.rotation.y * (180 / Math.PI)) % 360);
+        if (headingDeg < 0) headingDeg += 360;
+
+        // In-world lead pipper: project the intercept point so the HUD marker
+        // sits on the spot the bolt would actually cross, not on the target.
+        let leadPipper = null;
+        if (!combatManager.isPlayerDead) {
+          const solution = combatManager.getLeadSolution(physics.position, physics.rotation, physics.velocity);
+          if (solution) {
+            camera.updateMatrixWorld();
+            leadView.copy(solution.point).applyMatrix4(camera.matrixWorldInverse);
+            if (leadView.z < -2) {
+              leadNdc.copy(solution.point).project(camera);
+              if (Math.abs(leadNdc.x) < 1.02 && Math.abs(leadNdc.y) < 1.02) {
+                leadPipper = {
+                  x: (leadNdc.x + 1) * 50,
+                  y: (1 - leadNdc.y) * 50,
+                  time: solution.time,
+                  locked: solution.locked,
+                };
+              }
             }
           }
         }
+
+        const proximity = evaluateProximity(
+          physics.position,
+          physics.velocity,
+          groundGetHeightAt,
+          physics.colliderGrid,
+          physics.propColliders,
+          proximityNear,
+          proximityDir
+        );
+
+        setTelemetry({
+          lead: leadPipper,
+          incoming: combatManager.getIncomingWarning(physics.position, physics.rotation.y),
+          proximity,
+          altitude: physics.position.y.toFixed(1),
+          speed: physics.velocity.length().toFixed(1),
+          throttle: Math.round(physics.throttle * 100),
+          heading: headingDeg,
+          position: { x: physics.position.x, z: physics.position.z },
+          rotationY: physics.rotation.y,
+          arenaRadius: physics.arenaRadius,
+          stabilized: physics.autoLevel,
+          altitudeHold: physics.altitudeHold,
+        });
+
+        setCombatState({
+          health: combatManager.playerHealth,
+          maxHealth: combatManager.playerMaxHealth,
+          kills: combatManager.kills,
+          score: combatManager.score,
+          isDead: combatManager.isPlayerDead,
+          respawnCountdown: combatEvents.respawnCountdown,
+          hitMarker: hudHitMarker,
+          playerDamageFlash: hudPlayerHit,
+          damageEvent: hudDamageEvent,
+          radarEnemies: combatManager.getRadarEnemies(),
+          ability: abilityManager.snapshot()
+        });
+
+        hudHitMarker = false;
+        hudPlayerHit = false;
+        hudDamageEvent = null;
       }
-
-      const proximity = evaluateProximity(
-        physics.position,
-        physics.velocity,
-        groundGetHeightAt,
-        physics.colliderGrid,
-        physics.propColliders,
-        proximityNear,
-        proximityDir
-      );
-
-      setTelemetry({
-        lead: leadPipper,
-        proximity,
-        altitude: physics.position.y.toFixed(1),
-        speed: physics.velocity.length().toFixed(1),
-        throttle: Math.round(physics.throttle * 100),
-        heading: headingDeg,
-        position: { x: physics.position.x, z: physics.position.z },
-        rotationY: physics.rotation.y,
-        arenaRadius: physics.arenaRadius,
-        stabilized: physics.autoLevel,
-        altitudeHold: physics.altitudeHold,
-      });
-
-      setCombatState({
-        health: combatManager.playerHealth,
-        maxHealth: combatManager.playerMaxHealth,
-        kills: combatManager.kills,
-        score: combatManager.score,
-        isDead: combatManager.isPlayerDead,
-        respawnCountdown: combatEvents.respawnCountdown,
-        hitMarker: combatEvents.hitRegistered,
-        playerDamageFlash: combatEvents.playerHitRegistered || combatEvents.hazardHit || collisionHit,
-        damageEvent: combatEvents.damageEvent,
-        radarEnemies: combatManager.getRadarEnemies(),
-        ability: abilityManager.snapshot()
-      });
 
       // Project the lava channel for the heat-haze mask. The camera is final by
       // now; `project` needs its matrices current this frame.

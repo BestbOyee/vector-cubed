@@ -81,6 +81,26 @@ const AI_HULL_RADIUS = 3.0;
 const AI_AVOID_RADIUS = 16;
 const AI_AVOID_VERTICAL = 8;
 
+// Combat feel: the lead pipper is shown in a 24° acquisition cone, but the
+// micro-gimbal only bends a shot once the *lead point* is within 6° of the
+// nose. That keeps aiming a skill instead of a 24° auto-snap.
+const ASSIST_RANGE = 115;
+const LEAD_CONE_RAD = THREE.MathUtils.degToRad(24);
+const AIM_ASSIST_RAD = THREE.MathUtils.degToRad(6);
+// Every hostile paints the player for 1.2 s before a burst. The beam tracks
+// the current position, so banking out of it leaves the volley behind.
+const AIM_TELEGRAPH_TIME = 1.2;
+const AIM_BEAM_RADIUS = 0.016;
+const AIM_BEAM_OPACITY = 0.16;
+// Death spiral: the stabiliser is killed, gravity takes over and the hull
+// burns until it hits terrain/props or the timeout. The explosion happens on
+// impact, not at the moment health reaches zero.
+const DEATH_FALL_GRAVITY = 13.5;
+const DEATH_MAX_TIME = 6.0;
+const DEATH_SMOKE_INTERVAL = 0.1;
+const DEATH_MIN_SPIN = 4.5;
+const DEATH_MAX_SPIN = 11.0;
+
 // Impact reactions are pooled: one world-space quad per slot, aged in the
 // shader from a spawn timestamp, so a hit only writes a few vertices and the
 // per-frame cost is one uniform update.
@@ -845,6 +865,19 @@ export class CombatManager {
       });
     }
 
+    // Aim telegraph: one shared thin cylinder per hostile, additive red. The
+    // geometry is unit-height along Y so a beam only writes position, quaternion
+    // and a Y scale each frame; no per-frame allocation.
+    this.aimBeamGeo = new THREE.CylinderGeometry(1, 1, 1, 6, 1, true);
+    this.aimBeamMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#ef4444').multiplyScalar(1.6),
+      transparent: true,
+      opacity: AIM_BEAM_OPACITY,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+
     this.explosions = [];
     this.enemies = [];
     this.initEnemies();
@@ -902,6 +935,34 @@ export class CombatManager {
     droneGroup.position.copy(pos);
     this.scene.add(droneGroup);
 
+    const aimBeam = new THREE.Mesh(this.aimBeamGeo, this.aimBeamMat);
+    aimBeam.visible = false;
+    aimBeam.frustumCulled = false;
+    aimBeam.renderOrder = 4;
+    this.scene.add(aimBeam);
+
+    // Death fire is parented to the hull so it follows the tumble for free.
+    // One material per hostile keeps the flicker independent; five drones is a
+    // trivial material count and the texture is shared.
+    const deathFire = new THREE.Sprite(
+      new THREE.SpriteMaterial({
+        map: this.explosionSprite,
+        color: new THREE.Color('#fb923c').multiplyScalar(1.6),
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        // The sprite sits inside the hull; without this the chassis hides the
+        // flame from most chase angles.
+        depthTest: false,
+      })
+    );
+    deathFire.position.set(0, 0.42, 0);
+    deathFire.scale.setScalar(4.0);
+    deathFire.renderOrder = 5;
+    deathFire.visible = false;
+    droneGroup.add(deathFire);
+
     return {
       id: index,
       mesh: droneGroup,
@@ -915,6 +976,18 @@ export class CombatManager {
       hitRadius: isBoss ? BOSS_HIT_RADIUS : ENEMY_HIT_RADIUS,
       health: isBoss ? BOSS_HEALTH : 60,
       maxHealth: isBoss ? BOSS_HEALTH : 60,
+      // Measured each frame from actual displacement; the lead solver uses it
+      // directly instead of inventing a dt at the moment of firing.
+      _prevPos: pos.clone(),
+      // Aim telegraph and death-spiral state. Both are reset on revive.
+      aimBeam,
+      deathFire,
+      telegraphTimer: 0,
+      dying: false,
+      deathTimer: 0,
+      deathSmokeTimer: 0,
+      deathVelocity: new THREE.Vector3(),
+      deathSpin: new THREE.Vector3(),
       bossOrbitDir: Math.random() < 0.5 ? -1 : 1,
       bossBob: Math.random() * Math.PI * 2,
       bossEnraged: false,
@@ -966,7 +1039,11 @@ export class CombatManager {
 
   clearEnemies() {
     for (const enemy of this.enemies) {
+      if (enemy.dying) this._detonateEnemy(enemy);
       enemy.isDead = true;
+      enemy.dying = false;
+      enemy.deathFire.visible = false;
+      this._cancelTelegraph(enemy);
       enemy.respawnTimer = Infinity;
       enemy.mesh.visible = false;
     }
@@ -1006,19 +1083,28 @@ export class CombatManager {
 
     for (const enemy of this.enemies) {
       if (!enemy.isBoss) continue;
+      if (enemy.dying) this._detonateEnemy(enemy);
       enemy.isDead = true;
+      enemy.dying = false;
+      enemy.deathFire.visible = false;
+      this._cancelTelegraph(enemy);
       enemy.respawnTimer = Infinity;
       enemy.mesh.visible = false;
     }
 
     hostiles.forEach((enemy, index) => {
       if (index >= count) {
+        if (enemy.dying) this._detonateEnemy(enemy);
         enemy.isDead = true;
+        enemy.dying = false;
+        enemy.deathFire.visible = false;
+        this._cancelTelegraph(enemy);
         enemy.respawnTimer = Infinity;
         enemy.mesh.visible = false;
         return;
       }
       const pos = spawns[index] ?? spawns[0] ?? origin;
+      if (enemy.dying) this._detonateEnemy(enemy);
       enemy.isDead = false;
       enemy.health = health;
       enemy.maxHealth = health;
@@ -1132,12 +1218,21 @@ export class CombatManager {
 
     for (const enemy of this.enemies) {
       if (enemy === boss) continue;
+      if (enemy.dying) this._detonateEnemy(enemy);
+      this._cancelTelegraph(enemy);
       enemy.isDead = true;
+      enemy.dying = false;
+      enemy.deathFire.visible = false;
       enemy.respawnTimer = Infinity;
       enemy.mesh.visible = false;
     }
 
     boss.isDead = false;
+    boss.dying = false;
+    boss.deathTimer = 0;
+    boss.deathSmokeTimer = 0;
+    boss.deathFire.visible = false;
+    this._cancelTelegraph(boss);
     boss.health = health;
     boss.maxHealth = health;
     boss.hitRadius = BOSS_HIT_RADIUS;
@@ -1151,7 +1246,10 @@ export class CombatManager {
     boss.respawnTimer = Infinity;
     boss.position.copy(spawn);
     boss.patrolCenter.copy(spawn);
+    boss._prevPos.copy(spawn);
+    boss.velocity.set(0, 0, 0);
     boss.mesh.position.copy(spawn);
+    boss.mesh.rotation.set(0, 0, 0);
     boss.mesh.scale.setScalar(BOSS_MESH_SCALE);
     boss.mesh.visible = true;
   }
@@ -1190,7 +1288,7 @@ export class CombatManager {
   }
 
   // ------------------------------------------------------------
-  // Fire Player Laser — nose-fixed, with forgiving aim-assist
+  // Fire Player Laser — nose-fixed, with a 6° micro-gimbal
   // ------------------------------------------------------------
   firePlayerLaser(playerPos, playerRot, playerVel) {
     if (this.isPlayerDead || this.laserCooldown > 0) return false;
@@ -1198,29 +1296,15 @@ export class CombatManager {
     const forwardDir = new THREE.Vector3(0, 0, 1).applyEuler(playerRot).normalize();
     const spawnPos = playerPos.clone().add(forwardDir.clone().multiplyScalar(1.2));
 
-    // Aim Assist: snap toward nearest enemy within a forgiving cone
-    const ASSIST_CONE_RAD = THREE.MathUtils.degToRad(24);
-    const ASSIST_MAX_RANGE = 115;
+    // Micro-gimbal: only bend the bolt toward the *intercept point* once the
+    // lead pipper is inside 6° of the nose. Outside that, the shot is straight
+    // out of the nose, so centring the target is still the player's job.
+    const solution = this.getLeadSolution(playerPos, playerRot, playerVel);
     let fireDir = forwardDir.clone();
-    let bestAngle = ASSIST_CONE_RAD;
-    let bestEnemy = null;
-
-    for (const enemy of this.enemies) {
-      if (enemy.isDead) continue;
-      const toEnemy = new THREE.Vector3().subVectors(enemy.position, spawnPos);
-      const dist = toEnemy.length();
-      if (dist > ASSIST_MAX_RANGE) continue;
-      toEnemy.normalize();
-      const angle = forwardDir.angleTo(toEnemy);
-      if (angle < bestAngle) {
-        bestAngle = angle;
-        bestEnemy = enemy;
-      }
+    if (solution?.locked) {
+      fireDir = solution.point.clone().sub(spawnPos).normalize();
     }
-
-    if (bestEnemy) {
-      fireDir = new THREE.Vector3().subVectors(bestEnemy.position, spawnPos).normalize();
-    }
+    this.lastShotAssisted = Boolean(solution?.locked);
 
     const boltVel = fireDir.multiplyScalar(this.playerWeapon.speed).add(playerVel.clone().multiplyScalar(0.3));
 
@@ -1244,72 +1328,64 @@ export class CombatManager {
   }
 
   /**
-   * Lead solution for the in-world pipper. Uses the same 24° / 115 m assist
-   * window as `firePlayerLaser`, so the marker and the snap agree, then solves
-   * the intercept for a bolt at `playerLaserSpeed` against the target's measured
-   * velocity. Returns null when nothing is in the assist cone.
+   * Predictive lead solution for the HUD pipper and the 6° micro-gimbal.
+   * Acquisition uses a 24° cone so an off-centre target still shows a lead
+   * marker; `locked` only turns true when that lead point is within 6° of the
+   * nose. Enemy velocity is measured once per update (see the AI pass).
    */
-  getLeadSolution(playerPos, playerRot, delta = 0.016) {
+  getLeadSolution(playerPos, playerRot, playerVel = null) {
     const forwardDir = new THREE.Vector3(0, 0, 1).applyEuler(playerRot).normalize();
-    const ASSIST_CONE_RAD = THREE.MathUtils.degToRad(24);
-    const ASSIST_MAX_RANGE = 115;
-    const dt = Math.max(delta, 1e-3);
-
-    for (const enemy of this.enemies) {
-      if (!enemy._leadPrev) enemy._leadPrev = enemy.position.clone();
-    }
+    // Bolts inherit 30 % of the player's velocity, so the intercept must solve
+    // against the target's velocity *relative to that carry*.
+    const inherit = playerVel ? playerVel.clone().multiplyScalar(0.3) : new THREE.Vector3();
 
     let best = null;
-    let bestAngle = ASSIST_CONE_RAD;
+    let bestAngle = LEAD_CONE_RAD;
     for (const enemy of this.enemies) {
       if (enemy.isDead) continue;
       const toEnemy = new THREE.Vector3().subVectors(enemy.position, playerPos);
       const dist = toEnemy.length();
-      if (dist > ASSIST_MAX_RANGE || dist < 6) continue;
+      if (dist > ASSIST_RANGE || dist < 6) continue;
       const angle = forwardDir.angleTo(toEnemy.normalize());
       if (angle < bestAngle) {
         bestAngle = angle;
         best = enemy;
       }
     }
+    if (!best) return null;
 
-    let solution = null;
-    if (best) {
-      // Enemy AI moves the position directly, so velocity is measured here
-      // rather than trusted from a field nothing writes to.
-      const rel = best.position.clone().sub(playerPos);
-      const relVel = best.position.clone().sub(best._leadPrev).divideScalar(dt);
-      const speed = this.playerLaserSpeed;
-      const a = relVel.lengthSq() - speed * speed;
-      const b = 2 * rel.dot(relVel);
-      const c = rel.lengthSq();
-      let time = -1;
+    const rel = best.position.clone().sub(playerPos);
+    const relVel = best.velocity.clone().sub(inherit);
+    const speed = this.playerLaserSpeed;
+    const a = relVel.lengthSq() - speed * speed;
+    const b = 2 * rel.dot(relVel);
+    const c = rel.lengthSq();
+    let time = -1;
 
-      if (Math.abs(a) < 1e-4) {
-        if (Math.abs(b) > 1e-6) time = -c / b;
-      } else {
-        const disc = b * b - 4 * a * c;
-        if (disc >= 0) {
-          const root = Math.sqrt(disc);
-          const t1 = (-b - root) / (2 * a);
-          const t2 = (-b + root) / (2 * a);
-          const positive = [t1, t2].filter((t) => t > 0.02).sort((x, y) => x - y);
-          time = positive.length ? positive[0] : -1;
-        }
-      }
-
-      if (time > 0 && Number.isFinite(time)) {
-        solution = {
-          point: playerPos.clone().add(rel).addScaledVector(relVel, time),
-          time,
-          enemy: best,
-          distance: rel.length(),
-        };
+    if (Math.abs(a) < 1e-4) {
+      if (Math.abs(b) > 1e-6) time = -c / b;
+    } else {
+      const disc = b * b - 4 * a * c;
+      if (disc >= 0) {
+        const root = Math.sqrt(disc);
+        const t1 = (-b - root) / (2 * a);
+        const t2 = (-b + root) / (2 * a);
+        const positive = [t1, t2].filter((t) => t > 0.02).sort((x, y) => x - y);
+        time = positive.length ? positive[0] : -1;
       }
     }
+    if (!(time > 0) || !Number.isFinite(time)) return null;
 
-    for (const enemy of this.enemies) enemy._leadPrev.copy(enemy.position);
-    return solution;
+    const point = playerPos.clone().add(rel).addScaledVector(best.velocity, time);
+    const leadAngle = forwardDir.angleTo(point.clone().sub(playerPos).normalize());
+    return {
+      point,
+      time,
+      enemy: best,
+      distance: rel.length(),
+      angle: leadAngle,
+      locked: leadAngle <= AIM_ASSIST_RAD,
+    };
   }
 
   _spawnMuzzleFlash(spawnPos, boltVel) {
@@ -1617,8 +1693,8 @@ export class CombatManager {
     this._spawnDeathSmoke(pos);
   }
 
-  _spawnDeathSmoke(pos) {
-    for (let i = 0; i < 4; i++) {
+  _spawnDeathSmoke(pos, count = 4) {
+    for (let i = 0; i < count; i++) {
       const slot = this.smokeCursor;
       this.smokeCursor = (slot + 1) % SMOKE_PUFF_COUNT;
       const base = slot * 4;
@@ -1878,23 +1954,12 @@ export class CombatManager {
           this._spawnShieldRipple(hit.point, this.enemyLightColor, ENEMY_SHIELD_SIZE);
 
           if (enemy.health <= 0) {
-            enemy.isDead = true;
-            enemy.respawnTimer = enemy.isBoss ? Infinity : (this.autoRespawn ? 6.0 : Infinity);
-            enemy.mesh.visible = false;
             this.kills += 1;
-            if (enemy.isBoss) {
-              // A boss pays a score bounty and breaks apart twice over: one
-              // explosion and shard burst would read as a normal kill scaled up.
-              this.score += 1500;
-              this.spawnExplosion(enemy.position);
-              this.spawnExplosion(enemy.position.clone().add(new THREE.Vector3(0, 3, 0)));
-              this._spawnHullFragments(enemy.position);
-              this._spawnHullFragments(enemy.position.clone().add(new THREE.Vector3(0, 2, 0)));
-            } else {
-              this.score += 250;
-              this.spawnExplosion(enemy.position);
-              this._spawnHullFragments(enemy.position);
-            }
+            this.score += enemy.isBoss ? 1500 : 250;
+            // Do not delete the hull: kill its stabiliser, light it, and let
+            // gravity finish the kill on the terrain. The explosion is fired
+            // by `_detonateEnemy` on impact (or after the fall timeout).
+            this._beginEnemyDeath(enemy);
           }
         } else if (hit.kind === 'player') {
           this.playerHealth = Math.max(0, this.playerHealth - Math.max(1, Math.round(p.damage * this.playerDamageScale)));
@@ -1971,6 +2036,11 @@ export class CombatManager {
     // 3. Enemy AI
     for (const enemy of this.enemies) {
       if (enemy.isDead) {
+        if (enemy.dying) {
+          this._updateDyingEnemy(enemy, delta);
+          continue;
+        }
+
         enemy.respawnTimer -= delta;
         if (enemy.respawnTimer <= 0) {
           const spawn = this._ringSpawnPositions(playerPhysics.position, 1)[0];
@@ -1995,6 +2065,7 @@ export class CombatManager {
       // reads as a disabled machine rather than a paused object.
       if (enemy.stunTimer > 0) {
         enemy.stunTimer -= delta;
+        this._cancelTelegraph(enemy);
         enemy.mesh.position.copy(enemy.position);
         continue;
       }
@@ -2008,6 +2079,18 @@ export class CombatManager {
 
       this._updateEnemyAI(enemy, playerPhysics, delta);
       enemy.mesh.position.copy(enemy.position);
+    }
+
+    // Measured velocity for the predictive pipper and death momentum. Running
+    // it once after all AI moves avoids every solver inventing its own dt.
+    for (const enemy of this.enemies) {
+      if (enemy.isDead) continue;
+      if (!enemy._prevPos) enemy._prevPos = enemy.position.clone();
+      enemy.velocity
+        .copy(enemy.position)
+        .sub(enemy._prevPos)
+        .divideScalar(Math.max(delta, 1e-4));
+      enemy._prevPos.copy(enemy.position);
     }
 
     // 4. Explosions
@@ -2067,7 +2150,169 @@ export class CombatManager {
     };
   }
 
+  // ------------------------------------------------------------
+  // Aim telegraph: a red beam from the hostile's nose to the player for 1.2 s
+  // before the burst. It is hidden on any state change, stun or death.
+  // ------------------------------------------------------------
+  _hideAimBeam(enemy) {
+    if (enemy.aimBeam) enemy.aimBeam.visible = false;
+  }
+
+  _cancelTelegraph(enemy) {
+    enemy.telegraphTimer = 0;
+    this._hideAimBeam(enemy);
+  }
+
+  _showAimBeam(enemy, targetPos) {
+    const forward = new THREE.Vector3(0, 0, 1).applyEuler(enemy.mesh.rotation).normalize();
+    const origin = enemy.position.clone().addScaledVector(forward, enemy.isBoss ? 5.2 : 2.2);
+    const dir = targetPos.clone().sub(origin);
+    const length = dir.length();
+    if (length < 4) {
+      this._hideAimBeam(enemy);
+      return;
+    }
+
+    dir.divideScalar(length);
+    const beam = enemy.aimBeam;
+    beam.position.copy(origin).addScaledVector(dir, length * 0.5);
+    beam.quaternion.setFromUnitVectors(UP_AXIS, dir);
+    const pulse = AIM_BEAM_RADIUS + 0.008 * (0.5 + 0.5 * Math.sin(this.boltTime * 18));
+    beam.scale.set(pulse, length, pulse);
+    beam.visible = true;
+  }
+
+  /** HUD-facing incoming-lock direction; null when no hostile is telegraphing. */
+  getIncomingWarning(playerPos, playerYaw) {
+    let nearest = null;
+    let nearestDist = Infinity;
+    for (const enemy of this.enemies) {
+      if (enemy.isDead || enemy.telegraphTimer <= 0) continue;
+      const dist = enemy.position.distanceTo(playerPos);
+      if (dist < nearestDist) {
+        nearestDist = dist;
+        nearest = enemy;
+      }
+    }
+    if (!nearest) return null;
+    const dir = nearest.position.clone().sub(playerPos);
+    return {
+      angle: this._damageAngle(dir, playerYaw),
+      distance: Math.round(nearestDist),
+    };
+  }
+
+  // ------------------------------------------------------------
+  // Death spiral: keep the hull and tumble it, then detonate on contact.
+  // ------------------------------------------------------------
+  _beginEnemyDeath(enemy) {
+    if (enemy.dying) return;
+    this._cancelTelegraph(enemy);
+
+    enemy.isDead = true;
+    enemy.dying = true;
+    enemy.respawnTimer = Infinity;
+    enemy.deathTimer = 0;
+    enemy.deathSmokeTimer = 0;
+    enemy.deathVelocity.copy(enemy.velocity).multiplyScalar(0.45);
+    enemy.deathVelocity.x += (Math.random() - 0.5) * 7;
+    enemy.deathVelocity.z += (Math.random() - 0.5) * 7;
+    enemy.deathVelocity.y = Math.min(enemy.deathVelocity.y, 0) - (2 + Math.random() * 4);
+
+    // One dominant axis, two supporting, so it corkscrews instead of looking
+    // like it is tumbling on a gimbal.
+    const spinDir = () => (Math.random() < 0.5 ? -1 : 1);
+    enemy.deathSpin.set(
+      spinDir() * (DEATH_MIN_SPIN + Math.random() * (DEATH_MAX_SPIN - DEATH_MIN_SPIN)),
+      spinDir() * (2 + Math.random() * 5),
+      spinDir() * (1.5 + Math.random() * 4)
+    );
+
+    enemy.mesh.visible = true;
+    enemy.deathFire.visible = true;
+    this._spawnDeathSmoke(enemy.position);
+  }
+
+  _detonateEnemy(enemy) {
+    enemy.dying = false;
+    enemy.mesh.visible = false;
+    enemy.deathFire.visible = false;
+    const pos = enemy.position.clone();
+
+    this.spawnExplosion(pos);
+    this._spawnHullFragments(pos);
+    this._spawnDeathSmoke(pos);
+    if (enemy.isBoss) {
+      this.spawnExplosion(pos.clone().add(new THREE.Vector3(0, 3, 0)));
+      this._spawnHullFragments(pos.clone().add(new THREE.Vector3(0, 2, 0)));
+    }
+
+    enemy.respawnTimer = enemy.isBoss || !this.autoRespawn ? Infinity : 6.0;
+  }
+
+  _updateDyingEnemy(enemy, delta) {
+    enemy.deathTimer += delta;
+    enemy.deathVelocity.y -= DEATH_FALL_GRAVITY * delta;
+    enemy.position.addScaledVector(enemy.deathVelocity, delta);
+    enemy.mesh.position.copy(enemy.position);
+    enemy.mesh.rotation.x += enemy.deathSpin.x * delta;
+    enemy.mesh.rotation.y += enemy.deathSpin.y * delta;
+    enemy.mesh.rotation.z += enemy.deathSpin.z * delta;
+
+    // Flicker the fire without allocating a material or texture.
+    const flicker = 0.55 + 0.35 * Math.sin(this.boltTime * 31 + enemy.id * 2.7);
+    enemy.deathFire.material.opacity = Math.max(0.2, flicker);
+    enemy.deathFire.scale.setScalar((enemy.isBoss ? 6.2 : 4.0) * (0.85 + flicker * 0.2));
+
+    enemy.deathSmokeTimer += delta;
+    if (enemy.deathSmokeTimer >= DEATH_SMOKE_INTERVAL) {
+      enemy.deathSmokeTimer = 0;
+      this._spawnDeathSmoke(enemy.position, 2);
+    }
+
+    const hull = enemy.isBoss ? BOSS_HIT_RADIUS * 0.7 : ENEMY_HIT_RADIUS * 0.62;
+    let impacted =
+      enemy.position.y <= this.getGroundHeight(enemy.position.x, enemy.position.z) + hull * 0.45;
+
+    if (!impacted) {
+      const near = this._nearColliders;
+      const nearCount = this.colliderGrid.queryNear(
+        enemy.position.x,
+        enemy.position.z,
+        hull,
+        near
+      );
+      for (let i = 0; i < nearCount; i++) {
+        const c = this.propColliders[near[i]];
+        const dx = enemy.position.x - c.x;
+        const dy = enemy.position.y - c.y;
+        const dz = enemy.position.z - c.z;
+        const reach = c.radius + hull * 0.6;
+        if (dx * dx + dy * dy + dz * dz <= reach * reach) {
+          impacted = true;
+          break;
+        }
+      }
+    }
+
+    if (
+      impacted ||
+      enemy.deathTimer > DEATH_MAX_TIME ||
+      Math.hypot(enemy.position.x, enemy.position.z) > this.arenaRadius + 20
+    ) {
+      this._detonateEnemy(enemy);
+    }
+  }
+
   _resetEnemyAI(enemy, pos) {
+    enemy.dying = false;
+    enemy.deathTimer = 0;
+    enemy.deathSmokeTimer = 0;
+    enemy.deathFire.visible = false;
+    enemy.velocity.set(0, 0, 0);
+    if (!enemy._prevPos) enemy._prevPos = pos.clone();
+    else enemy._prevPos.copy(pos);
+    this._cancelTelegraph(enemy);
     enemy.aiState = 'PATROL';
     enemy.aiStateTime = 0;
     enemy.aiLosTimer = 0;
@@ -2083,6 +2328,7 @@ export class CombatManager {
   }
 
   _setAIState(enemy, state) {
+    if (state !== 'ATTACK') this._cancelTelegraph(enemy);
     enemy.aiState = state;
     enemy.aiStateTime = 0;
   }
@@ -2369,10 +2615,22 @@ export class CombatManager {
 
         enemy.fireCooldown -= delta;
         const forward = new THREE.Vector3(0, 0, 1).applyEuler(enemy.mesh.rotation);
-        if (enemy.fireCooldown <= 0 && forward.dot(dir) > 0.93) {
-          this._fireEnemyLaser(enemy.position, player);
-          // Difficulty also tightens the trigger: 2.2 s baseline, floored at 1.1 s.
-          enemy.fireCooldown = Math.max(1.1, (2.2 + Math.random() * 1.4) / this.difficulty);
+        const facing = forward.dot(dir) > 0.93;
+
+        if (enemy.telegraphTimer > 0) {
+          // Already painting the player: keep the beam on the live position,
+          // then fire when the 1.2 s warning expires.
+          enemy.telegraphTimer -= delta;
+          this._showAimBeam(enemy, player);
+          if (enemy.telegraphTimer <= 0) {
+            this._hideAimBeam(enemy);
+            this._fireEnemyLaser(enemy.position, player);
+            // Difficulty also tightens the trigger: 2.2 s baseline, floored at 1.1 s.
+            enemy.fireCooldown = Math.max(1.1, (2.2 + Math.random() * 1.4) / this.difficulty);
+          }
+        } else if (enemy.fireCooldown <= 0 && facing) {
+          enemy.telegraphTimer = AIM_TELEGRAPH_TIME;
+          this._showAimBeam(enemy, player);
         }
         break;
       }
@@ -2420,6 +2678,7 @@ export class CombatManager {
     const dir = dist > 1e-4 ? toPlayer.clone().divideScalar(dist) : new THREE.Vector3(0, 0, 1);
 
     if (this.isPlayerDead || this.playerCloaked || dist > 240) {
+      this._cancelTelegraph(enemy);
       // No target: drift back toward the patrol circle slowly.
       enemy.patrolAngle += delta * 0.35;
       const targetX = enemy.patrolCenter.x + Math.cos(enemy.patrolAngle) * enemy.patrolRadius;
@@ -2468,16 +2727,26 @@ export class CombatManager {
 
     enemy.fireCooldown -= delta;
     const forward = new THREE.Vector3(0, 0, 1).applyEuler(enemy.mesh.rotation);
-    if (enemy.fireCooldown <= 0 && forward.dot(dir) > 0.95 && dist < 150) {
-      const volley = enemy.bossEnraged ? 4 : 3;
-      for (let i = 0; i < volley; i++) {
-        this._fireEnemyLaser(enemy.position, player, {
-          spread: 0.04,
-          damageScale: enemy.damageScale ?? BOSS_DAMAGE_SCALE,
-        });
+    const facing = forward.dot(dir) > 0.95 && dist < 150;
+
+    if (enemy.telegraphTimer > 0) {
+      enemy.telegraphTimer -= delta;
+      this._showAimBeam(enemy, player);
+      if (enemy.telegraphTimer <= 0) {
+        this._hideAimBeam(enemy);
+        const volley = enemy.bossEnraged ? 4 : 3;
+        for (let i = 0; i < volley; i++) {
+          this._fireEnemyLaser(enemy.position, player, {
+            spread: 0.04,
+            damageScale: enemy.damageScale ?? BOSS_DAMAGE_SCALE,
+          });
+        }
+        const base = enemy.bossEnraged ? 2.0 : 2.8;
+        enemy.fireCooldown = Math.max(1.1, (base + Math.random() * 0.9) / this.difficulty);
       }
-      const base = enemy.bossEnraged ? 2.0 : 2.8;
-      enemy.fireCooldown = Math.max(1.1, (base + Math.random() * 0.9) / this.difficulty);
+    } else if (enemy.fireCooldown <= 0 && facing) {
+      enemy.telegraphTimer = AIM_TELEGRAPH_TIME;
+      this._showAimBeam(enemy, player);
     }
   }
 
@@ -2491,7 +2760,14 @@ export class CombatManager {
     this.projectiles.forEach((p) => this.scene.remove(p.mesh));
     this.playerBoltPool.forEach((mesh) => this.scene.remove(mesh));
     this.enemyBoltPool.forEach((mesh) => this.scene.remove(mesh));
-    this.enemies.forEach((e) => this.scene.remove(e.mesh));
+    this.enemies.forEach((e) => {
+      this._cancelTelegraph(e);
+      this.scene.remove(e.mesh);
+      this.scene.remove(e.aimBeam);
+      e.deathFire.material.dispose();
+    });
+    this.aimBeamGeo.dispose();
+    this.aimBeamMat.dispose();
     this.explosions.forEach((e) => this.scene.remove(e.points));
     this.boltLights.forEach((light) => this.scene.remove(light));
     this.scene.remove(this.muzzleMesh);

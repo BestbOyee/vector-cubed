@@ -75,8 +75,9 @@ Non-negotiable details:
 
 ### 2.3 Terrain and ground
 
-- Bolts, probes, enemies, spawn rings and camera collision all need terrain awareness. Any new
-  system that "hits the ground" asks `getHeightAt`, not `y = 0`.
+- Bolts, enemies, spawn rings and camera collision all need terrain awareness. Any new system that
+  "hits the ground" asks `getHeightAt`, not `y = 0`. The probe system was removed on 2026-12-06, so
+  `E` is intentionally unbound.
 - `createTerrainMaterial(detailType, opts)` is the only ground material. In the shader the **detail**
   set is what cliffs keep and the **splat** set is what flats blend to, so choose `detailType` = the
   cliff surface and `splatType` = the flat surface. Per-map fields: `splatType`/`splatRepeat`,
@@ -131,6 +132,13 @@ Non-negotiable details:
   (`SANDBOX_HOSTILES`); the campaign wave size stays in `CampaignRun`. `playerLaserSpeed` is derived
   from `playerWeapon.speed` so the lead pipper cannot drift from the gun. The Dreadnought keeps its
   own `_updateBoss` routine and is not on the FSM.
+- Aiming contract: 24°/115 m acquisition, `enemy.velocity` measured once per update,
+  `getLeadSolution(playerPos, playerRot, playerVel)` subtracts the bolt's 30 % player carry, and
+  `locked` is only true inside 6°. Never reintroduce a body snap or a wider firing cone.
+- Attack telegraphs paint for 1.2 s before an enemy burst. `_cancelTelegraph` belongs on every
+  state exit, stun, LOS loss and death. Death spirals keep the hull alive until terrain/prop impact
+  or the 6 s fallback, then detonate; dying hulls must stay out of targeting, radar and bolt
+  collision, and sandbox respawns 6 s after detonation. Do not restore the old instant kill pop.
 - Prop colliders are broadphased by `src/utils/colliderGrid.js`. Build it once per world with
   `physics.setPropColliders(colliders)` and hand `physics.colliderGrid` to `CombatManager`; query
   with a reused array (`queryNear` / `querySegment`). Do not reintroduce full
@@ -350,7 +358,7 @@ order. Do **not** start a later phase because it looks more fun; the world is th
 - [x] Hull HUD shows 0–100 %, danger threshold relative to max health
 - [x] Default arena is a migrated map, not a flat legacy plane
 - [x] Verdant `particleType: 'snow'` fixed
-- [x] Probes and bolts collide with terrain height, not `y = 0`
+- [x] Projectiles collide with terrain height, not `y = 0` (probe system removed 2026-12-06)
 - [x] Renderer/audio/legacy-prop disposal on teardown, StrictMode-safe
 - [x] `types.js` contract comment matches `{entries, colliders}`
 
@@ -459,11 +467,15 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 - [x] Collider spatial hash (2026-12-06): `utils/colliderGrid.js`, built once per map and shared by
       the drone, camera, bolt sweep, LOS and AI steering. 14–15× faster synthetic queries; jungle
       (1,408 colliders) verified in Chrome, including a prop push-out and a map switch
-- [ ] Instance culling/LOD before dense maps land
+- [ ] Instance culling/LOD before dense maps land — investigated 2026-12-06: 200 m chunks cut
+      triangles 8–21 % but raised draw calls 1.4–2.6× through CSM/GTAO, so merged meshes stay until
+      a shadow-proxy/per-instance LOD path exists (see architecture §5.1)
 - [ ] Code-split `three` and lazy-load HUD; DPR and shadow caps; pause on tab hidden
 - [x] Split `App.jsx` into `useWorld` / `useFlightLoop` / `useGameShell` (2026-12-04); `App.jsx`
       is now composition only at 91 lines
-- [ ] HUD updates ≤ 10 Hz
+- [x] HUD updates bounded (2026-12-06): telemetry/combat at 24 Hz with hit/damage events latched
+      between publishes; menu backdrop at 30 fps (the 10 Hz target was stricter than needed and
+      would have made the readouts visibly steppy)
 
 ### Phase 6 — Presentation backlog (A–E shipped)
 
@@ -477,14 +489,16 @@ haze), D (visor optics, FLIR/NVG, damage glitch, lead pipper) shipped 2026-12-03
 - **A. Hero drone** — [x] carbon-fibre chassis + edge wear (define-gated fresnel); [x] rotor blur
       discs (one shared material, tip ring baked in); [x] per-motor heat glow (visible only above 0.35
       heat, blooms above 1.0 linear); [x] nav/strobe LEDs (emissive only, no lights); [x] arm flex on
-      nacelle pivots + velocity-tracking nose gimbal
+      nacelle pivots + velocity-tracking nose gimbal; [x] layered rounded chassis, glass canopy,
+      intake pods, landing skids, cyan trim, crossed blades and motor rings (2026-12-06)
 - **B. Combat VFX** — [x] two-stage bolts in one material (core + plasma shell + 18 billboarded
       sparks, one premultiplied shader per team, one draw call per bolt); [x] three pooled bolt
       lights assigned nearest-first; [x] 60 ms muzzle flash (nose ball + front-arm glow, same
       event as the bolt);       [x] pooled impact scorch decals + 0.22 s flares (2026-12-03, with the
       swept projectile resolution); [x] hex shield ripple on target hits (batched, 0.35 s, damage
       event carries optional point/normal); [x] multi-part enemy death (6 pooled shards with spin,
-      gravity and a terrain stop + soft smoke puffs)
+      gravity and a terrain stop + soft smoke puffs); [x] 6 s death spirals with fire/smoke and
+      impact detonation (2026-12-06)
 - **C. Surface reactions** — [x] rotor downwash (pooled points, < 5 m + throttle gated, per-map
       palette); [x] water `wakeAt` hook on canyon river + flooded sheet (pooled foam rings);
       [x] flora wind deflection on jungle/verdant canopies (drone gust); [x] volcanic heat haze
@@ -492,7 +506,8 @@ haze), D (visor optics, FLIR/NVG, damage glitch, lead pipper) shipped 2026-12-03
 - **D. Visor HUD** — [x] barrel distortion + edge fringing in the grade pass; [x] damage glitch
       (DOM scanlines + channel split on the 200 ms damage event); [x] FLIR/night vision on `V`
       (dedicated pass after the grade, FLIR swaps emissive/thermal meshes to unlit white);
-      [x] in-world lead pipper (same 24°/115 m cone as the aim assist, measured enemy velocity)
+      [x] in-world lead pipper (24°/115 m acquisition, 6° micro-gimbal, measured enemy velocity);
+      [x] red 1.2 s attack telegraphs + directional incoming chevron (2026-12-06)
 - **E. Lighting moods** — [x] golden hour for Canyon Desert (2026-12-02): ≈11° sun, contrast pass,
       long CSM shadows; [x] night + drone searchlights for Bioluminescent Jungle (2026-12-04):
       procedural star field, pale moon at 0.5, fill cut to 0.22, twin 512 px spot shadow maps on the

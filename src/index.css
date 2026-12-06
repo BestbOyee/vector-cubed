@@ -20,13 +20,15 @@ body {
   .hud-panel {
     position: relative;
     background:
-      linear-gradient(180deg, rgba(13, 22, 38, 0.88), rgba(3, 8, 18, 0.92));
-    border: 1px solid rgba(34, 211, 238, 0.16);
+      linear-gradient(155deg, rgba(11, 30, 48, 0.92) 0%, rgba(3, 10, 20, 0.94) 55%, rgba(4, 18, 30, 0.9) 100%);
+    border: 1px solid rgba(56, 189, 248, 0.26);
     box-shadow:
+      0 0 0 1px rgba(8, 47, 73, 0.65),
+      0 0 26px -8px rgba(34, 211, 238, 0.4),
       0 24px 50px -30px rgba(0, 0, 0, 0.95),
-      inset 0 1px 0 rgba(255, 255, 255, 0.05);
-    backdrop-filter: blur(16px) saturate(125%);
-    -webkit-backdrop-filter: blur(16px) saturate(125%);
+      inset 0 1px 0 rgba(186, 230, 253, 0.09);
+    backdrop-filter: blur(18px) saturate(140%);
+    -webkit-backdrop-filter: blur(18px) saturate(140%);
   }
 
   /* Hairline accent along the top edge, so panels read as one system. */
@@ -35,17 +37,58 @@ body {
     position: absolute;
     inset: 0 0 auto 0;
     height: 1px;
-    background: linear-gradient(90deg, transparent, rgba(34, 211, 238, 0.55), transparent);
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      rgba(125, 211, 252, 0.15) 8%,
+      rgba(34, 211, 238, 0.85) 45%,
+      rgba(125, 211, 252, 0.25) 55%,
+      transparent 100%
+    );
     pointer-events: none;
+  }
+
+  /* Faint holographic scanlines + edge wash over every panel. Pointer events
+     stay off so the controls underneath remain usable. */
+  .hud-panel::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background:
+      repeating-linear-gradient(
+        0deg,
+        rgba(125, 211, 252, 0.045) 0 1px,
+        transparent 1px 4px
+      ),
+      linear-gradient(90deg, rgba(34, 211, 238, 0.05), transparent 22%, transparent 78%, rgba(34, 211, 238, 0.04));
+    pointer-events: none;
+  }
+
+  /* Angular cockpit panels: clipped top-left and bottom-right corners. */
+  .hud-cut {
+    border-radius: 0 !important;
+    clip-path: polygon(
+      14px 0,
+      100% 0,
+      100% calc(100% - 14px),
+      calc(100% - 14px) 100%,
+      0 100%,
+      0 14px
+    );
+    filter: drop-shadow(0 10px 24px rgba(2, 8, 16, 0.55));
+  }
+
+  .hud-reticle-ring {
+    animation: reticle-spin 18s linear infinite;
   }
 
   .hud-label {
     font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     font-size: 9px;
     font-weight: 700;
-    letter-spacing: 0.18em;
+    letter-spacing: 0.22em;
     text-transform: uppercase;
-    color: rgba(148, 163, 184, 0.9);
+    color: rgba(125, 211, 252, 0.62);
   }
 
   .hud-num {
@@ -114,10 +157,17 @@ body {
   }
 }
 
+@keyframes reticle-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .radar-sweep,
   .hud-critical,
-  .hud-hit-ring {
+  .hud-hit-ring,
+  .hud-reticle-ring {
     animation: none;
   }
 }
