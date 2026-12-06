@@ -160,15 +160,19 @@ Non-negotiable details:
   `firePlayerLaser` consumes a round, an empty magazine blocks the trigger and starts a reload, and
   `startReload()` backs `R`. Expose `ammo`/`maxAmmo`/`isReloading`/`reloadProgress` through combat
   telemetry; do not put ammo in `dronesConfig` UI state.
-- Secondary hardpoints (`Q`, right-click, or `1`/`2`/`3` to select) are data in
-  `SECONDARY_MODES`: `MICRO` (3 charges, 1.2 s sticky-lock hold, twin 135 m/s missiles, 32 damage
-  in a 4 m splash), `EMP` (2 charges, 30 m radial 3 s stun) and `FLAK` (2 charges, 26 m radial
-  55 damage). Micro missiles reuse eight pooled cone meshes, `_sweepProjectile`, the smoke pool,
-  explosion pool and impact decals — no second collision path or new light. EMP/flak are radial
-  queries, not projectiles. Refill all charges on respawn and `resetForRun`; publish
-  `secondaryMode`/`secondaryAmmo`/`secondaryMax`/`secondaryReady` plus `lockProgress`,
-  `activeReloadReady` and `muzzleBonus`. The HUD shows the selected mode, charge pips and the
-  1.2 s lock bar.
+- Secondary hardpoints (`Q`, right-click, or `1`/`2`/`3` to select) are airframe data:
+  `dronesConfig.secondary` lists two ids, and `secondaryModesFor(drone)` resolves them from
+  `src/game/secondaryWeapons.js` (the garage reads the same helper). Five modes ship: `MICRO`
+  (3 charges, 1.2 s lock, twin 135 m/s missiles, 32 damage, 4 m splash), `SWARM` (2 charges, 0.9 s
+  lock, four 18-damage darts), `TORPEDO` (2 charges, 1.6 s lock, one 95-damage heavy missile, 7 m
+  splash), `EMP` (2 charges, 30 m / 3 s stun) and `FLAK` (2 charges, 26 m / 55 damage). Homing
+  variants share `kind: 'micro'`; `fireSecondary` branches on `kind`, never on id. Missiles reuse
+  eight pooled cone meshes, `_sweepProjectile`, the smoke/explosion pools and impact decals — no
+  second collision path or new light; EMP/flak are radial queries. Refill all charges on respawn and
+  `resetForRun`; `selectSecondary` rejects indices the rack does not carry and clears `lockTime`.
+  Publish `secondaryMode`/`secondaryKind`/`secondaryIndex`/`secondaryCount`/`secondaryAmmo`/
+  `secondaryMax`/`secondaryReady` plus `lockProgress`, `activeReloadReady` and `muzzleBonus`. The HUD
+  shows the selected mode, charge pips, a dynamic `1·2` key hint and the lock bar for homing modes.
 - Active reload: `R` during a reload calls `tryActiveReload()`; the 55–72 % window halves the
   remaining timer and sets `muzzleVelocityBonus = 1.15` for the next magazine. `startReload()`
   clears the bonus so it cannot stack, and `firePlayerLaser`/`getLeadSolution` both multiply the
@@ -325,6 +329,25 @@ comms context. `muteOnBlur` mutes both graphs until focus returns.
   `server/index.js` (`npm run server`); its DB and `.env` are gitignored, passwords are bcrypt
   hashes, and a deployed server must set `JWT_SECRET`. Endpoints are `/api/register`, `/api/login`,
   `GET/PUT /api/profile`; keep Vite's `/api` proxy in sync with the server port.
+- `DEV` / `DEV` is a local test bypass, not an account. `useGameShell` catches it before
+  `loginRequest`, writes the `drone-combat-dev-v1` marker, never calls `commitSession`, and never
+  schedules a cloud PUT; logout removes the marker and restores the guest backup saved when DEV was
+  opened. `createDevProfile` in `src/game/devMode.js` is the only place that seeds test content
+  (999,999,999 coins, six airframes, all modules at 5, five paints, all ten arenas at 5/5 and every
+  award). Never create a server user/token for it, and gate the credential before a public deploy.
+- `DevPanel` (`src/components/DevPanel.jsx`) is the DEV-only test console, opened from the home
+  header/banner or the pause menu. It writes invulnerability and time scale through `devRef` (read
+  each frame, never a world rebuild), and calls `gameRef.devSkipWave()` / `gameRef.devSpawnBoss()`,
+  which delegate to `CampaignRun.skipWave()` / `spawnBossNow()`. Coin top-up is a profile grant.
+  Keep these behind `devMode`; do not add gameplay branches outside the existing damage, campaign
+  and time-step paths.
+- Secondary hardpoints have one definition in `src/game/secondaryWeapons.js`; `CombatManager` and
+  the garage both import it. Airframes pick their rack through `dronesConfig.secondary`, and the
+  garage must render only that frame's pair. Add gameplay numbers and display copy there, never
+  duplicate MICRO / SWARM / TORPEDO / EMP / FLAK stats in JSX.
+- The home shell uses the full viewport: no `max-w-5xl` content cap. Keep tabs readable at
+  1440–1920 with responsive horizontal padding, and let the garage's secondary row span both
+  columns.
 - Player settings belong to `src/game/settings.js` (`drone-combat-settings-v1`), never to the career
   profile. Keybindings are logical actions, not raw key codes: `useWorld` translates `e.code`, and
   `DronePhysics` reads action flags. `useWorld.applySettings` owns live renderer/post toggles; camera
@@ -467,8 +490,10 @@ comms context. `muteOnBlur` mutes both graphs until focus returns.
    respawn/death cycle. Say explicitly what you did not look at.
 6. **Account changes need both sides.** `npm run server` starts the companion API on
    `127.0.0.1:8787`; `npm run dev` proxies `/api` to it. Verify register/login/profile with `curl`
-   and the guest-upload, logout and reload paths in the browser. The SQLite file is disposable;
-   delete `server/data/` to reset local accounts.
+   and the guest-upload, logout and reload paths in the browser. Also sign in as `DEV` / `DEV` with
+   the server stopped: it must enter dev mode, survive a reload, and logout back to the prior guest
+   save with no network error. The SQLite file is disposable; delete `server/data/` to reset local
+   accounts.
 7. **Record reality.** If you change a constant, a status, or a known defect, update
    `docs/architecture.md` in the same change. Stale docs are treated as bugs here.
 
@@ -617,6 +642,35 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       2.4 s, side-aware chevrons with `TERRAIN`/`OBSTACLE` and distance; the avionics warning chirp
       ships with the audio graph (450 ms cadence).
 
+### Menu usability & DEV access — ✅ completed 2026-12-06
+- [x] Local `DEV` / `DEV` sign-in: 999,999,999 coins; all six airframes, modules at 5, five paints,
+      every operation at 5/5 and all 14 awards; session survives reload; logout restores the guest
+      save; Reset rebuilds the dev profile; no JWT or cloud sync is created
+- [x] Home shell uses the full laptop viewport (removed `max-w-5xl`); 4/6/8 responsive padding
+- [x] Per-airframe secondary loadouts (2026-12-06): each airframe lists two ids in
+      `dronesConfig.secondary`; added Swarm and Torpedo homing variants, `kind`-based fire branching
+      and a two-mode HUD/garage. Garage verified across all six frames; in-flight `Q`/`1`/`2` and
+      ammo drawdown verified on FLAK/EMP and Torpedo racks.
+- [x] DEV tools panel (2026-12-06): invulnerability, 0.5×/1×/2× simulation speed, skip wave, spawn
+      boss and coin top-up, opened from the home header/banner and pause menu. Verified 2× timer,
+      wave 1/3 → 2/3, AEGIS-01 summon, damage guards and top-up with no console errors.
+
+### Next steps (start here)
+1. **Secondary tuning and upgrades (M).** The rack is real, but all five modes share the same
+   trigger path and there are no per-secondary upgrades. Tune Swarm/Torpedo against the Dreadnought,
+   then add a secondary module ladder or alternate fire mode without growing `CombatManager` into a
+   weapon framework.
+2. **DEV level jump and teleport (S).** The panel covers survivability, speed, wave/boss and coins;
+   add start-at-level, beacon teleport and a free-camera toggle for faster map checks.
+3. **Gate the credential (S).** Before any public build, wrap the `DEV` branch, home banner and
+   `DevPanel` in `import.meta.env.DEV` (or a Vite flag) so a production bundle cannot be unlocked
+   with a known password.
+4. **Responsive pass (S).** The 1440 layout is full-width; check 1920 ultrawide and 1024 tablet for
+   over-long settings rows and the garage's two-card row, then add breakpoints/tests only where the
+   screenshots show a problem.
+5. **Continue Phase 5 (M).** Code-split `three` and lazy-load the HUD before adding more content;
+   the single chunk is already ~1.42 MB (394 kB gzip).
+
 ### Phase 5 — Performance & structure
 - [x] Collider spatial hash (2026-12-06): `utils/colliderGrid.js`, built once per map and shared by
       the drone, camera, bolt sweep, LOS and AI steering. 14–15× faster synthetic queries; jungle
@@ -626,7 +680,7 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       a shadow-proxy/per-instance LOD path exists (see architecture §5.1)
 - [ ] Code-split `three` and lazy-load HUD; DPR and shadow caps; pause on tab hidden
 - [x] Split `App.jsx` into `useWorld` / `useFlightLoop` / `useGameShell` (2026-12-04); `App.jsx`
-      is now composition only at 91 lines
+      is now composition only at 98 lines
 - [x] HUD updates bounded (2026-12-06): telemetry/combat at 24 Hz with hit/damage events latched
       between publishes; the menu has no render loop at all (2026-12-06 lifecycle pass), so there
       is no backdrop to throttle

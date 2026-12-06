@@ -5,6 +5,7 @@ import GameSession from './components/GameSession';
 import HomeScreen from './components/HomeScreen';
 import LevelResultScreen from './components/LevelResultScreen';
 import AuthModal from './components/AuthModal';
+import DevPanel from './components/DevPanel';
 import { APP_STATES, useGameShell } from './hooks/useGameShell';
 
 export default function App() {
@@ -37,6 +38,7 @@ export default function App() {
           syncStatus={shell.syncStatus}
           onOpenAuth={shell.handleAuthOpen}
           onLogout={shell.handleAuthLogout}
+          onOpenDevTools={shell.handleDevOpen}
           settings={shell.settings}
           onUpdateSettings={shell.updateSettings}
           onUpdateBinding={shell.updateBinding}
@@ -59,6 +61,22 @@ export default function App() {
         onChoice={shell.handleAuthChoice}
         guestProgress={shell.guestHasProgress}
       />
+
+      {shell.devMode && (
+        <DevPanel
+          open={shell.devOpen}
+          onClose={shell.handleDevClose}
+          invulnerable={shell.devInvulnerable}
+          timeScale={shell.devTimeScale}
+          onToggleInvulnerable={shell.handleDevToggleInvulnerable}
+          onTimeScale={shell.handleDevTimeScale}
+          onTopUpCoins={shell.handleDevTopUp}
+          onSkipWave={shell.handleDevSkipWave}
+          onSpawnBoss={shell.handleDevSpawnBoss}
+          canControlSortie={inSession}
+          coins={shell.profile.coins}
+        />
+      )}
 
       {shell.appState === APP_STATES.GAME_OVER && (
         <LevelResultScreen

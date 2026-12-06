@@ -18,6 +18,7 @@ import {
   Palette,
   Play,
   Radio,
+  Rocket,
   RotateCcw,
   Settings,
   Shield,
@@ -33,6 +34,7 @@ import {
 import { ACHIEVEMENTS } from '../game/profile';
 import { LEVELS_PER_MAP } from '../game/CampaignRun';
 import { getAirframeBars } from '../config/dronesConfig';
+import { secondaryModesFor } from '../game/secondaryWeapons';
 import { BINDING_ACTIONS, DEFAULT_BINDINGS, formatBinding } from '../game/settings';
 import {
   applyUpgrades,
@@ -65,6 +67,7 @@ const SETTINGS_SECTIONS = [
 const BINDING_GROUPS = ['Flight', 'Combat', 'Systems'];
 
 const MODULE_ICONS = { plating: Shield, weapons: Crosshair, motors: Gauge };
+const SECONDARY_ICONS = { micro: Crosshair, swarm: Crosshair, torpedo: Rocket, emp: Zap, flak: Skull };
 
 const SYNC_COPY = {
   idle: 'LINKED',
@@ -307,6 +310,7 @@ export default function HomeScreen({
   syncStatus = 'idle',
   onOpenAuth,
   onLogout,
+  onOpenDevTools,
   settings = {},
   onUpdateSettings,
   onUpdateBinding,
@@ -361,7 +365,7 @@ export default function HomeScreen({
 
   return (
     <div className="absolute inset-0 z-50 overflow-y-auto bg-slate-950/95 backdrop-blur-md">
-      <div className="mx-auto flex min-h-full w-full max-w-5xl flex-col px-6 py-6">
+      <div className="mx-auto flex min-h-full w-full flex-col px-4 py-4 sm:px-6 lg:px-8 lg:py-6">
         <header className="flex items-center justify-between gap-4 border-b border-slate-800 pb-4">
           <div>
             <div className="font-mono text-[10px] font-bold uppercase tracking-[0.32em] text-cyan-400">
@@ -378,12 +382,23 @@ export default function HomeScreen({
                 <span className="max-w-[104px] truncate font-mono text-[10px] font-bold uppercase tracking-wider text-cyan-200">
                   {authUser.username}
                 </span>
-                <span
-                  className={`flex items-center gap-1 font-mono text-[8px] font-bold uppercase tracking-wider ${syncTone(syncStatus)}`}
-                  title="Cloud save status"
-                >
-                  <Cloud className="h-2.5 w-2.5" /> {SYNC_COPY[syncStatus] ?? 'LINKED'}
-                </span>
+                {authUser.dev ? (
+                  <button
+                    type="button"
+                    onClick={onOpenDevTools}
+                    title="Open DEV tools"
+                    className="rounded border border-amber-400/40 bg-amber-400/10 px-1.5 py-0.5 font-mono text-[8px] font-black uppercase tracking-wider text-amber-300 transition-colors hover:border-amber-300/70 hover:bg-amber-400/20"
+                  >
+                    DEV MODE
+                  </button>
+                ) : (
+                  <span
+                    className={`flex items-center gap-1 font-mono text-[8px] font-bold uppercase tracking-wider ${syncTone(syncStatus)}`}
+                    title="Cloud save status"
+                  >
+                    <Cloud className="h-2.5 w-2.5" /> {SYNC_COPY[syncStatus] ?? 'LINKED'}
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={onLogout}
@@ -420,6 +435,23 @@ export default function HomeScreen({
             </span>
           </div>
         </header>
+
+        {authUser?.dev && (
+          <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-amber-400/30 bg-amber-400/[0.06] px-3 py-2 font-mono text-[9px] uppercase tracking-[0.14em] text-amber-200/90">
+            <span className="font-black text-amber-300">Dev mode</span>
+            <span>Unlimited coins</span>
+            <span>All airframes · modules · paints</span>
+            <span>All operations + intel</span>
+            <span className="ml-auto text-amber-200/50">Local only · no cloud sync</span>
+            <button
+              type="button"
+              onClick={onOpenDevTools}
+              className="rounded border border-amber-300/40 bg-amber-300/10 px-2 py-0.5 font-mono text-[8px] font-black uppercase tracking-wider text-amber-200 transition-colors hover:border-amber-200/70 hover:bg-amber-300/20"
+            >
+              Dev tools
+            </button>
+          </div>
+        )}
 
         {!authUser && (
           <div className="mt-4 flex flex-col gap-3 rounded-xl border border-cyan-500/25 bg-cyan-500/[0.06] p-3 sm:flex-row sm:items-center">
@@ -662,6 +694,7 @@ export default function HomeScreen({
 
         {tab === 'GARAGE' && (() => {
           const garageDrone = drones.find((drone) => drone.id === equipped) ?? drones[0];
+          const garageSecondaryModes = secondaryModesFor(garageDrone);
           const levels = profile.upgrades?.[garageDrone.id] || {};
           const tuned = applyUpgrades(garageDrone, levels);
           const statValue = (frame, stat) =>
@@ -836,6 +869,65 @@ export default function HomeScreen({
                 <p className="mt-2 text-[9px] leading-relaxed text-slate-500">
                   Paint is cosmetic and shared across your fleet. Factory livery keeps each
                   airframe's own colour.
+                </p>
+              </section>
+
+              <section className="rounded-xl border border-slate-800 bg-slate-950/50 p-4 lg:col-span-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="flex items-center gap-1.5 hud-label">
+                    <Crosshair className="h-3 w-3" /> Secondary Weapons
+                  </h2>
+                  <span className="font-mono text-[8px] uppercase tracking-wider text-slate-500">
+                    {garageDrone.name} · Q to fire ·{' '}
+                    {garageSecondaryModes.map((_, i) => i + 1).join('/')} to swap
+                  </span>
+                </div>
+                <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                  {garageSecondaryModes.map((mode) => {
+                    const Icon = SECONDARY_ICONS[mode.id] ?? Crosshair;
+                    return (
+                      <article
+                        key={mode.id}
+                        className="rounded-lg border border-slate-800 bg-slate-950/60 p-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="flex items-center gap-1.5 text-[11px] font-bold text-slate-100">
+                            <Icon className="h-3.5 w-3.5 text-cyan-400" /> {mode.title}
+                          </span>
+                          <span className="shrink-0 rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[7px] font-black uppercase tracking-[0.12em] text-slate-400">
+                            {mode.tag}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[10px] leading-relaxed text-slate-400">
+                          {mode.description}
+                        </p>
+                        <div className="mt-2 grid grid-cols-3 gap-1 border-t border-slate-800 pt-2 text-center">
+                          {[
+                            ['AMMO', mode.ammo],
+                            ['COOLDOWN', `${mode.cooldown}s`],
+                            [
+                              mode.kind === 'micro' ? 'LOCK' : 'RADIUS',
+                              mode.kind === 'micro' ? `${mode.lockTime}s` : `${mode.radius}m`,
+                            ],
+                          ].map(([label, value]) => (
+                            <div key={label}>
+                              <div className="font-mono text-[7px] uppercase tracking-wider text-slate-500">
+                                {label}
+                              </div>
+                              <div className="hud-num text-xs font-black text-slate-100">{value}</div>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="mt-1.5 font-mono text-[8px] uppercase tracking-[0.1em] text-slate-500">
+                          {mode.summary}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+                <p className="mt-2 text-[9px] leading-relaxed text-slate-500">
+                  Each airframe carries its own hardpoint pair. Ammo refills on every new sortie;
+                  right-click fires the selected mode.
                 </p>
               </section>
             </div>

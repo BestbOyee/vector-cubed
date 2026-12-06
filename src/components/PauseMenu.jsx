@@ -1,12 +1,21 @@
 import React from 'react';
-import { Home, Play, RotateCcw } from 'lucide-react';
+import { Home, Play, RotateCcw, Wrench } from 'lucide-react';
 import { LEVELS_PER_MAP } from '../game/CampaignRun';
 
 /**
  * In-flight pause menu. This is the only place a Resume action exists: the
  * home screen is a base route, not an overlay on a paused simulation.
  */
-export default function PauseMenu({ mapName, mode, level, onResume, onRestart, onAbandon }) {
+export default function PauseMenu({
+  mapName,
+  mode,
+  level,
+  devMode = false,
+  onOpenDevTools,
+  onResume,
+  onRestart,
+  onAbandon,
+}) {
   const sortie = mode === 'endless' ? 'Endless survival' : `Campaign · Level ${level}/${LEVELS_PER_MAP}`;
 
   return (
@@ -37,6 +46,15 @@ export default function PauseMenu({ mapName, mode, level, onResume, onRestart, o
           >
             <RotateCcw className="h-3.5 w-3.5" /> Restart sortie
           </button>
+          {devMode && (
+            <button
+              type="button"
+              onClick={onOpenDevTools}
+              className="flex w-full items-center justify-center gap-2 rounded-xl border border-amber-400/30 bg-amber-400/5 py-2.5 font-mono text-[10px] font-bold uppercase tracking-wider text-amber-200 transition-colors hover:border-amber-300/60 hover:bg-amber-400/10"
+            >
+              <Wrench className="h-3.5 w-3.5" /> Dev tools
+            </button>
+          )}
           <button
             type="button"
             onClick={onAbandon}

@@ -24,6 +24,7 @@ export default function GameSession({ shell, run }) {
     settings: shell.settings,
     settingsRef: shell.settingsRef,
     appStateRef: shell.appStateRef,
+    devRef: shell.devRef,
     setVisionMode: shell.setVisionMode,
     onToggleCamera: shell.toggleCamera,
   });
@@ -46,6 +47,7 @@ export default function GameSession({ shell, run }) {
     setTelemetry: shell.setTelemetry,
     setCombatState: shell.setCombatState,
     settingsRef: shell.settingsRef,
+    devRef: shell.devRef,
     radio,
   });
 
@@ -70,6 +72,8 @@ export default function GameSession({ shell, run }) {
           mapName={shell.selectedMap.name}
           mode={shell.mode}
           level={run.level}
+          devMode={shell.devMode}
+          onOpenDevTools={shell.handleDevOpen}
           onResume={shell.handleResume}
           onRestart={shell.handleRestartRun}
           onAbandon={shell.handleAbandon}

@@ -89,6 +89,29 @@ export class CampaignRun {
     return Math.max(0, this.combat.kills - this.startKills);
   }
 
+  /** DEV tools: clear the live wave and let the normal phase machine advance. */
+  skipWave() {
+    if (this.phase !== PHASE.ACTIVE) return false;
+    this.combat.clearEnemies();
+    // Bypass the 0.8 s spawn-grace window; the next update transitions to
+    // WAVE_CLEAR or EXTRACT through the existing code.
+    this.waveAge = 1;
+    return true;
+  }
+
+  /** DEV tools: summon a Dreadnought immediately, using the real boss spawn. */
+  spawnBossNow() {
+    if (this.phase !== PHASE.ACTIVE) return false;
+    this.combat.spawnBoss({
+      health: this.plan.boss ? this.plan.bossHealth : 900,
+      speed: this.plan.speed,
+    });
+    this.bossAlive = true;
+    this.bossEnraged = false;
+    this.onEvent?.({ type: 'bossSpawn', plan: this.plan });
+    return true;
+  }
+
   // Endless rolls its own curve: waves keep coming, growing every other wave,
   // while campaign difficulty is fixed for the level up front.
   _waveStats() {

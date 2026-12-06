@@ -19,6 +19,13 @@ import {
 } from '../game/profile';
 import { applyUpgrades, equippedSkin } from '../game/upgrades';
 import {
+  createDevProfile,
+  DEV_COINS,
+  isDevCredentials,
+  isDevSession,
+  setDevSession,
+} from '../game/devMode';
+import {
   applyGraphicsPreset,
   assignBinding,
   loadSettings,
@@ -124,13 +131,28 @@ export function useGameShell() {
   const runSequence = useRef(0);
   const [toast, setToast] = useState(null);
 
+  // DEV tools stay in the shell so the home menu and pause overlay share one
+  // state. `devRef` is the live, render-free channel the world reads each frame
+  // (toggling while paused must not rebuild the scene).
+  const [devOpen, setDevOpen] = useState(false);
+  const [devInvulnerable, setDevInvulnerable] = useState(false);
+  const [devTimeScale, setDevTimeScale] = useState(1);
+  const devRef = useRef({ invulnerable: false, timeScale: 1 });
+  devRef.current = { invulnerable: devInvulnerable, timeScale: devTimeScale };
+
   // Account state is a thin mirror of the token in `services/auth`; the save
   // itself remains the local profile object so the game boots as a guest even
   // when the companion server is not running.
-  const [authUser, setAuthUser] = useState(() => getStoredUser());
-  const [syncStatus, setSyncStatus] = useState(() =>
-    getSyncState().status === 'idle' && isLoggedIn() ? 'pending' : getSyncState().status
+  // DEV is a local-only account: no JWT is created, so the cloud sync paths
+  // below never see it. The flag survives reloads until the tester logs out.
+  const [devMode, setDevMode] = useState(isDevSession);
+  const [authUser, setAuthUser] = useState(() =>
+    isDevSession() ? { username: 'DEV', dev: true } : getStoredUser()
   );
+  const [syncStatus, setSyncStatus] = useState(() => {
+    if (isDevSession()) return 'idle';
+    return getSyncState().status === 'idle' && isLoggedIn() ? 'pending' : getSyncState().status;
+  });
   const [authOpen, setAuthOpen] = useState(false);
   const [authChoice, setAuthChoice] = useState(false);
   const pendingAuthRef = useRef(null);
@@ -198,8 +220,8 @@ export function useGameShell() {
   // pilots. Guests never touch the network.
   useEffect(() => {
     saveProfile(profile);
-    if (authUser) scheduleProfileSync(profile);
-  }, [profile, authUser]);
+    if (authUser && !devMode) scheduleProfileSync(profile);
+  }, [profile, authUser, devMode]);
 
   useEffect(() => {
     saveSettings(settings);
@@ -212,6 +234,9 @@ export function useGameShell() {
   // is mounted; the home screen and debrief own their separate navigation.
   useEffect(() => {
     if (appState !== APP_STATES.PLAYING && appState !== APP_STATES.PAUSED) return undefined;
+    // The DEV panel owns Escape while it is open: close the panel without
+    // resuming the sortie underneath it.
+    if (devOpen) return undefined;
     const onKeyDown = (event) => {
       if (event.code !== 'Escape' || event.repeat) return;
       event.preventDefault();
@@ -221,7 +246,7 @@ export function useGameShell() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [appState, transitionAppState]);
+  }, [appState, devOpen, transitionAppState]);
   useEffect(() => {
     installBeforeUnloadSync();
   }, []);
@@ -301,7 +326,7 @@ export function useGameShell() {
   // blueprint's new-device rule). An offline/expired fetch leaves the local
   // profile playable instead of blocking boot.
   useEffect(() => {
-    if (!isLoggedIn()) return undefined;
+    if (devMode || !isLoggedIn()) return undefined;
     let cancelled = false;
     pullProfile()
       .then((cloud) => {
@@ -339,6 +364,56 @@ export function useGameShell() {
     }
   }, []);
 
+  const enterDevMode = () => {
+    if (!authUser) saveGuestProfile(profileRef.current);
+    setDevSession(true);
+    setDevMode(true);
+    setAuthUser({ username: 'DEV', dev: true });
+    adoptProfile(createDevProfile(profileRef.current));
+    setSyncStatus('idle');
+    setDevOpen(false);
+    setDevInvulnerable(false);
+    setDevTimeScale(1);
+    setAuthChoice(false);
+    setAuthOpen(false);
+    pendingAuthRef.current = null;
+  };
+
+  const handleDevOpen = () => {
+    if (devMode) setDevOpen(true);
+  };
+  const handleDevClose = () => setDevOpen(false);
+  const handleDevToggleInvulnerable = () => setDevInvulnerable((value) => !value);
+  const handleDevTimeScale = (value) => {
+    if (value === 0.5 || value === 1 || value === 2) setDevTimeScale(value);
+  };
+  const handleDevTopUp = () => {
+    if (!devMode) return;
+    grant({
+      ...profileRef.current,
+      coins: Math.max(profileRef.current.coins, DEV_COINS),
+    });
+    setToast('DEV: coins topped up');
+  };
+  const handleDevSkipWave = () => {
+    if (!devMode) return;
+    if (appStateRef.current !== APP_STATES.PLAYING && appStateRef.current !== APP_STATES.PAUSED) {
+      setToast('DEV: start a sortie first');
+      return;
+    }
+    const cleared = gameRef.current?.devSkipWave?.();
+    setToast(cleared ? 'DEV: wave cleared' : 'DEV: no active wave');
+  };
+  const handleDevSpawnBoss = () => {
+    if (!devMode) return;
+    if (appStateRef.current !== APP_STATES.PLAYING && appStateRef.current !== APP_STATES.PAUSED) {
+      setToast('DEV: start a sortie first');
+      return;
+    }
+    const spawned = gameRef.current?.devSpawnBoss?.();
+    setToast(spawned ? 'DEV: Dreadnought inbound' : 'DEV: no active run');
+  };
+
   const handleAuthOpen = () => {
     pendingAuthRef.current = null;
     setAuthChoice(false);
@@ -352,6 +427,10 @@ export function useGameShell() {
   };
 
   const handleAuthLogin = async (username, password) => {
+    if (isDevCredentials(username, password)) {
+      enterDevMode();
+      return { ok: true, dev: true };
+    }
     try {
       const session = await loginRequest(username, password);
       if (!authUser) saveGuestProfile(profileRef.current);
@@ -368,6 +447,10 @@ export function useGameShell() {
   };
 
   const handleAuthRegister = async (username, password) => {
+    if (isDevCredentials(username, password)) {
+      enterDevMode();
+      return { ok: true, dev: true };
+    }
     try {
       const session = await registerRequest(username, password);
       // Keep the guest's local progress until they choose which side wins.
@@ -406,6 +489,11 @@ export function useGameShell() {
 
   const handleAuthLogout = () => {
     logoutSession();
+    setDevSession(false);
+    setDevMode(false);
+    setDevOpen(false);
+    setDevInvulnerable(false);
+    setDevTimeScale(1);
     pendingAuthRef.current = null;
     setAuthChoice(false);
     setAuthOpen(false);
@@ -537,6 +625,14 @@ export function useGameShell() {
     setSelectedMap(map);
   };
   const handleReset = () => {
+    if (devMode) {
+      const fresh = createDevProfile(profileRef.current);
+      profileRef.current = fresh;
+      setProfile(fresh);
+      setRunResult(null);
+      setToast('DEV profile restored');
+      return;
+    }
     const fresh = clearProfile();
     clearGuestProfile();
     profileRef.current = fresh;
@@ -572,6 +668,18 @@ export function useGameShell() {
     handleExportProfile,
     handleImportProfile,
     authUser,
+    devMode,
+    devOpen,
+    devInvulnerable,
+    devTimeScale,
+    devRef,
+    handleDevOpen,
+    handleDevClose,
+    handleDevToggleInvulnerable,
+    handleDevTimeScale,
+    handleDevTopUp,
+    handleDevSkipWave,
+    handleDevSpawnBoss,
     syncStatus,
     guestHasProgress: hasLocalProgress(profile),
     authOpen,

@@ -38,7 +38,7 @@ stylesheet (12.4 kB gzip; the exact size moves with what Tailwind scans).
 │   ├── hooks/
 │   │   ├── useWorld.js          # 1292 lines: scene/renderer/post chain, map + player build, input, dispose
 │   │   ├── useFlightLoop.js     # 915 lines: animation frame, run/campaign lifecycle, camera, HUD push
-│   │   └── useGameShell.js      # 616 lines: state machine, profile, economy, run/deploy/pause handlers
+│   │   └── useGameShell.js      # 724 lines: state machine, profile, economy, DEV access, run/deploy/pause handlers
 │   ├── main.jsx
 │   ├── index.css
 │   ├── audio/
@@ -53,16 +53,19 @@ stylesheet (12.4 kB gzip; the exact size moves with what Tailwind scans).
 │   │   │   └── IntelDossierTab.jsx # INTEL archive: op debriefs, personnel dossiers, intercepts
 │   │   ├── PauseMenu.jsx        # in-flight Resume / Restart / Abandon; only place Resume exists
 │   │   ├── HUD.jsx              # crosshair, compass tape, radio comms, hull, telemetry, radar, map overlay, campaign + boss strip
-│   │   ├── HomeScreen.jsx       # launch + briefing modal, shop, garage, intel, awards, settings
-│   │   ├── AuthModal.jsx        # callsign/password modal + guest upload-vs-fresh choice
+│   │   ├── HomeScreen.jsx       # full-width launch + briefing, shop, garage/secondaries, intel, awards, settings
+│   │   ├── AuthModal.jsx        # callsign/password modal + guest upload-vs-fresh choice + local DEV bypass
+│   │   ├── DevPanel.jsx         # DEV-only tools: invulnerability, time scale, wave/boss, coin top-up
 │   │   └── LevelResultScreen.jsx # debrief: outcome, time, kills, payout, next/retry/command
 │   ├── services/
 │   │   └── auth.js              # JWT session, cloud profile pull/push, debounced sync
 │   ├── game/
 │   │   ├── profile.js           # local save: coins, owned/equipped, campaign, records, stats, achievements, upgrades, skins
 │   │   ├── profileDefaults.js   # shared starter profile for browser and server
+│   │   ├── devMode.js           # local-only DEV/DEV marker + all-content test profile
 │   │   ├── settings.js          # persisted settings, presets, key binding model
 │   │   ├── upgrades.js          # garage module data/costs, applyUpgrades, paint jobs
+│   │   ├── secondaryWeapons.js  # MICRO/EMP/FLAK gameplay stats + garage display copy
 │   │   ├── AbilityManager.js    # per-airframe special ability on F
 │   │   ├── CampaignRun.js       # wave quota, difficulty curve, boss finale, extraction, win/fail
 │   │   └── narrative/
@@ -116,7 +119,7 @@ stylesheet (12.4 kB gzip; the exact size moves with what Tailwind scans).
 |---|---|---|
 | Flight model | ✅ Working | Lift/cruise decoupled, 3 s boost burst + 12 s recharge, airbrake, slope-aware collision, prop spheres, arena wall |
 | Chase/FPV camera | ✅ Working | Spring-damper, FOV-on-speed, terrain + prop pull-in |
-| Combat | ✅ Working | Waves of hostiles, 200 m sight, archetype fire ranges 106–180 m, traveling bolts, sticky aim assist, magazines + reloads, three swappable secondaries, active reload, weak-point damage, respawn, explosions |
+| Combat | ✅ Working | Waves of hostiles, 200 m sight, archetype fire ranges 106–180 m, traveling bolts, sticky aim assist, magazines + reloads, per-airframe two-slot secondary racks (five modes), active reload, weak-point damage, respawn, explosions |
 | AI | ✅ FSM | Explicit `PATROL → SEARCH → CHASE → ATTACK → EVADE` with four archetypes, anvil/hammer roles, predictive bursts, vulnerability aggression, cover masking, 22 m flocking separation, attack jinking, reactive evasion and interceptor boom-and-zoom; the boss keeps its own orbit/strafe/volley routine |
 | Map modules | ✅ 10 of 10 | all arenas are registered modules: eight 800² heightfields plus a flooded heightfield and a 390 m station deck |
 | Prop collision | ✅ | Every solid prop in all 10 modules has a world-space collider; no legacy generation branch remains |
@@ -131,7 +134,8 @@ stylesheet (12.4 kB gzip; the exact size moves with what Tailwind scans).
 | Game loop | ✅ | Five-level campaign per arena (2–3 waves of 3–5, extraction at the (0,0) beacon, Dreadnought finale), endless survival, three-hull runs |
 | Narrative | ✅ Complete | Cast, chapter dossiers, dialogue scripts, the priority-FIFO `TransmissionQueue` and a per-sortie `NarrativeDirector`; the radio strip and synthesized squelch are live, mission triggers (launch, wave clear, boss spawn/enrage/defeat, extraction) and reactive barks fire, and the level-5 plate names the arena's Dreadnought. Campaign launches open a pre-sortie dossier with DEPLOY/ABORT, and the INTEL tab shows operation debriefs, personnel files and intercepts unlocked by persisted arena clears |
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
-| Accounts & sync | ✅ Optional | Username/password JWT auth on a companion Express/SQLite server; local-first profile, guest backup, 5 s debounced cloud saves plus run-end/beforeunload flushes |
+| Accounts & sync | ✅ Optional | Username/password JWT auth on a companion Express/SQLite server; local-first profile, guest backup, 5 s debounced cloud saves plus run-end/beforeunload flushes; a local-only `DEV` / `DEV` test account bypasses the server entirely |
+| Home menu | ✅ | Full-viewport shell (no `max-w-5xl` cap) with responsive 4/6/8 padding, six tabs, home deploy dossier and a garage that previews the equipped airframe's own two secondary hardpoints; a local DEV tools panel covers invulnerability, time scale, wave/boss control and coin top-up |
 | Settings | ✅ | Persisted controls, graphics presets and post toggles, camera/FOV, HUD scale/opacity, aim assist/radar/pipper, live 5-bus audio mixer with focus mute, profile export/import and diagnostics; gamepad and HUD color themes are deferred |
 
 **Playable today:** all ten arenas — verdant is the default. Every map fights a squad of 4 hostiles
@@ -245,14 +249,20 @@ only dropped a bouncing sphere. `H` altitude hold was removed in the same pass.
   starts one manually whenever the magazine is not full. `CombatManager` exposes `ammo`, `magSize`,
   `isReloading` and the 0–1 reload progress; the HUD puts the counter beside the reticle with a
   `RELOADING` bar underneath. Respawning refills the magazine.
-- Secondary hardpoints: `SECONDARY_MODES` holds `MICRO` (3 charges, 1.2 s lock hold, twin
-  135 m/s missiles, 32 damage in a 4 m splash), `EMP` (2 charges, 30 m radial 3 s stun) and `FLAK`
-  (2 charges, 26 m radial 55 damage). `Q`/RMB fires the selected mode, `1`/`2`/`3` select it, and a
-  brief cooldown blocks repeat fire. Micro missiles reuse eight pooled cone meshes (one shared
-  material, built before `applyCsmToScene`), `_sweepProjectile`, the smoke/explosion pools and
-  impact decals; EMP and flak are direct radial queries, so there is no second collision path or
-  new light. The HUD shows mode, charge pips, the 1.2 s lock bar and the active-reload window.
-  Respawn and `resetForRun` refill every charge.
+- Secondary hardpoints: `SECONDARY_MODES` in `src/game/secondaryWeapons.js` (shared with the
+  garage) holds five modes — `MICRO` (3 charges, 1.2 s lock, twin 135 m/s missiles, 32 damage,
+  4 m splash), `SWARM` (2 charges, 0.9 s lock, four 18-damage darts), `TORPEDO` (2 charges, 1.6 s
+  lock, one 95-damage heavy missile, 7 m splash), `EMP` (2 charges, 30 m / 3 s stun) and `FLAK`
+  (2 charges, 26 m / 55 damage). Each airframe lists two ids in `dronesConfig.secondary`; useWorld
+  resolves them with `secondaryModesFor()` and passes only that rack to `CombatManager`, so
+  `1`/`2` select the frame's pair and `3` is inert. Homing variants carry `kind: 'micro'` and the
+  fire path branches on `kind`, not id. `Q`/RMB fires the selected mode and a brief cooldown blocks
+  repeat fire. Missiles reuse eight pooled cone meshes (one shared material, built before
+  `applyCsmToScene`), `_sweepProjectile`, the smoke/explosion pools and impact decals; EMP and flak
+  are direct radial queries, so there is no second collision path or new light. The HUD shows mode,
+  charge pips, a `1·2` key hint for the two-slot rack, the current mode's lock bar and the
+  active-reload window. Respawn and `resetForRun` refill every charge; `selectSecondary` clears the
+  lock so a short-lock mode cannot inherit a long-lock charge.
 - Active reload: pressing `R` inside the 55–72 % reload bar halves the remaining timer and sets
   `muzzleVelocityBonus` to 1.15 for the next magazine. `startReload()` resets the bonus, and both
   the pipper solver and the fired bolt read it.
@@ -899,7 +909,12 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   next run's world rebuild uses it. Paint jobs are cosmetic, owned once for the whole
   fleet, price 300–550, and only replace the chassis albedo (`color: null` keeps each frame's
   factory colour). Upgrading or repainting at home changes the next launch; no world exists to
-  rebuild while the menu is open.
+  rebuild while the menu is open. The section below the paint shop previews the equipped airframe's
+  own two hardpoints, resolved with `secondaryModesFor()`: X-Ray Micro + Flak, Nano Swarm + Flak,
+  Titan Torpedo + Flak, Nightjar Micro + EMP, Goliath Flak + EMP and Disruptor Swarm + EMP. Each
+  card shows ammo, cooldown, lock/radius and the effect summary; the heading names the frame and the
+  swap keys. Those numbers and the copy live in `src/game/secondaryWeapons.js`, which
+  `CombatManager` also imports, so the card and the trigger cannot drift.
 - **Abilities** (`src/game/AbilityManager.js`, key `F`): one effect per airframe, described entirely
   by the `ability` block in `dronesConfig.js` — id, cooldown, duration and its parameters. The manager
   only drives hooks that already existed or were added for it: `physics.abilityThrustMult` (boost),
@@ -987,9 +1002,24 @@ third-party identity exists.
   and flushes it; fresh adopts the starter. Logout removes the token and restores the pre-account
   guest backup. Logging into an existing account on a new device adopts that cloud save over the
   blank/starter local one, exactly as specified in the account blueprint.
+- **DEV account (local only)**: signing in with callsign `DEV` and password `DEV` never reaches
+  the server. `useGameShell` catches the pair before `loginRequest` (and also on the CREATE path),
+  saves the current guest profile, writes `drone-combat-dev-v1`, switches `authUser` to a local
+  `{ username: 'DEV', dev: true }` object, and adopts `createDevProfile()`: 999,999,999 coins, all
+  six airframes, every module at level 5, all five paints, all ten arenas at 5/5, 999 kills / 50
+  sorties / 50 clears and all 14 awards. `AuthModal` exempts the three-character password from the
+  normal 6-character rule. The flag survives reload; the Profile-save effect skips
+  `scheduleProfileSync` while dev mode is active, and cloud pulls are skipped too. Logout removes the
+  marker and restores the guest backup; Reset rebuilds the dev profile instead of clearing it. This
+  is a front-end test bypass, not an auth feature — gate it behind a build flag before a public
+  deploy. The DEV header/banner and pause menu open `DevPanel`, which writes invulnerability and
+  time scale through `devRef` (read every frame, no world rebuild), delegates wave/boss actions to
+  `CampaignRun.skipWave()`/`spawnBossNow()` via `gameRef`, and tops up coins through a normal profile
+  grant. The panel is available at home and while paused; it never resumes a paused run by itself.
 - **UI**: `HomeScreen` has a prominent guest card (`PLAYING AS GUEST`, browser-only save warning,
   `CREATE ACCOUNT / SIGN IN`) plus a header guest pill, or the callsign + sync status + logout when
-  signed in. `AuthModal` is the cyan tactical dialog with `SIGN IN`, `CREATE`, inline error copy
+  signed in. A dev session replaces the sync chip with an amber `DEV MODE` button and shows a banner
+  naming the unlocked content plus a `DEV TOOLS` shortcut. `AuthModal` is the cyan tactical dialog with `SIGN IN`, `CREATE`, inline error copy
   (`CALLSIGN ALREADY REGISTERED`, `INVALID CALLSIGN OR PASSWORD`, `AUTH SERVER OFFLINE — RUN 'npm run server'`)
   and the guest-progress choice. `vite.config.js` proxies `/api` to `127.0.0.1:8787` in both dev and
   preview so normal play stays same-origin.
@@ -1040,7 +1070,52 @@ correct login adopted the 2,550-coin cloud save and a reload pulled it again. AP
 case-insensitive duplicate rejection, bcrypt hashes, 401s, profile round-trips, invalid/oversize
 profiles and starter creation. No console errors.
 
-### 4.17 App lifecycle & deterministic teardown
+### 4.17 Dev account, DEV tools, full-width home and per-airframe secondaries
+
+**DEV access.** `src/game/devMode.js` owns `isDevCredentials`, the `drone-combat-dev-v1` session
+marker and `createDevProfile(base)`. The shell checks credentials before any network call, so DEV
+works with the companion server stopped. `createDevProfile` preserves the current equipped frame and
+best-run records, then fills the rest of the test save. `handleReset` rebuilds it; `handleAuthLogout`
+clears the marker, clears any token defensively, and adopts `loadGuestProfile() ?? defaultProfile()`.
+The profile saver is `if (authUser && !devMode) scheduleProfileSync(profile)`, so DEV never produces a
+cloud request. The session is intentionally local to one browser; there is no server row, JWT or
+cross-device sync.
+
+**Full-width home.** The menu root is a full-viewport scroll container; the content wrapper is
+`mx-auto flex min-h-full w-full flex-col px-4 py-4 sm:px-6 lg:px-8 lg:py-6` with no `max-w-5xl`.
+At 1440×900 the content measured the full 1440 px and the old cap was absent. The deploy grid keeps
+its 2-column layout, the map buttons and airframe card stretch into the extra width, and the garage
+uses a full-width row for secondaries. Responsive padding is the only gutter, so 1920 screens get
+more usable space instead of a centred island.
+
+**Per-airframe secondaries.** `dronesConfig.secondary` gives every frame a two-id rack and the
+garage resolves it with `secondaryModesFor()` instead of listing the whole catalog. The six racks:
+X-Ray Micro + Flak, Nano Swarm + Flak, Titan Torpedo + Flak, Nightjar Micro + EMP, Goliath Flak +
+EMP and Disruptor Swarm + EMP. The section is `lg:col-span-2`, renders one card per slot, and the
+heading shows `Q to fire · 1/2 to swap` for that frame. Swarm (four 18-damage darts, 0.9 s lock)
+and Torpedo (one 95-damage heavy missile, 1.6 s lock) share `kind: 'micro'` with Micro, so the
+existing missile pool and fire path handle all three. `HUD` receives the resolved count/index and
+shows a dynamic key hint (`1·2`) plus the current mode's lock bar.
+
+**DEV tools.** `DevPanel` is reachable from the home header/banner and the pause menu. It toggles
+invulnerability (all four player damage paths are guarded), sets simulation speed to 0.5×/1×/2×,
+skips the current wave, summons a Dreadnought, and tops the wallet back up. Invulnerability and time
+scale go through `devRef`, which `useFlightLoop` reads every frame; wave/boss actions go through
+`gameRef` into `CampaignRun.skipWave()`/`spawnBossNow()`, so no parallel campaign state exists. The
+panel is menu/pause-only; it does not mount or resume a world.
+
+Verified 2026-12-06 in muted headless Chrome at 1440×900 with the server stopped: DEV / DEV produced
+`coins 999,999,999`, 6 owned airframes, 5 skins, 10 arenas at 5/5, all modules at 5 and 14 awards;
+INTEL showed 10/10 operations and 5/5 dossiers. All six garage racks matched their expected pairs
+and hid the modes they do not carry. In flight, the Goliath read `Q · FLAK`, `1·2` and switched to
+EMP; the Titan read `Q · TORPEDO` and switched to Flak; firing drew the ammo pips down. The DEV
+panel's 2× setting advanced the sortie timer 1.96 s → 3.95 s over equal real-time windows, skip wave
+moved the level-5 HUD from `WAVE 1/3` to `WAVE 2/3`, spawn boss produced the `AEGIS-01 "IRON
+WARDEN"` bar, and invulnerability blocked collision and hazard damage in a direct manager check
+(1000 → 1000, then 1000 → 748 with it off). Top-up restored a zeroed wallet to 999,999,999. Reload
+restored DEV; logout cleared the marker and returned to the 0-coin guest save. No console errors.
+
+### 4.18 App lifecycle & deterministic teardown
 
 `useGameShell` owns the top-level lifecycle and refuses illegal transitions:
 
@@ -1662,6 +1737,35 @@ Phase 6 holds the larger presentation work from the 2026-12-02 review (hero dron
 VFX, surface reactions, visor HUD, lighting moods). It is deliberately not folded in here: it is
 bigger than "juice" and several items depend on Phase 2's projectile resolution and on CSM.
 
+### Menu usability & DEV access — ✅ completed 2026-12-06
+
+- Local `DEV` / `DEV` account: all-content profile (999,999,999 coins, six airframes, modules at 5,
+  five paints, all ten arenas at 5/5, all 14 awards), session flag survives reload, logout restores
+  the guest save, Reset rebuilds the dev save, no token or cloud sync.
+- Home shell fills the laptop viewport: removed `max-w-5xl`, added 4/6/8 responsive padding, verified
+  at 1440×900 (content 1440 px).
+- Per-airframe secondary loadouts: each chassis carries a distinct two-slot rack in
+  `dronesConfig.secondary`; added Swarm and Torpedo homing variants behind a shared `kind` path, and
+  the garage/HUD only show the equipped frame's modes.
+- DEV tools panel: invulnerability, 0.5×/1×/2× simulation speed, wave skip, boss summon and coin
+  top-up, opened from home and pause; all actions delegate into the existing shell, combat and
+  campaign paths.
+
+### Next steps after the menu pass
+
+1. **Secondary tuning and upgrades (M).** The racks are real, but all five modes share one fire path
+   and there are no secondary upgrades. Tune Swarm/Torpedo against the Dreadnought, then add a
+   secondary module ladder or alternate fire mode without turning `CombatManager` into a weapon
+   framework.
+2. **DEV level jump and teleport (S).** The panel covers survivability, speed, wave/boss and coins;
+   add start-at-level, beacon teleport and a free-camera toggle to make map and boss checks faster.
+3. **Gate DEV in production (S).** Wrap the credential branch, home banner and `DevPanel` in
+   `import.meta.env.DEV` or an explicit Vite flag before any public build.
+4. **Responsive audit (S).** Check 1920 ultrawide and 1024 tablet: long settings rows and the
+   garage's two-card row are the likely pressure points.
+5. **Begin Phase 5 (M).** Code-split `three` and lazy-load the HUD; the single chunk is ~1.42 MB
+   (394 kB gzip).
+
 ### Phase 5 — Performance, lifecycle, maintainability (M)
 
 - ✅ **Collider spatial hash** (2026-12-06): `src/utils/colliderGrid.js` — one 16 m XZ grid per map,
@@ -1676,7 +1780,7 @@ bigger than "juice" and several items depend on Phase 2's projectile resolution 
 - Split the bundle: `three` in its own chunk, lazy-load the HUD; cap device pixel ratio; scale
   shadow map by device; pause the loop on `visibilitychange`.
 - ✅ Split `App.jsx` (2026-12-04): `useWorld` owns build/dispose, `useFlightLoop` owns the frame
-  loop and run lifecycle, `useGameShell` owns profile/menu/economy; `App.jsx` is 91 lines of
+  loop and run lifecycle, `useGameShell` owns profile/menu/economy; `App.jsx` is 98 lines of
   composition. No behaviour change.
 - Move per-frame telemetry out of React state or throttle it to ~10 Hz.
 - Optional, only when physics/terrain math starts changing: add Vitest for pure modules

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createColliderGrid } from '../utils/colliderGrid';
+import { SECONDARY_MODES } from '../game/secondaryWeapons';
 
 // A bolt is one mesh with one material, so its three visual stages (core,
 // envelope, sparks) are merged into a single geometry and told apart by the
@@ -148,23 +149,9 @@ const DEATH_SMOKE_INTERVAL = 0.1;
 const DEATH_MIN_SPIN = 4.5;
 const DEATH_MAX_SPIN = 11.0;
 
-// Secondary hardpoints. Q or right-click fires the selected mode; 1/2/3 swap
-// modes. Micro missiles reuse the pooled cone/sweep path, while EMP and flak
-// are short radial effects so they need no projectile or new light.
-const SECONDARY_MODES = [
-  {
-    id: 'micro', name: 'MICRO', ammo: 3, cooldown: 1.3, lockTime: 1.2,
-    missiles: 2, speed: 135, turnRate: 6.0, damage: 32, splash: 4, life: 4.5,
-  },
-  {
-    id: 'emp', name: 'EMP', ammo: 2, cooldown: 4.5,
-    radius: 30, stun: 3.0,
-  },
-  {
-    id: 'flak', name: 'FLAK', ammo: 2, cooldown: 3.0,
-    radius: 26, damage: 55,
-  },
-];
+// Secondary hardpoints come from `game/secondaryWeapons.js` so the garage
+// preview and the live manager read one definition. Micro missiles reuse the
+// pooled cone/sweep path; EMP and flak are radial effects with no projectile.
 const MISSILE_POOL_SIZE = 8;
 const MISSILE_SMOKE_INTERVAL = 0.08;
 const ACTIVE_RELOAD_START = 0.55;
@@ -832,6 +819,9 @@ export class CombatManager {
     // the player from enemy targeting, and every shot bumps a counter so a
     // cloak can break the frame the player fires.
     this.playerDamageScale = 1;
+    // DEV tools flag. The shell writes it each frame; when true every player
+    // damage path below is a no-op (radial hazards, collisions, bolts, zones).
+    this.devInvulnerable = Boolean(options.devInvulnerable);
     this.playerCloaked = false;
     this.playerShotCount = 0;
     this.collisionMinSpeed = 8;
@@ -877,9 +867,13 @@ export class CombatManager {
     });
     this.missilePool = [];
     this.missiles = [];
-    this.secondaryModes = SECONDARY_MODES;
+    // Airframe-specific rack. The caller resolves ids from `dronesConfig` so a
+    // light interceptor and a heavy gunship expose different secondaries.
+    this.secondaryModes = options.secondaryModes?.length
+      ? options.secondaryModes
+      : SECONDARY_MODES;
     this.secondaryIndex = 0;
-    this.secondaryAmmo = SECONDARY_MODES.map((mode) => mode.ammo);
+    this.secondaryAmmo = this.secondaryModes.map((mode) => mode.ammo);
     this.secondaryCooldown = 0;
     this.lockTime = 0;
     this.muzzleVelocityBonus = 1;
@@ -1200,7 +1194,7 @@ export class CombatManager {
   }
 
   applyHazardDamage(amount, playerYaw, kind = 'hazard') {
-    if (this.isPlayerDead || amount <= 0) return false;
+    if (this.isPlayerDead || amount <= 0 || this.devInvulnerable) return false;
     this.playerHealth = Math.max(
       0,
       this.playerHealth - Math.max(1, Math.round(amount * this.playerDamageScale))
@@ -1653,6 +1647,9 @@ export class CombatManager {
     if (!Number.isInteger(index) || index < 0 || index >= this.secondaryModes.length) return false;
     if (index === this.secondaryIndex) return false;
     this.secondaryIndex = index;
+    // Do not carry a lock built for the previous hardpoint into a shorter- or
+    // longer-lock mode.
+    this.lockTime = 0;
     return true;
   }
 
@@ -1665,11 +1662,17 @@ export class CombatManager {
   }
 
   _launchMicroMissile(playerPos, playerRot, target, slot) {
+    const mode = this.secondaryMode;
     const forward = FORWARD_AXIS.clone().applyEuler(playerRot).normalize();
     const right = new THREE.Vector3(1, 0, 0).applyEuler(playerRot);
+    // Spread a two- or four-missile volley across the front arms instead of
+    // stacking every hardpoint on one side.
+    const lateral = mode.missiles > 1
+      ? (slot / (mode.missiles - 1)) * 1.8 - 0.9
+      : 0;
     const spawnPos = playerPos.clone()
       .addScaledVector(forward, 1.4)
-      .addScaledVector(right, slot === 0 ? -0.9 : 0.9);
+      .addScaledVector(right, lateral);
     spawnPos.y -= 0.08;
 
     const mesh = this.missilePool.pop();
@@ -1677,7 +1680,6 @@ export class CombatManager {
     mesh.visible = true;
     mesh.position.copy(spawnPos);
     mesh.quaternion.setFromUnitVectors(FORWARD_AXIS, forward);
-    const mode = this.secondaryMode;
 
     this.missiles.push({
       mesh,
@@ -1703,17 +1705,17 @@ export class CombatManager {
     const mode = this.secondaryMode;
     if (this.secondaryAmmo[this.secondaryIndex] <= 0) return false;
 
-    if (mode.id === 'micro') {
+    if (mode.kind === 'micro') {
       const target = this.lockedEnemy;
       if (!target || target.isDead || this.lockTime < mode.lockTime) return false;
       for (let i = 0; i < mode.missiles; i++) {
         this._launchMicroMissile(playerPos, playerRot, target, i);
       }
       this._triggerEvasion(target);
-    } else if (mode.id === 'emp') {
+    } else if (mode.kind === 'emp') {
       this.stunEnemies(mode.stun, mode.radius);
       this._spawnShieldRipple(playerPos, this.playerShieldColor, mode.radius * 0.9);
-    } else if (mode.id === 'flak') {
+    } else if (mode.kind === 'flak') {
       for (const enemy of this.enemies) {
         if (enemy.isDead) continue;
         const dist = enemy.position.distanceTo(playerPos);
@@ -2402,6 +2404,7 @@ export class CombatManager {
 
   applyCollisionImpact(impactSpeed, playerPos, impactNormal = null, playerYaw = 0) {
     if (this.isPlayerDead || impactSpeed <= this.collisionMinSpeed) return false;
+    if (this.devInvulnerable) return false;
 
     const damage = Math.round((impactSpeed - this.collisionMinSpeed) * this.collisionDamagePerMps);
     if (damage <= 0) return false;
@@ -2548,14 +2551,16 @@ export class CombatManager {
           this.environment?.damageTarget(hit.target, p.damage, hit.point);
           hitRegistered = true;
         } else if (hit.kind === 'player') {
-          this.playerHealth = Math.max(0, this.playerHealth - Math.max(1, Math.round(p.damage * this.playerDamageScale)));
           playerHitRegistered = true;
+          if (!this.devInvulnerable) {
+            this.playerHealth = Math.max(0, this.playerHealth - Math.max(1, Math.round(p.damage * this.playerDamageScale)));
 
-          const hitDir = p.source
-            ? new THREE.Vector3().subVectors(p.source, playerPhysics.position)
-            : hit.normal.clone().negate();
-          this._recordDamage('laser', p.damage, hitDir, playerPhysics.rotation.y, hit.point, hit.normal);
-          this._spawnShieldRipple(hit.point, this.playerShieldColor, PLAYER_SHIELD_SIZE);
+            const hitDir = p.source
+              ? new THREE.Vector3().subVectors(p.source, playerPhysics.position)
+              : hit.normal.clone().negate();
+            this._recordDamage('laser', p.damage, hitDir, playerPhysics.rotation.y, hit.point, hit.normal);
+            this._spawnShieldRipple(hit.point, this.playerShieldColor, PLAYER_SHIELD_SIZE);
+          }
 
           if (this.playerHealth <= 0) {
             this.isPlayerDead = true;
@@ -2657,10 +2662,12 @@ export class CombatManager {
       if (inHazard) {
         this.hazardDamageTimer -= delta;
         if (this.hazardDamageTimer <= 0) {
-          this.playerHealth = Math.max(0, this.playerHealth - Math.max(1, Math.round(10 * this.playerDamageScale)));
+          if (!this.devInvulnerable) {
+            this.playerHealth = Math.max(0, this.playerHealth - Math.max(1, Math.round(10 * this.playerDamageScale)));
+            // Hazards damage from below the drone: no horizontal direction.
+            this._recordDamage('hazard', 10, null, playerPhysics.rotation.y);
+          }
           hazardHit = true;
-          // Hazards damage from below the drone: no horizontal direction.
-          this._recordDamage('hazard', 10, null, playerPhysics.rotation.y);
           this.hazardDamageTimer = 0.5;
 
           if (this.playerHealth <= 0 && !this.isPlayerDead) {

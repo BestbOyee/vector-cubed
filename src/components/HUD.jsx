@@ -530,9 +530,13 @@ export default function HUD({
                     />
                   ))}
                 </span>
-                <span className="text-[7px] text-slate-600">1·2·3</span>
+                {(combatState.secondaryCount ?? 3) > 1 && (
+                  <span className="text-[7px] text-slate-600">
+                    {Array.from({ length: combatState.secondaryCount ?? 3 }, (_, i) => i + 1).join('·')}
+                  </span>
+                )}
               </div>
-              {combatState.secondaryId === 'micro' && (combatState.lockProgress ?? 1) < 1 && (
+              {combatState.secondaryKind === 'micro' && (combatState.lockProgress ?? 1) < 1 && (
                 <div className="mt-0.5 h-0.5 w-20 overflow-hidden rounded-full bg-slate-800">
                   <div
                     className="h-full bg-emerald-400"

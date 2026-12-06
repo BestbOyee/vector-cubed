@@ -7,6 +7,7 @@ import { AbilityManager } from '../game/AbilityManager';
 import EngineSound from '../audio/EngineSound';
 import { disposeRadioAudio, setRadioLevel, setRadioMuted } from '../audio/RadioAudio';
 import { skinColor } from '../game/upgrades';
+import { secondaryModesFor } from '../game/secondaryWeapons';
 import mapModules from '../maps/registry.js';
 import { buildSkyDome } from '../utils/skyDome';
 import {
@@ -387,6 +388,7 @@ export function useWorld({
   settings,
   settingsRef,
   appStateRef,
+  devRef,
   setVisionMode,
   onToggleCamera,
 }) {
@@ -691,9 +693,12 @@ export function useWorld({
       // through the same spatial hash (no second grid).
       propColliders: activeMapBuilt.colliders,
       colliderGrid: physics.colliderGrid,
-      // Airframe trade-offs: hull size and gun profile come from the shop.
+      // Airframe trade-offs: hull size, gun profile and the secondary rack all
+      // come from the selected catalog frame.
       hull: airframe.hull,
       weapon: airframe.weapon,
+      secondaryModes: secondaryModesFor(airframe),
+      devInvulnerable: Boolean(devRef?.current?.invulnerable),
     });
 
     // Interactive arenas: defense turrets, biome traps and thermal updrafts.
@@ -1335,7 +1340,7 @@ export function useWorld({
       renderer.domElement.remove();
       setWorld(null);
     };
-  }, [airframe, skin, selectedDrone, selectedMap, settings?.shadows, setVisionMode, onToggleCamera]);
+  }, [airframe, skin, selectedDrone, selectedMap, settings?.shadows, devRef, setVisionMode, onToggleCamera]);
 
   // Apply runtime settings after the world exists and whenever a toggle/slider
   // changes. The build effect above deliberately ignores the rest of `settings`

@@ -62,11 +62,14 @@ export default function AuthModal({
 
   const submit = async (action) => {
     const pilot = callsign.trim();
+    // The local DEV account is intentionally exempt from the normal password
+    // length rule; it never reaches the auth server.
+    const devLogin = pilot.toUpperCase() === 'DEV' && password === 'DEV';
     if (pilot.length < 3 || pilot.length > 16) {
       setError('INVALID_CALLSIGN');
       return;
     }
-    if (password.length < 6) {
+    if (!devLogin && password.length < 6) {
       setError('PASSWORD_TOO_SHORT');
       return;
     }

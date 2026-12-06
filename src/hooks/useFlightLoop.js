@@ -121,6 +121,7 @@ export function useFlightLoop({
   setTelemetry,
   setCombatState,
   settingsRef,
+  devRef = null,
   radio = null,
 }) {
   useEffect(() => {
@@ -233,6 +234,12 @@ export function useFlightLoop({
             campaignHud = snapshot;
             setCampaignState(snapshot);
           },
+          devSkipWave() {
+            return campaignRun ? campaignRun.skipWave() : false;
+          },
+          devSpawnBoss() {
+            return campaignRun ? campaignRun.spawnBossNow() : false;
+          },
         };
 
         // The run spec is created before GameSession mounts; starting here means
@@ -319,7 +326,11 @@ export function useFlightLoop({
       // Paused keeps the session mounted but freezes simulation and rendering;
       // the pause overlay is the only thing that can resume it.
       if (appStateRef.current !== 'PLAYING') return;
-      const delta = Math.min(clock.getDelta(), 0.1);
+      const timeScale = devRef?.current?.timeScale ?? 1;
+      const delta = Math.min(clock.getDelta(), 0.1) * timeScale;
+      // DEV tools: the flag is pushed every frame so toggling it while paused
+      // takes effect on the first resumed frame without rebuilding the world.
+      combatManager.devInvulnerable = Boolean(devRef?.current?.invulnerable);
       const prefs = settingsRef.current || {};
 
       let collisionImpact = 0;
@@ -893,10 +904,15 @@ export function useFlightLoop({
             : 0,
           secondaryMode: combatManager.secondaryMode.name,
           secondaryId: combatManager.secondaryMode.id,
+          secondaryKind: combatManager.secondaryMode.kind,
+          secondaryIndex: combatManager.secondaryIndex,
+          secondaryCount: combatManager.secondaryModes.length,
           secondaryAmmo: combatManager.secondaryAmmo[combatManager.secondaryIndex],
           secondaryMax: combatManager.secondaryMode.ammo,
           secondaryReady: combatManager.secondaryReady,
-          lockProgress: Math.min(1, combatManager.lockTime / Math.max(0.01, combatManager.secondaryModes[0].lockTime)),
+          lockProgress: combatManager.secondaryMode.kind === 'micro'
+            ? Math.min(1, combatManager.lockTime / Math.max(0.01, combatManager.secondaryMode.lockTime))
+            : 0,
           activeReloadReady: combatManager.activeReloadReady,
           muzzleBonus: combatManager.muzzleVelocityBonus,
           ability: abilityManager.snapshot()
@@ -977,6 +993,7 @@ export function useFlightLoop({
     setTelemetry,
     setCombatState,
     settingsRef,
+    devRef,
     radio,
   ]);
 }
