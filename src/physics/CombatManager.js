@@ -1182,6 +1182,32 @@ export class CombatManager {
     return coins;
   }
 
+  /** Apply a relay-approved Sky Collapse nanite cache to the local airframe. */
+  applyNaniteCache(type, playerPhysics) {
+    if (this.isPlayerDead) return false;
+    if (type === 'shield') {
+      this.playerHealth = Math.min(this.playerMaxHealth, this.playerHealth + 300);
+      return true;
+    }
+    if (type === 'overclock') {
+      if (!playerPhysics) return false;
+      playerPhysics.boostGauge = 1;
+      playerPhysics.boostCooldown = 0;
+      playerPhysics.boostReady = true;
+      return true;
+    }
+    if (type === 'ammo') {
+      this.ammo = this.magSize;
+      this.isReloading = false;
+      this.reloadTimer = 0;
+      this.secondaryAmmo = this.secondaryModes.map((mode, index) =>
+        Math.min(mode.ammo, (this.secondaryAmmo[index] ?? 0) + 2)
+      );
+      return true;
+    }
+    return false;
+  }
+
   // Shared damage entry points for environment effects: enemies keep the same
   // kill credit/death spiral as a bolt kill, and the player takes hazard damage
   // through the normal HUD damage event.

@@ -166,6 +166,9 @@ export function useFlightLoop({
         let brZone = brMatch?.zone ?? null;
         let brElapsed = 0;
         let brLocalEliminated = false;
+        let spectatorId = null;
+        let lastCachePickupAt = 0;
+        const lootField = isBattleRoyale ? world.lootField : null;
         const unsubscribeBattleRoyale = isBattleRoyale && brClient
           ? brClient.subscribe((message) => {
               if (message.type === 'snapshot') {
@@ -197,9 +200,25 @@ export function useFlightLoop({
                 } else {
                   combatManager.markRemoteEliminated(message.victimId);
                 }
+              } else if (message.type === 'pickup') {
+                lootField?.markPicked(message.cacheId);
               }
             })
           : null;
+
+        // Post-death camera control. The same arrow keys stay inert while the
+        // local airframe is alive, so normal flight input is untouched.
+        const handleSpectatorKey = (event) => {
+          if (!isBattleRoyale || !combatManager.isPlayerDead) return;
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+          const alive = (brClient?.remotePlayers ?? []).filter((pilot) => pilot.alive);
+          if (alive.length === 0) return;
+          const current = alive.findIndex((pilot) => pilot.id === spectatorId);
+          const step = event.key === 'ArrowRight' ? 1 : -1;
+          spectatorId = alive[(current + step + alive.length) % alive.length].id;
+          event.preventDefault();
+        };
+        window.addEventListener('keydown', handleSpectatorKey);
 
         const endRun = (status, { plan, elapsed, kills, wave }) => {
           const mode = modeRef.current;
@@ -299,10 +318,10 @@ export function useFlightLoop({
           combatManager.autoRespawn = false;
           combatManager.allowPlayerRespawn = false;
           combatManager.devInvulnerable = Boolean(devRef?.current?.invulnerable);
-          const spawn = brMatch?.spawn ?? { x: 0, y: 160, z: 0, yaw: 0 };
+          const spawn = brMatch?.spawn ?? { x: 0, y: 320, z: 0, yaw: 0 };
           physics.position.set(spawn.x, spawn.y, spawn.z);
-          physics.velocity.set(0, -18, 0);
-          physics.rotation.set(0, spawn.yaw ?? 0, 0);
+          physics.velocity.set(0, -24, 0);
+          physics.rotation.set(-0.5, spawn.yaw ?? 0, 0);
           physics.throttle = 0;
           combatManager._playerPosition = physics.position;
           combatManager.playerHealth = combatManager.playerMaxHealth;
@@ -410,10 +429,23 @@ export function useFlightLoop({
 
       if (isBattleRoyale) {
         remotePilotLayer?.update(delta, brClient?.remotePlayers, combatManager);
+        lootField?.update(delta, brElapsed);
         const outside = brZone
           ? Math.hypot(physics.position.x - brZone.cx, physics.position.z - brZone.cz) > brZone.radius
           : false;
         ringZone?.update(delta, brZone, outside);
+        if (!combatManager.isPlayerDead && !brLocalEliminated && appStateRef.current === 'PLAYING') {
+          const now = performance.now();
+          if (now - lastCachePickupAt > 750) {
+            const cache = lootField?.nearest(physics.position, 8.5);
+            if (cache && !lootField.isPicked(cache.id)) {
+              lastCachePickupAt = now;
+              lootField.markPicked(cache.id);
+              combatManager.applyNaniteCache(cache.type, physics);
+              brClient?.sendPickup(cache.id, cache.type);
+            }
+          }
+        }
         if (!combatManager.isPlayerDead && !brLocalEliminated && appStateRef.current === 'PLAYING') {
           brClient?.sendState({
             x: physics.position.x,
@@ -806,7 +838,23 @@ export function useFlightLoop({
                         // on the wreck. Snapshots are already interpolated by the
                         // proxy layer; the camera only needs a slow cinematic arc.
                         if (isBattleRoyale && combatManager.isPlayerDead) {
-                          const survivor = brClient?.remotePlayers?.find((pilot) => pilot.alive);
+                          const alive = (brClient?.remotePlayers ?? []).filter((pilot) => pilot.alive);
+                          let survivor = alive.find((pilot) => pilot.id === spectatorId);
+                          if (!survivor && alive.length > 0) {
+                            survivor = alive.reduce((closest, pilot) => {
+                              if (!closest) return pilot;
+                              const distance = Math.hypot(
+                                pilot.x - physics.position.x,
+                                pilot.z - physics.position.z
+                              );
+                              const closestDistance = Math.hypot(
+                                closest.x - physics.position.x,
+                                closest.z - physics.position.z
+                              );
+                              return distance < closestDistance ? pilot : closest;
+                            }, null);
+                            spectatorId = survivor?.id ?? null;
+                          }
                           const focus = survivor
                             ? new THREE.Vector3(survivor.x, survivor.y, survivor.z)
                             : physics.position.clone();
@@ -978,6 +1026,13 @@ export function useFlightLoop({
           boostGauge: physics.boostGauge,
           boostReady: physics.boostReady,
           missionTime: isBattleRoyale ? brElapsed : (campaignRun?.elapsed ?? 0),
+          spectator:
+            isBattleRoyale && combatManager.isPlayerDead && spectatorId
+              ? (() => {
+                  const pilot = brClient?.remotePlayers?.find((entry) => entry.id === spectatorId);
+                  return pilot ? { id: pilot.id, callsign: pilot.callsign } : null;
+                })()
+              : null,
           radarRange: combatManager.radarRange,
           radarJammed: combatManager.radarJammed,
           updraft: physics.updraftStrength,
@@ -1079,6 +1134,7 @@ export function useFlightLoop({
     return () => {
       cancelAnimationFrame(animationFrameId);
       unsubscribeBattleRoyale?.();
+      window.removeEventListener('keydown', handleSpectatorKey);
       gameRef.current = {};
     };
   }, [

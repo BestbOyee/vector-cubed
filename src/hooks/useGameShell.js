@@ -551,6 +551,7 @@ export function useGameShell() {
       radarJammed: false,
       updraft: 0,
       proximity: null,
+      spectator: null,
       leadFrame: { visible: false, x: 50, y: 50, locked: false },
       diagnostics: undefined,
     }));

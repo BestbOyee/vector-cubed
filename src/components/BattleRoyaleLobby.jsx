@@ -13,9 +13,9 @@ import {
 } from 'lucide-react';
 
 const ERROR_COPY = {
-  CONNECT_FAILED: 'Relay offline — start `npm run server` and try again.',
-  CONNECT_TIMEOUT: 'Relay timed out. Check the server and network, then retry.',
-  CONNECTION_LOST: 'Relay connection lost. Rejoin with the room code.',
+  CONNECT_FAILED: 'Relay offline — run `npm run server` in the project, then press Create room again.',
+  CONNECT_TIMEOUT: 'Relay timed out. Check the server and network, then press Create room again.',
+  CONNECTION_LOST: 'Relay connection dropped. Press Create room to reconnect.',
   ROOM_NOT_FOUND: 'No room with that code. Check the five characters.',
   ROOM_FULL: 'That room already has 32 pilots.',
   MATCH_IN_PROGRESS: 'That match has already started.',
@@ -169,14 +169,14 @@ export default function BattleRoyaleLobby({
             </span>
           </div>
           <p className="mt-3 max-w-xl text-[12px] leading-relaxed text-slate-400">
-            Up to 32 pilots drop into the ion ring. One airframe, no respawns. The
-            electromagnetic wall collapses in three phases until only one pilot is
-            still transmitting.
+            Up to 32 pilots dive from a 320 m carrier hold into the ion ring. One
+            airframe, no respawns. The electromagnetic wall collapses in three phases
+            until only one pilot is still transmitting.
           </p>
           <div className="mt-4 grid grid-cols-3 gap-2">
             {[
               ['FORMAT', '32 pilots'],
-              ['RING', '5:30 collapse'],
+              ['RING', '4:30 collapse'],
               ['LIVES', 'One'],
             ].map(([label, value]) => (
               <div key={label} className="rounded-lg border border-slate-800 bg-slate-950/50 px-2.5 py-2">

@@ -301,6 +301,7 @@ export default function HUD({
     ? toMapPercent(brLive.cx, brLive.cz)
     : null;
   const brClock = brLive ? formatMissionTime(brLive.nextChangeIn) : '00:00.00';
+  const brNotice = battleRoyale?.notice;
 
   const altitude = Number(telemetry.altitude);
   const speed = Number(telemetry.speed);
@@ -390,6 +391,17 @@ export default function HUD({
         </div>
       )}
 
+      {brActive && brNotice && !brEliminated && (
+        <div className="pointer-events-none fixed bottom-24 left-1/2 z-30 -translate-x-1/2 rounded-lg border border-cyan-500/30 bg-slate-950/85 px-4 py-2 text-center font-mono uppercase tracking-[0.14em] text-slate-300 shadow-[0_0_24px_rgba(34,211,238,0.12)] backdrop-blur-sm">
+          <div className="text-[9px] font-black text-cyan-300">
+            {brNotice.self ? 'Nanite cache acquired' : `${brNotice.callsign} collected a cache`}
+          </div>
+          <div className="mt-0.5 text-[8px] text-slate-400">
+            {brNotice.label} · {brNotice.detail}
+          </div>
+        </div>
+      )}
+
       {brActive && battleRoyale?.feed?.length > 0 && (
         <div className="pointer-events-none fixed bottom-4 left-4 z-20 w-[min(310px,42vw)] space-y-1">
           {battleRoyale.feed.map((entry) => (
@@ -413,35 +425,35 @@ export default function HUD({
       )}
 
       {brActive && combatState.isDead && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-red-950/70 backdrop-blur-md">
-          <div className="hud-panel hud-cut w-[min(420px,90vw)] border-red-500/30 p-8 text-center">
-            <div className="relative mx-auto mb-5 flex h-16 w-16 items-center justify-center">
+        <div className="pointer-events-none fixed inset-x-0 bottom-16 z-40 flex justify-center px-4">
+          <div className="hud-panel hud-cut w-[min(470px,94vw)] border-red-500/30 bg-slate-950/90 p-4 text-center backdrop-blur-md">
+            <div className="relative mx-auto mb-2 flex h-10 w-10 items-center justify-center">
               <div className="absolute inset-0 rounded-full border border-red-500/30" />
               <div className="absolute inset-0 animate-ping rounded-full border border-red-500/30" />
-              <Skull className="h-7 w-7 text-red-400" />
+              <Skull className="h-5 w-5 text-red-400" />
             </div>
-            <div className="font-mono text-xl font-black uppercase tracking-[0.22em] text-red-400">
+            <div className="font-mono text-base font-black uppercase tracking-[0.22em] text-red-400">
               Airframe Destroyed
             </div>
-            <div className="mt-1 font-mono text-[10px] uppercase tracking-[0.2em] text-slate-400">
-              Spectating · one life · no rebuild
+            <div className="mt-1 font-mono text-[9px] uppercase tracking-[0.18em] text-slate-400">
+              Spectating {telemetry.spectator?.callsign ?? 'surviving pilot'}
             </div>
-            <div className="my-5 grid grid-cols-2 gap-3 border-y border-slate-800/80 py-4">
+            <div className="my-3 grid grid-cols-2 gap-3 border-y border-slate-800/80 py-2">
               <div>
                 <div className="hud-label">Pilots Alive</div>
-                <div className="hud-num font-mono text-2xl font-black text-cyan-300">
+                <div className="hud-num font-mono text-xl font-black text-cyan-300">
                   {brLive?.alive ?? 0}/{brLive?.total ?? 0}
                 </div>
               </div>
               <div>
                 <div className="hud-label">Your Kills</div>
-                <div className="hud-num font-mono text-2xl font-black text-red-300">
+                <div className="hud-num font-mono text-xl font-black text-red-300">
                   {brLive?.kills ?? combatState.kills}
                 </div>
               </div>
             </div>
-            <div className="font-mono text-[9px] uppercase tracking-[0.18em] text-slate-500">
-              Match continues until one pilot remains
+            <div className="font-mono text-[8px] uppercase tracking-[0.18em] text-slate-500">
+              <b className="text-slate-300">← / →</b> cycle pilots · match continues until one remains
             </div>
           </div>
         </div>

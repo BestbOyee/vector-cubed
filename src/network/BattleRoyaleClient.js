@@ -28,6 +28,7 @@ export class BattleRoyaleClient {
     this.lastMessageAt = 0;
     this.serverOffset = 0;
     this.connectedAt = 0;
+    this.closing = false;
   }
 
   subscribe(listener) {
@@ -43,10 +44,12 @@ export class BattleRoyaleClient {
     if (this.socket?.readyState === WebSocket.OPEN) return Promise.resolve();
     if (this.connectPromise) return this.connectPromise;
 
+    this.closing = false;
     this.connectPromise = new Promise((resolve, reject) => {
       const socket = new WebSocket(socketUrl());
       this.socket = socket;
       let settled = false;
+      let opened = false;
       const timeout = setTimeout(() => {
         if (settled) return;
         settled = true;
@@ -58,6 +61,7 @@ export class BattleRoyaleClient {
       socket.onopen = () => {
         if (settled) return;
         settled = true;
+        opened = true;
         clearTimeout(timeout);
         this.connectedAt = Date.now();
         resolve();
@@ -84,13 +88,24 @@ export class BattleRoyaleClient {
 
       socket.onclose = () => {
         clearTimeout(timeout);
-        this.socket = null;
-        this.connectPromise = null;
-        if (!settled) {
-          settled = true;
-          reject(new Error('CONNECT_FAILED'));
+        // A retry can already own a newer socket; this one is done either way.
+        const current = this.socket === socket;
+        if (current) {
+          this.socket = null;
+          this.connectPromise = null;
+        }
+        if (!opened) {
+          // The relay was never reached (no process listening, blocked port or
+          // a dead proxy). Report it as an offline relay, not as a dropped
+          // session, and let the lobby offer a retry.
+          if (!settled) {
+            settled = true;
+            reject(new Error('CONNECT_FAILED'));
+          }
           return;
         }
+        // A deliberate leave() closes the socket too; that is not a lost link.
+        if (!current || this.closing) return;
         this._emit({ type: 'disconnected' });
       };
     });
@@ -155,6 +170,7 @@ export class BattleRoyaleClient {
   }
 
   disconnect() {
+    this.closing = true;
     this.leave();
     this.socket?.close();
     this.socket = null;
@@ -184,6 +200,10 @@ export class BattleRoyaleClient {
 
   sendSelfHit(damage, source = 'IMPACT') {
     this.send({ type: 'selfHit', damage, source });
+  }
+
+  sendPickup(cacheId, cacheType) {
+    this.send({ type: 'pickup', cacheId, cacheType });
   }
 
   get self() {

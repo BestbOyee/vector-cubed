@@ -17,8 +17,8 @@ flight model owns everything that moves.
 
 Stack: **React 18.3 · Three.js 0.186 · Vite 5.4 · Tailwind CSS 4** (via `@tailwindcss/vite`) ·
 lucide-react icons. Plain JavaScript, JSX, no TypeScript, no test runner, no linter config.
-Production bundle is a single ~1,469 kB chunk (406 kB gzip) plus an ~82 kB
-stylesheet (13.4 kB gzip; the exact size moves with what Tailwind scans).
+Production bundle is a single ~1,475 kB chunk (408 kB gzip) plus an ~83 kB
+stylesheet (13.5 kB gzip; the exact size moves with what Tailwind scans).
 
 ---
 
@@ -76,6 +76,7 @@ stylesheet (13.4 kB gzip; the exact size moves with what Tailwind scans).
 │   │   ├── CampaignRun.js       # wave quota, difficulty curve, boss finale, extraction, win/fail
 │   │   ├── campaignTimeline.js  # story-ordered route + chain unlock from previous operation
 │   │   ├── RingZone.js          # server-timed ion-ring cylinder shader and radius smoothing
+│   │   ├── LootManager.js       # seeded nanite-cache layout, beacons, pickup detection/disposal
 │   │   └── narrative/
 │   │       ├── characters.js    # Tethered Sky cast: callsign tags, theme colours, emblem keys
 │   │       ├── campaignChapters.js # 10 mission dossiers + named level-5 Dreadnoughts
@@ -142,7 +143,7 @@ stylesheet (13.4 kB gzip; the exact size moves with what Tailwind scans).
 | Flight assists | ✅ | STAB/ACRO on `G` (auto-level default, ACRO holds attitude). Altitude hold was removed 2026-12-06: it fought the stick and duplicated a throttle skill |
 | Game loop | ✅ | Five-level campaign per arena (2–3 waves of 3–5, extraction at the (0,0) beacon, Dreadnought finale), endless survival, three-hull runs |
 | Campaign route | ✅ | Home renders the ten operations in chapter order (not `MAPS` order) across three acts. Each arena after Verdant requires the previous operation at 5/5; DEV and a save that already has progress on that arena bypass the gate. Locked nodes are disabled and the shell rejects locked selections |
-| Sky Collapse (Battle Royale) | ✅ Room relay | Up to 32 pilots join by five-character room code, drop at 160 m, one life, shrinking ion ring, PvP laser/secondary damage, kill feed, spectator orbit, last-standing payout. Server owns room/clock/ring/health; clients own flight and projectile detection |
+| Sky Collapse (Battle Royale) | ✅ Room relay | Up to 32 pilots join by five-character room code, dive from 320 m, one life, a 4:30 shrinking ion ring, 18 seeded nanite caches (shield/overclock/ammo), PvP laser/secondary damage, kill feed, spectator orbit with pilot cycling and last-standing payout. Server owns room/clock/ring/health/cache claims; clients own flight and projectile detection |
 | Narrative | ✅ Complete | Cast, chapter dossiers, dialogue scripts, the priority-FIFO `TransmissionQueue` and a per-sortie `NarrativeDirector`; the radio strip and synthesized squelch are live, mission triggers (launch, wave clear, boss spawn/enrage/defeat, extraction) and reactive barks fire, and the level-5 plate names the arena's Dreadnought. Campaign launches open a pre-sortie dossier with DEPLOY/ABORT, and the INTEL tab shows operation debriefs, personnel files and intercepts unlocked by persisted arena clears |
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
 | Accounts & sync | ✅ Optional | Username/password JWT auth on a companion Express/SQLite server; local-first profile, guest backup, 5 s debounced cloud saves plus run-end/beforeunload flushes; a local-only `DEV` / `DEV` test account bypasses the server entirely |
@@ -1136,10 +1137,20 @@ simulates flight. Clients send `state` at 20 Hz; the relay broadcasts a 15 Hz sn
 pilot's transform/health/kills plus the current zone. The host sends `start`; every client receives
 the same `matchStart` roster and spawn packet.
 
-Zone phases: stable for 20 s, collapse I to 64 % at 150 s, collapse II to 32 % at 240 s, final
-vortex to 9 % at 330 s. The radius is a fraction of the arena's play radius (35 m at Verdant's 390 m)
-and the centre eases toward a seeded final point. Zone damage is 4 %, 9 % and 15 % of the joined
-airframe's hull per second, applied server-side every 500 ms.
+Zone phases: stable for 20 s, collapse I to 240 m at 120 s, collapse II to 120 m at 210 s and the
+final 35 m vortex at 270 s (values are fractions of a 390 m arena, so smaller arenas scale down). The
+centre eases toward a seeded final point. Zone damage is 4 %, 9 % and 15 % of the joined airframe's
+hull per second, applied server-side every 500 ms. Pilots spawn at 320 m with a −24 m/s dive; there is
+no slow carrier countdown, the lobby itself is the hold.
+
+**Nanite caches.** `LootManager.js` seeds 18 cache positions from the match id, samples the local
+terrain (plus four neighbours) and floats a colored core, two rotating rings and a vertical beam
+34 m above the high point. The layout is bit-identical on every client without shipping positions
+over the wire. The relay accepts the first `pickup` for each cache id (700 ms per-pilot cooldown)
+and broadcasts the claim; `applyNaniteCache` applies shield `+300`, an immediate full boost or a
+full magazine plus two secondary rounds. A cache is hidden locally on claim and removed for every
+other pilot by the broadcast. This is a casual trust model: the client detects contact, the relay
+owns the one-shot claim and shield result.
 
 **Client.** `BattleRoyaleClient` keeps one socket across the home→session transition. `useBattleRoyale`
 subscribes for lobby/room/zone/feed/result state; `useWorld` builds `RingZone` and one low-LOD proxy
@@ -1147,9 +1158,11 @@ per opponent before `applyCsmToScene`; `CombatManager` accepts those proxies as 
 the existing sticky lock, lead solver, bolts, missiles, flak and radar work unchanged. Remote hits
 call `onRemoteHit` → relay `hit`; the relay applies capped damage and broadcasts it. Local collision
 and map hazards call `onSelfDamage`; incoming relay damage calls `applyNetworkDamage` and disables
-the normal 3 s respawn. `useFlightLoop` streams the local transform, updates the ring/proxies from
-snapshots, mirrors kills, and switches the chase camera to a slow orbit around a surviving pilot
-after elimination. `matchEnd` banks the placement payout and mounts `BattleRoyaleResultScreen`.
+the normal 3 s respawn. `useFlightLoop` streams the local transform, updates the ring/proxies/cache
+pulses from snapshots, mirrors kills, and switches the chase camera to a slow orbit around the nearest
+surviving pilot after elimination; ArrowLeft/ArrowRight cycle the target while the compact death
+panel names the pilot being watched. `matchEnd` waits until at most one pilot is alive, then banks the
+placement payout and mounts `BattleRoyaleResultScreen`.
 
 **Campaign timeline.** `campaignTimeline.js` maps the chapter order from
 `game/narrative/campaignChapters.js` onto the map catalog; `MAPS` array order is not story order.
@@ -1163,7 +1176,16 @@ laser hits dropped each hull to 96 % and left `IMPACT −20`; the relay test ind
 create/join, transform relay, a 120-damage elimination, killer credit and `matchEnd` winner. The
 browser run reached the 750-coin winner payout and returned to the command screen. Timeline checks
 with `campaign.verdant = 5` enabled Canyon and left Dust locked; adding `canyon = 5` unlocked Dust.
-No browser console errors; production build passes.
+
+Second pass: a three-pilot room spawned all pilots at Y=320, a relay cache claim appeared in both
+browsers as `CHARLIE COLLECTED A CACHE · SHIELD RECHARGER · +300 HULL`, and a duplicate claim was
+rejected. After a kill, the relay correctly stayed in play with two survivors; the second elimination
+ended it. The dead browser showed `SPECTATING BRAVO`, ArrowRight changed it to `SPECTATING CHARLIE`,
+and the feed showed `CHARLIE»ALPHA[LASER]`. Eighteen generated caches were unique and covered all
+three types, with pickup/dispose checks clean. No browser console errors; production build passes.
+
+Not yet implemented from the field design: distance-banded/interest-managed snapshots, weapon-pod
+railgun/flak loot, salvage orbs, and 32-pilot load validation. The full-room snapshot is 15 Hz today.
 
 ### 4.19 App lifecycle & deterministic teardown
 

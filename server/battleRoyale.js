@@ -14,14 +14,17 @@ const ROOM_IDLE_MS = 10 * 60 * 1000;
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const DEFAULT_HULL = 1000;
 const MAX_HIT_DAMAGE = 120;
+const DROP_ALTITUDE = 320;
+const CACHE_TYPES = new Set(['shield', 'overclock', 'ammo']);
 
 // Phase windows in seconds. Radius is a fraction of the arena's play radius;
-// the ring centre eases toward `finalX/finalZ` over the same timeline.
+// the ring centre eases toward `finalX/finalZ` over the same timeline. The
+// collapse lands on 240 m / 120 m / 35 m for a 390 m arena at 4:30.
 const ZONE_PHASES = [
   { key: 'STABLE', start: 0, end: 20, from: 1, to: 1, dps: 4 },
-  { key: 'COLLAPSE I', start: 20, end: 150, from: 1, to: 0.64, dps: 4 },
-  { key: 'COLLAPSE II', start: 150, end: 240, from: 0.64, to: 0.32, dps: 9 },
-  { key: 'FINAL VORTEX', start: 240, end: 330, from: 0.32, to: 0.09, dps: 15 },
+  { key: 'COLLAPSE I', start: 20, end: 120, from: 1, to: 0.6154, dps: 4 },
+  { key: 'COLLAPSE II', start: 120, end: 210, from: 0.6154, to: 0.3077, dps: 9 },
+  { key: 'FINAL VORTEX', start: 210, end: 270, from: 0.3077, to: 0.0897, dps: 15 },
 ];
 
 const rooms = new Map();
@@ -158,6 +161,10 @@ function livePlayers(room) {
 function finishMatch(room, now) {
   if (room.state !== 'playing') return;
   const survivors = livePlayers(room);
+  // A kill is not a match end while two or more pilots are still transmitting.
+  // This is the rule that makes 3–32 pilot rooms last until the actual final
+  // elimination instead of declaring the first survivor the winner.
+  if (survivors.length > 1) return;
   room.state = 'ended';
   room.endedAt = now;
   const winner = survivors[0] ?? null;
@@ -248,7 +255,7 @@ function createPlayer(socket, payload, room) {
     alive: false,
     kills: 0,
     x: 0,
-    y: 160,
+    y: DROP_ALTITUDE,
     z: 0,
     yaw: 0,
     pitch: 0,
@@ -257,6 +264,7 @@ function createPlayer(socket, payload, room) {
     vy: 0,
     vz: 0,
     lastStateAt: 0,
+    lastPickupAt: 0,
     spawn: null,
   };
 }
@@ -268,6 +276,7 @@ function startMatch(room, now = Date.now()) {
   room.matchId = nextMatchId++;
   room.finalX = (Math.random() - 0.5) * room.arenaRadius * 0.34;
   room.finalZ = (Math.random() - 0.5) * room.arenaRadius * 0.34;
+  room.pickedCaches = new Set();
   const players = [...room.players.values()];
   const startRadius = room.arenaRadius * 0.9;
   const spawnRadius = Math.min(220, startRadius * 0.46);
@@ -279,13 +288,13 @@ function startMatch(room, now = Date.now()) {
     const z = Math.sin(angle) * spawnRadius;
     const yaw = Math.atan2(-x, -z);
     player.x = x;
-    player.y = 160;
+    player.y = DROP_ALTITUDE;
     player.z = z;
     player.yaw = yaw;
-    player.pitch = -0.45;
+    player.pitch = -0.5;
     player.roll = 0;
     player.vx = 0;
-    player.vy = -18;
+    player.vy = -24;
     player.vz = 0;
     player.health = player.maxHealth;
     player.alive = true;
@@ -348,6 +357,7 @@ function handleMessage(socket, raw) {
         endedAt: 0,
         finalX: 0,
         finalZ: 0,
+        pickedCaches: new Set(),
       };
       rooms.set(code, room);
     } else {
@@ -422,6 +432,30 @@ function handleMessage(socket, raw) {
     case 'selfHit': {
       if (room.state !== 'playing' || !player.alive) return;
       applyDamage(room, player, message.damage, null, cleanText(message.source, 16) || 'IMPACT');
+      return;
+    }
+    case 'pickup': {
+      if (room.state !== 'playing' || !player.alive) return;
+      const cacheId = cleanId(message.cacheId);
+      const cacheType = cleanText(message.cacheType, 12).toLowerCase();
+      const now = Date.now();
+      if (!cacheId || !CACHE_TYPES.has(cacheType)) return;
+      if (room.pickedCaches.has(cacheId)) return;
+      if (now - player.lastPickupAt < 700) return;
+      player.lastPickupAt = now;
+      room.pickedCaches.add(cacheId);
+      if (cacheType === 'shield') {
+        player.health = Math.min(player.maxHealth, player.health + 300);
+      }
+      broadcast(room, {
+        type: 'pickup',
+        cacheId,
+        cacheType,
+        playerId: player.id,
+        callsign: player.callsign,
+        health: player.health,
+        maxHealth: player.maxHealth,
+      });
       return;
     }
     case 'leave':

@@ -658,24 +658,31 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 ### Sky Collapse & campaign timeline — ✅ completed 2026-12-06
 - [x] Room-code Battle Royale relay (`server/battleRoyale.js`, `ws`): five-character rooms, host launch,
       2–32 pilots, 20 Hz client transforms, 15 Hz snapshots, server-owned clock/ring/health/eliminations
-- [x] Sky Collapse run: 160 m drop spawn, one life, three-phase ion ring (4/9/15 % hull/s zone damage),
-      remote low-LOD pilot proxies, radar/target lock/PvP lasers and secondaries, kill feed, spectator
-      orbit, winner payout and dedicated result screen. LAN instructions are in `server/README.md`.
+- [x] Sky Collapse run: 320 m carrier insertion, one life, 4:30 three-phase ion ring (240/120/35 m
+      for a 390 m arena; 4/9/15 % hull/s zone damage), 18 procedural nanite caches (shield, overclock,
+      ammo), remote low-LOD pilot proxies, radar/target lock/PvP lasers and secondaries, kill feed,
+      spectator orbit with Left/Right pilot cycling, winner payout and dedicated result screen. LAN
+      instructions are in `server/README.md`.
 - [x] Story-ordered campaign timeline on Launch: chapter order (Verdant → Canyon → Dust → Flooded →
       Jungle → Arctic → Volcanic → Storm → Cyber → Orbital), act dividers, threat/progress pips. Each
       later arena requires the previous operation at 5/5; DEV and existing own progress bypass the gate.
       Both the disabled timeline node and `handleSelectMap` enforce it.
 
 Verified 2026-12-06: two muted headless Chrome clients created/joined a room, both mounted the world,
-showed `ALIVE 2/2`, relayed transforms and exchanged laser hits (1000 → 960, `IMPACT −20`). The relay
-harness covered create/join, transform relay, elimination, killer credit and `matchEnd`; the browser
-run reached the 750-coin winner payout. Timeline checks unlocked Canyon after `campaign.verdant = 5`
-and Dust after adding `campaign.canyon = 5`; no console errors. Build passes. Not covered: 32-pilot
-load, WAN/NAT traversal, reconnect-after-refresh, loot caches and manual spectator cycling.
+showed `ALIVE 2/2`, relayed transforms and exchanged laser hits (1000 → 960, `IMPACT −20`). A third
+relay pilot joined a three-pilot match; a server-approved shield cache showed "CHARLIE COLLECTED A
+CACHE · SHIELD RECHARGER · +300 HULL" in both browsers, and duplicate cache claims were rejected. A
+kill left the two survivors alive (`matchEnd` correctly waited), then the second elimination crowned
+the last pilot. On the dead browser, the compact spectator overlay read `SPECTATING BRAVO` and
+ArrowRight changed it to `SPECTATING CHARLIE`; the kill feed showed `CHARLIE»ALPHA[LASER]`. The
+layout test generated 18 unique caches covering all three types, hid a claimed cache and disposed
+cleanly. Timeline checks unlocked Canyon after `campaign.verdant = 5` and Dust after adding
+`campaign.canyon = 5`; no console errors. Build passes. Not covered: 32-pilot load/spatial snapshot
+budget, WAN/NAT traversal, reconnect-after-refresh, weapon-specific railgun pods or salvage orbs.
 
 ### Next steps (start here)
-1. **Sky Collapse polish (M).** Add reconnect/room rejoin, spectator cycling with Left/Right, nanite
-   loot caches and a server-side projectile validation pass before calling the mode competitive.
+1. **Sky Collapse polish (M).** Add reconnect/room rejoin, server-side projectile validation and
+   distance-banded snapshots before calling the mode competitive; then load-test a full 32-pilot room.
 2. **Secondary tuning and upgrades (M).** The rack is real, but all five modes share the same
    trigger path and there are no per-secondary upgrades. Tune Swarm/Torpedo against the Dreadnought,
    then add a secondary module ladder or alternate fire mode without growing `CombatManager` into a

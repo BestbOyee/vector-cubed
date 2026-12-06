@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BattleRoyaleClient } from '../network/BattleRoyaleClient';
+import { cacheLabel } from '../game/LootManager';
 
 const LIVE_INTERVAL_MS = 250;
 const FEED_LIMIT = 5;
@@ -38,7 +39,9 @@ export function useBattleRoyale() {
   const [error, setError] = useState(null);
   const [localEliminated, setLocalEliminated] = useState(false);
   const [matchEnd, setMatchEnd] = useState(null);
+  const [notice, setNotice] = useState(null);
   const lastLiveAt = useRef(0);
+  const noticeSeq = useRef(0);
 
   const pushFeed = useCallback((entry) => {
     setFeed((previous) => [entry, ...previous].slice(0, FEED_LIMIT));
@@ -62,6 +65,7 @@ export function useBattleRoyale() {
         setLocalEliminated(false);
         setMatchEnd(null);
         setFeed([]);
+        setNotice(null);
         setError(null);
       } else if (message.type === 'snapshot') {
         const now = performance.now();
@@ -83,6 +87,23 @@ export function useBattleRoyale() {
           elapsed: message.elapsed,
           localAlive: Boolean(self?.alive),
         });
+      } else if (message.type === 'pickup') {
+        const id = ++noticeSeq.current;
+        setNotice({
+          id,
+          label: cacheLabel(message.cacheType),
+          detail: message.cacheType === 'shield'
+            ? `+300 hull · ${Math.round(message.health)}/${Math.round(message.maxHealth)}`
+            : message.cacheType === 'overclock'
+              ? 'Boost fully recharged'
+              : 'Magazine and secondary topped up',
+          callsign: message.callsign,
+          self: message.playerId === client.selfId,
+          cacheType: message.cacheType,
+        });
+        setTimeout(() => {
+          setNotice((previous) => (previous?.id === id ? null : previous));
+        }, 3500);
       } else if (message.type === 'eliminated') {
         if (message.victimId === client.selfId) setLocalEliminated(true);
         pushFeed({
@@ -152,6 +173,7 @@ export function useBattleRoyale() {
     setFeed([]);
     setLocalEliminated(false);
     setMatchEnd(null);
+    setNotice(null);
     setError(null);
   }, []);
 
@@ -166,6 +188,7 @@ export function useBattleRoyale() {
     error,
     localEliminated,
     matchEnd,
+    notice,
     isHost: Boolean(room && selfId === room.hostId),
     createRoom,
     joinRoom,

@@ -9,6 +9,7 @@ import { disposeRadioAudio, setRadioLevel, setRadioMuted } from '../audio/RadioA
 import { skinColor } from '../game/upgrades';
 import { secondaryModesFor } from '../game/secondaryWeapons';
 import { createRingZone } from '../game/RingZone';
+import { createLootField } from '../game/LootManager';
 import { createRemotePilotLayer } from '../utils/remoteDrone';
 import mapModules from '../maps/registry.js';
 import { buildSkyDome } from '../utils/skyDome';
@@ -735,12 +736,18 @@ export function useWorld({
     // proxy materials opt into the same shadow graph.
     let ringZone = null;
     let remotePilotLayer = null;
+    let lootField = null;
     if (isBattleRoyale) {
       combatManager.clearEnemies();
       const match = battleRoyale?.match;
       const arenaRadius = physics.arenaRadius;
       const startZone = match?.zone ?? { radius: arenaRadius * 0.9, cx: 0, cz: 0 };
       ringZone = createRingZone(scene, { arenaRadius, ...startZone });
+      lootField = createLootField(scene, {
+        arenaRadius,
+        getHeightAt: groundGetHeightAt,
+        seed: match?.matchId ?? 1,
+      });
       const roster = match?.room?.players ?? [];
       const selfId = battleRoyale?.selfId ?? match?.selfId;
       const remotePilots = roster.filter((pilot) => pilot.id !== selfId);
@@ -1284,7 +1291,7 @@ export function useWorld({
       activeMapModule, activeMapBuilt, hazardZones,
       groundGetHeightAt, particleField, cloudLayer, valleyMist, clutter, downwash,
       physics, combatManager, environmentManager, abilityManager, audio,
-      ringZone, remotePilotLayer,
+      ringZone, remotePilotLayer, lootField,
       droneGroup, rotors, blurMat, heatMeshes, nacelles, gimbal,
       thrusterMat, thrusters, boostTrail, strobeMat, muzzleArmMat, beaconMat,
       rotorCount, heatEnabled, heatSources, heatVectors,
@@ -1342,6 +1349,7 @@ export function useWorld({
       }
       ringZone?.dispose();
       remotePilotLayer?.dispose();
+      lootField?.dispose();
       scene.remove(boostTrail.points);
       boostTrail.dispose();
       environment.dispose();
