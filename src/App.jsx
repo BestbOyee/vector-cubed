@@ -1,63 +1,25 @@
 import React from 'react';
 import { DRONES } from './config/dronesConfig';
 import { MAPS } from './config/mapsConfig';
-import HUD from './components/HUD';
+import GameSession from './components/GameSession';
 import HomeScreen from './components/HomeScreen';
 import LevelResultScreen from './components/LevelResultScreen';
 import AuthModal from './components/AuthModal';
-import { useGameShell } from './hooks/useGameShell';
-import { useWorld } from './hooks/useWorld';
-import { useFlightLoop } from './hooks/useFlightLoop';
+import { APP_STATES, useGameShell } from './hooks/useGameShell';
 
 export default function App() {
   const shell = useGameShell();
-
-  const { world, worldRef } = useWorld({
-    containerRef: shell.containerRef,
-    selectedDrone: shell.selectedDrone,
-    airframe: shell.airframe,
-    skin: shell.skin,
-    selectedMap: shell.selectedMap,
-    setVisionMode: shell.setVisionMode,
-    onToggleCamera: shell.toggleCamera,
-  });
-
-  useFlightLoop({
-    world,
-    worldRef,
-    screenRef: shell.screenRef,
-    modeRef: shell.modeRef,
-    profileRef: shell.profileRef,
-    campaignLevelRef: shell.campaignLevelRef,
-    cameraModeRef: shell.cameraModeRef,
-    gameRef: shell.gameRef,
-    selectedMap: shell.selectedMap,
-    grant: shell.grant,
-    setCampaignState: shell.setCampaignState,
-    setRunResult: shell.setRunResult,
-    setScreen: shell.setScreen,
-    setTelemetry: shell.setTelemetry,
-    setCombatState: shell.setCombatState,
-  });
+  const onHome = shell.appState === APP_STATES.MENU || shell.appState === APP_STATES.HANGAR;
+  const inSession =
+    shell.appState === APP_STATES.PLAYING || shell.appState === APP_STATES.PAUSED;
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-gray-950 font-sans select-none">
-      <div ref={shell.containerRef} className="absolute inset-0" />
-      {shell.screen === 'game' && (
-        <HUD
-          telemetry={shell.telemetry}
-          combatState={shell.combatState}
-          selectedMap={shell.selectedMap}
-          cameraMode={shell.cameraMode}
-          visionMode={shell.visionMode}
-          campaign={shell.campaignState}
-          mode={shell.mode}
-          coins={shell.profile.coins}
-          onExit={shell.handleExit}
-        />
+      {inSession && shell.run && (
+        <GameSession key={shell.run.id} shell={shell} run={shell.run} />
       )}
 
-      {shell.screen === 'home' && (
+      {onHome && (
         <HomeScreen
           profile={shell.profile}
           drones={DRONES}
@@ -70,13 +32,21 @@ export default function App() {
           onUpgrade={shell.handleBuyUpgrade}
           onBuySkin={shell.handleBuySkin}
           onEquipSkin={shell.handleEquipSkin}
-          onClose={() => shell.setScreen('game')}
           onReset={shell.handleReset}
           authUser={shell.authUser}
           syncStatus={shell.syncStatus}
           onOpenAuth={shell.handleAuthOpen}
           onLogout={shell.handleAuthLogout}
+          settings={shell.settings}
+          onUpdateSettings={shell.updateSettings}
+          onUpdateBinding={shell.updateBinding}
+          onResetBindings={shell.resetBindings}
+          onApplyGraphicsPreset={shell.selectGraphicsPreset}
+          onExportProfile={shell.handleExportProfile}
+          onImportProfile={shell.handleImportProfile}
           defaultMode={shell.mode}
+          tab={shell.homeTab}
+          onTabChange={shell.handleHomeTab}
         />
       )}
 
@@ -90,7 +60,7 @@ export default function App() {
         guestProgress={shell.guestHasProgress}
       />
 
-      {shell.screen === 'result' && (
+      {shell.appState === APP_STATES.GAME_OVER && (
         <LevelResultScreen
           result={shell.runResult}
           mapName={shell.selectedMap.name}

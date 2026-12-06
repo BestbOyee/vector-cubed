@@ -15,6 +15,7 @@ import {
 } from '../utils/atmosphere';
 import { generateCarbonWeave, generateRotorBlurTexture } from '../utils/proceduralTextures';
 import { createGroundClutter } from '../utils/clutter';
+import { bindingActionForCode, resolveRenderScale } from '../game/settings';
 import { createRotorDownwash } from '../utils/downwash';
 import { createBoostTrail } from '../utils/boostTrail';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
@@ -134,6 +135,10 @@ const FinalGradeShader = {
     uHeat: { value: Array.from({ length: 12 }, () => new THREE.Vector4()) },
     uHeatCount: { value: 0 },
     uHeatStrength: { value: 0 },
+    uGrain: { value: 1 },
+    uFringe: { value: 1 },
+    uSpeedLines: { value: 1 },
+    uVignette: { value: 1 },
   },
   vertexShader: /* glsl */ `
     varying vec2 vUv;
@@ -149,6 +154,10 @@ const FinalGradeShader = {
     uniform vec4 uHeat[ 12 ];
     uniform int uHeatCount;
     uniform float uHeatStrength;
+    uniform float uGrain;
+    uniform float uFringe;
+    uniform float uSpeedLines;
+    uniform float uVignette;
     varying vec2 vUv;
 
     void main() {
@@ -190,7 +199,7 @@ const FinalGradeShader = {
 
       // Radial speed smear: the centre of frame (where the drone sits) stays
       // sharp and the periphery stretches outward while boosting.
-      if ( uBoost > 0.01 ) {
+      if ( uBoost > 0.01 && uSpeedLines > 0.5 ) {
         // Small peripheral offsets only: wide taps pull sky inward across the
         // whole frame and turn boost into a white veil instead of a stretch.
         vec2 smear = p * 0.008 * uBoost;
@@ -204,7 +213,7 @@ const FinalGradeShader = {
       // Speed lines: thin radial streaks in the outer frame, one per angular
       // slot, travelling outward with a per-slot phase offset. Same uBoost
       // branch as the smear, so a stationary frame pays nothing.
-      if ( uBoost > 0.01 ) {
+      if ( uBoost > 0.01 && uSpeedLines > 0.5 ) {
         float angle01 = atan( p.y, p.x ) / 6.2831853 + 0.5;
         float slot = floor( angle01 * 48.0 );
         float slotLocal = fract( angle01 * 48.0 );
@@ -217,7 +226,7 @@ const FinalGradeShader = {
       }
 
       // Lens fringing toward the corners, stronger under boost.
-      float fringe = ( 0.0009 + uBoost * 0.0022 ) * smoothstep( 0.25, 1.25, radius );
+      float fringe = uFringe * ( 0.0009 + uBoost * 0.0022 ) * smoothstep( 0.25, 1.25, radius );
       vec2 axis = normalize( p + vec2( 1e-5 ) ) * fringe;
       color.r = texture2D( tDiffuse, visorUv + axis ).r;
       color.b = texture2D( tDiffuse, visorUv - axis ).b;
@@ -229,14 +238,14 @@ const FinalGradeShader = {
       color = ( color - 0.5 ) * 1.03 + 0.5;
 
       // Vignette: permanent 0.12 edge falloff, ramping with boost, cool rim.
-      float edge = smoothstep( 0.55, 1.3, radius );
+      float edge = smoothstep( 0.55, 1.3, radius ) * uVignette;
       color *= 1.0 - edge * ( 0.12 + uBoost * 0.42 );
       color += vec3( 0.10, 0.22, 0.35 ) * edge * uBoost * 0.3;
 
       // Animated grain weighted to the mids and shadows: it breaks up banding
       // in sky gradients and fog without speckling the emitters.
       float grain = fract( sin( dot( vUv * uResolution + uTime * 60.0, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 ) - 0.5;
-      color += grain * 0.03 * ( 1.0 - smoothstep( 0.35, 0.95, luma ) );
+      color += grain * 0.03 * ( 1.0 - smoothstep( 0.35, 0.95, luma ) ) * uGrain;
 
       gl_FragColor = vec4( clamp( color, 0.0, 1.0 ), 1.0 );
     }`,
@@ -373,6 +382,9 @@ export function useWorld({
   airframe,
   skin,
   selectedMap,
+  settings,
+  settingsRef,
+  appStateRef,
   setVisionMode,
   onToggleCamera,
 }) {
@@ -442,9 +454,11 @@ export function useWorld({
     // the HDR buffer before bloom, which is what stops props reading as pasted
     // onto the terrain. Radius is in world metres, so it is set for drone
     // scale rather than the addon's 0.25 default.
-    const aoSize = () => [
-      Math.max(1, Math.round(window.innerWidth * AO_SCALE)),
-      Math.max(1, Math.round(window.innerHeight * AO_SCALE)),
+    let aoScale = settings?.ao === 'full' ? 1 : AO_SCALE;
+    let appliedAoMode = null;
+    const aoSize = (scale = aoScale) => [
+      Math.max(1, Math.round(window.innerWidth * scale)),
+      Math.max(1, Math.round(window.innerHeight * scale)),
     ];
     const gtaoPass = new GTAOPass(scene, camera, ...aoSize(), undefined, {
       radius: 1.8,
@@ -494,13 +508,14 @@ export function useWorld({
     // and recomputes their shadow frusta from the camera every frame, so the
     // sun no longer has to be dragged along with the drone. `lightDirection`
     // points from the sun toward the scene, hence the negation.
+    const shadowPreset = settings?.shadows ?? 'high';
     const csm = new CSM({
       camera,
       parent: scene,
-      cascades: CSM_CASCADES,
+      cascades: shadowPreset === 'high' ? CSM_CASCADES : 1,
       maxFar: CSM_MAX_FAR,
       mode: 'practical',
-      shadowMapSize: CSM_SHADOW_MAP_SIZE,
+      shadowMapSize: shadowPreset === 'low' ? 1024 : CSM_SHADOW_MAP_SIZE,
       shadowBias: -0.0002,
       lightDirection: sunDirection.clone().negate(),
       lightIntensity: selectedMap.sunIntensity ?? 1.8,
@@ -1063,37 +1078,45 @@ export function useWorld({
     };
 
     const handleKeyDown = (e) => {
+      if (appStateRef?.current !== 'PLAYING') return;
+      const action = bindingActionForCode(settingsRef.current?.bindings, e.code);
       keys[e.code] = true;
-      if (e.code === 'KeyC') {
+      if (action) keys[action] = true;
+      // Holds auto-repeat would flicker these toggles on and off.
+      if (action === 'camera' && !e.repeat) {
         onToggleCamera();
       }
-      if (e.code === 'KeyV') {
+      if (action === 'vision' && !e.repeat) {
         applyVision((activeVision + 1) % 3);
       }
-      // Holds auto-repeat would flicker these toggles on and off.
-      if (e.code === 'KeyG' && !e.repeat) {
+      if (action === 'assist' && !e.repeat) {
         physics.autoLevel = !physics.autoLevel;
       }
-      if (e.code === 'KeyR' && !e.repeat) {
+      if (action === 'reload' && !e.repeat) {
         if (combatManager.isReloading) combatManager.tryActiveReload();
         else combatManager.startReload();
       }
-      if (e.code === 'KeyQ' && !e.repeat) {
+      if (action === 'secondary' && !e.repeat) {
         if (combatManager.fireSecondary(physics.position, physics.rotation)) addShake(0.16);
       }
       if (e.code === 'Digit1') combatManager.selectSecondary(0);
       if (e.code === 'Digit2') combatManager.selectSecondary(1);
       if (e.code === 'Digit3') combatManager.selectSecondary(2);
-      if (e.code === 'Space') {
+      if (action === 'fire') {
         combatManager.firePlayerLaser(physics.position, physics.rotation, physics.velocity);
         addShake(0.12);
       }
-      if (e.code === 'KeyF') {
+      if (action === 'ability' && !e.repeat) {
         abilityManager.trigger();
       }
     };
-    const handleKeyUp = (e) => { keys[e.code] = false; };
+    const handleKeyUp = (e) => {
+      keys[e.code] = false;
+      const action = bindingActionForCode(settingsRef.current?.bindings, e.code);
+      if (action) keys[action] = false;
+    };
     const handleMouseDown = (e) => {
+      if (appStateRef?.current !== 'PLAYING') return;
       if (e.button === 0) {
         combatManager.firePlayerLaser(physics.position, physics.rotation, physics.velocity);
         addShake(0.12);
@@ -1108,10 +1131,66 @@ export function useWorld({
     window.addEventListener('mousedown', handleMouseDown);
     window.addEventListener('contextmenu', handleContextMenu);
 
+    // Settings are applied live through this function so changing a toggle or
+    // slider never rebuilds the scene. Only the shadow preset is also part of
+    // the build dependency (cascade count is fixed at CSM construction).
+    const applySettings = (next) => {
+      const s = next || settingsRef.current;
+      const pixelRatio = resolveRenderScale(s.renderScale);
+      if (Math.abs(renderer.getPixelRatio() - pixelRatio) > 0.001) {
+        renderer.setPixelRatio(pixelRatio);
+        composer.setSize(window.innerWidth, window.innerHeight);
+      }
+
+      const nextAoScale = s.ao === 'full' ? 1 : AO_SCALE;
+      gtaoPass.enabled = s.ao !== 'off';
+      if (gtaoPass.enabled && appliedAoMode !== s.ao) {
+        gtaoPass.setSize(...aoSize(nextAoScale));
+        appliedAoMode = s.ao;
+      }
+      aoScale = nextAoScale;
+
+      bloomPass.enabled = s.bloom !== false;
+      motionBlurPass.enabled = s.motionBlur !== false;
+      gradePass.uniforms.uGrain.value = s.filmGrain === false ? 0 : 1;
+      gradePass.uniforms.uFringe.value = s.lensFringing === false ? 0 : 1;
+      gradePass.uniforms.uSpeedLines.value = s.speedLines === false ? 0 : 1;
+      gradePass.uniforms.uVignette.value = s.vignette === false ? 0 : 1;
+
+      const shadowsOn = s.shadows !== 'off';
+      renderer.shadowMap.enabled = shadowsOn;
+      const shadowSize = s.shadows === 'low' ? 1024 : CSM_SHADOW_MAP_SIZE;
+      csm.lights.forEach((light) => {
+        light.castShadow = shadowsOn;
+        if (light.shadow.mapSize.x !== shadowSize) {
+          light.shadow.mapSize.set(shadowSize, shadowSize);
+          light.shadow.map?.dispose();
+          light.shadow.map = null;
+        }
+      });
+      for (const spot of searchlights) spot.castShadow = shadowsOn;
+
+      if (clutter) {
+        clutter.mesh.visible = s.clutter !== 'off';
+        clutter.mesh.count = s.clutter === 'medium' ? 1200 : 2400;
+      }
+
+      if (particleField) {
+        const total = particleField.points.geometry.attributes.position.count;
+        particleField.points.geometry.setDrawRange(
+          0,
+          Math.max(0, Math.floor(total * (Number(s.weather) || 0)))
+        );
+      }
+
+      combatManager.aimAssistRad = THREE.MathUtils.degToRad(Math.max(0, Number(s.aimAssist) || 0));
+    };
+
     const built = {
       scene, camera, renderer, composer,
       gtaoPass, motionBlurPass, bloomPass, outputPass, gradePass, visionPass,
       aoSize, skyDome, environment, csm, baseExposure,
+      applySettings,
       activeMapModule, activeMapBuilt, hazardZones,
       groundGetHeightAt, particleField, cloudLayer, valleyMist, clutter, downwash,
       physics, combatManager, environmentManager, abilityManager,
@@ -1121,6 +1200,7 @@ export function useWorld({
       keys, cameraShake, addShake, applyVision,
     };
     worldRef.current = built;
+    applySettings(settingsRef.current);
     setWorld(built);
 
     const handleResize = () => {
@@ -1128,7 +1208,7 @@ export function useWorld({
       camera.updateProjectionMatrix();
       renderer.setSize(window.innerWidth, window.innerHeight);
       composer.setSize(window.innerWidth, window.innerHeight);
-      gtaoPass.setSize(...aoSize());
+      gtaoPass.setSize(...aoSize(aoScale));
       gradePass.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
       visionPass.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
     };
@@ -1198,7 +1278,15 @@ export function useWorld({
       renderer.domElement.remove();
       setWorld(null);
     };
-  }, [airframe, skin, selectedDrone, selectedMap, setVisionMode, onToggleCamera]);
+  }, [airframe, skin, selectedDrone, selectedMap, settings?.shadows, setVisionMode, onToggleCamera]);
+
+  // Apply runtime settings after the world exists and whenever a toggle/slider
+  // changes. The build effect above deliberately ignores the rest of `settings`
+  // so camera and HUD sliders do not recreate the scene.
+  useEffect(() => {
+    if (!world) return;
+    world.applySettings?.(settings);
+  }, [settings, world]);
 
   return { world, worldRef };
 }

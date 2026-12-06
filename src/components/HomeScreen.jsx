@@ -1,30 +1,38 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  Camera,
   Check,
   Cloud,
   Coins,
   Crosshair,
+  Download,
+  Eye,
+  Gamepad2,
   Gauge,
+  HardDrive,
   Layers,
   Lock,
   LogOut,
+  Monitor,
   Paintbrush,
   Palette,
   Play,
-  Rocket,
+  RotateCcw,
   Settings,
   Shield,
   ShoppingCart,
   Skull,
   Trophy,
+  Upload,
   UserRound,
+  Volume2,
   Wrench,
-  X,
   Zap,
 } from 'lucide-react';
 import { ACHIEVEMENTS } from '../game/profile';
 import { LEVELS_PER_MAP } from '../game/CampaignRun';
 import { getAirframeBars } from '../config/dronesConfig';
+import { BINDING_ACTIONS, DEFAULT_BINDINGS, formatBinding } from '../game/settings';
 import {
   applyUpgrades,
   MAX_UPGRADE_LEVEL,
@@ -34,28 +42,23 @@ import {
 } from '../game/upgrades';
 
 const TABS = [
-  { id: 'DEPLOY', label: 'Deploy', icon: Play },
+  { id: 'DEPLOY', label: 'Launch', icon: Play },
   { id: 'SHOP', label: 'Shop', icon: ShoppingCart },
   { id: 'GARAGE', label: 'Garage', icon: Wrench },
   { id: 'ACHIEVEMENTS', label: 'Awards', icon: Trophy },
   { id: 'SETTINGS', label: 'Settings', icon: Settings },
 ];
 
-const CONTROLS = [
-  ['SPACE', 'Fire'],
-  ['W / S', 'Throttle'],
-  ['A / D', 'Yaw'],
-  ['↑ / ↓', 'Pitch'],
-  ['SHIFT', 'Boost'],
-  ['X', 'Brake'],
-  ['R', 'Reload / active'],
-  ['Q / RMB', 'Secondary'],
-  ['1 / 2 / 3', 'Secondary mode'],
-  ['F', 'Ability'],
-  ['C', 'Camera'],
-  ['V', 'Visor mode'],
-  ['G', 'Auto-level'],
+const SETTINGS_SECTIONS = [
+  { id: 'CONTROLS', label: 'Controls', icon: Gamepad2 },
+  { id: 'GRAPHICS', label: 'Graphics', icon: Monitor },
+  { id: 'CAMERA', label: 'Camera', icon: Camera },
+  { id: 'AUDIO', label: 'Audio', icon: Volume2 },
+  { id: 'HUD', label: 'HUD & Access', icon: Eye },
+  { id: 'DATA', label: 'Data', icon: HardDrive },
 ];
+
+const BINDING_GROUPS = ['Flight', 'Combat', 'Systems'];
 
 const MODULE_ICONS = { plating: Shield, weapons: Crosshair, motors: Gauge };
 
@@ -197,6 +200,92 @@ function DroneCard({ drone, profile, onBuy, onEquip }) {
   );
 }
 
+function SettingRow({ label, hint, children, stacked = false }) {
+  return (
+    <div
+      className={`border-b border-slate-800/70 py-2.5 last:border-b-0 ${
+        stacked ? 'space-y-2' : 'flex flex-wrap items-center justify-between gap-2'
+      }`}
+    >
+      <div className="min-w-0">
+        <div className="font-mono text-[10px] uppercase tracking-wider text-slate-300">{label}</div>
+        {hint && <div className="mt-0.5 text-[9px] leading-snug text-slate-600">{hint}</div>}
+      </div>
+      <div className={stacked ? 'w-full min-w-0' : 'shrink-0'}>{children}</div>
+    </div>
+  );
+}
+
+function Segmented({ value, options, onChange }) {
+  return (
+    <div className="flex flex-wrap gap-1">
+      {options.map((option) => {
+        const item = typeof option === 'object' ? option : { value: option, label: String(option) };
+        const active = value === item.value;
+        return (
+          <button
+            key={String(item.value)}
+            type="button"
+            onClick={() => onChange(item.value)}
+            className={`rounded border px-2 py-1 font-mono text-[9px] font-bold uppercase tracking-wider transition-colors ${
+              active
+                ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-200'
+                : 'border-slate-700 bg-slate-900/60 text-slate-400 hover:border-slate-600 hover:text-slate-200'
+            }`}
+          >
+            {item.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function Toggle({ value, onChange }) {
+  return (
+    <Segmented
+      value={value ? 'on' : 'off'}
+      options={[{ value: 'off', label: 'Off' }, { value: 'on', label: 'On' }]}
+      onChange={(next) => onChange(next === 'on')}
+    />
+  );
+}
+
+function RangeSetting({ label, hint, value, min, max, step, onChange, format }) {
+  return (
+    <SettingRow label={label} hint={hint} stacked>
+      <div className="flex items-center gap-3">
+        <input
+          type="range"
+          min={min}
+          max={max}
+          step={step}
+          value={value}
+          onChange={(event) => onChange(Number(event.target.value))}
+          className="h-1.5 flex-1 cursor-pointer appearance-none rounded-full bg-slate-700 accent-cyan-400"
+        />
+        <span className="w-12 text-right font-mono text-[10px] font-bold text-cyan-200">
+          {format ? format(value) : value}
+        </span>
+      </div>
+    </SettingRow>
+  );
+}
+
+function SettingsSection({ title, subtitle, children }) {
+  return (
+    <section className="rounded-xl border border-slate-800 bg-slate-950/50 p-4">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 border-b border-cyan-500/20 pb-2">
+        <h2 className="font-mono text-[11px] font-black uppercase tracking-[0.18em] text-cyan-300">
+          <span className="mr-1.5 text-cyan-500/50">//</span>{title}
+        </h2>
+        {subtitle && <span className="font-mono text-[8px] uppercase tracking-wider text-slate-600">{subtitle}</span>}
+      </div>
+      <div className="mt-1">{children}</div>
+    </section>
+  );
+}
+
 export default function HomeScreen({
   profile,
   drones,
@@ -209,16 +298,50 @@ export default function HomeScreen({
   onUpgrade,
   onBuySkin,
   onEquipSkin,
-  onClose,
   onReset,
   authUser = null,
   syncStatus = 'idle',
   onOpenAuth,
   onLogout,
-  defaultMode = 'sandbox',
+  settings = {},
+  onUpdateSettings,
+  onUpdateBinding,
+  onResetBindings,
+  onApplyGraphicsPreset,
+  onExportProfile,
+  onImportProfile,
+  defaultMode = 'campaign',
+  tab = 'DEPLOY',
+  onTabChange,
 }) {
-  const [tab, setTab] = useState('DEPLOY');
   const [mode, setMode] = useState(defaultMode);
+  const [settingsSection, setSettingsSection] = useState('CONTROLS');
+  const [listening, setListening] = useState(null);
+  const [resetText, setResetText] = useState('');
+
+  // Key capture runs in the capture phase and stops the game's own window
+  // listener, so rebinding Space or Shift never fires a weapon or boost.
+  useEffect(() => {
+    if (!listening) return undefined;
+    const onKeyDown = (event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.code === 'Escape') {
+        setListening(null);
+        return;
+      }
+      if (event.repeat) return;
+      if (event.code === 'Backspace' || event.code === 'Delete') {
+        onUpdateBinding(listening, '');
+        setListening(null);
+        return;
+      }
+      onUpdateBinding(listening, event.code);
+      setListening(null);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [listening, onUpdateBinding]);
 
   const unlockedLevel = Math.min(
     LEVELS_PER_MAP,
@@ -226,6 +349,10 @@ export default function HomeScreen({
   );
   const equipped = profile.owned.includes(profile.equipped) ? profile.equipped : profile.owned[0];
   const bestEndless = profile.records?.endless?.[selectedMap.id] ?? null;
+  const bindings = settings.bindings ?? DEFAULT_BINDINGS;
+  // Any individual graphics change leaves the named preset; the screen shows
+  // "Custom" until the player picks a bundle again.
+  const setGraphic = (patch) => onUpdateSettings({ ...patch, graphicsPreset: 'custom' });
 
   return (
     <div className="absolute inset-0 z-50 overflow-y-auto bg-slate-950/95 backdrop-blur-md">
@@ -266,14 +393,19 @@ export default function HomeScreen({
               <button
                 type="button"
                 onClick={onOpenAuth}
-                className="flex items-center gap-1.5 rounded-lg border border-slate-700 px-2.5 py-1.5 transition-colors hover:border-cyan-500/50 hover:bg-slate-800"
+                className="flex items-center gap-2 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-left transition-colors hover:border-cyan-400 hover:bg-cyan-500/15"
               >
-                <UserRound className="h-3.5 w-3.5 text-slate-400" />
-                <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-slate-400">
-                  // Pilot: <span className="text-slate-200">Guest</span>
+                <UserRound className="h-4 w-4 shrink-0 text-cyan-300" />
+                <span className="flex flex-col leading-tight">
+                  <span className="font-mono text-[9px] font-bold uppercase tracking-wider text-slate-200">
+                    Guest pilot
+                  </span>
+                  <span className="font-mono text-[8px] uppercase tracking-wider text-cyan-300">
+                    Create account to sync
+                  </span>
                 </span>
-                <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[8px] font-bold uppercase tracking-wider text-cyan-300">
-                  Link
+                <span className="ml-1 rounded bg-cyan-500 px-1.5 py-0.5 font-mono text-[8px] font-black uppercase tracking-wider text-gray-950">
+                  Sign up
                 </span>
               </button>
             )}
@@ -281,23 +413,39 @@ export default function HomeScreen({
               <Coins className="h-4 w-4" />
               {profile.coins.toLocaleString()}
             </span>
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex items-center gap-1 rounded-lg border border-slate-700 px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-300 transition-colors hover:bg-slate-800"
-            >
-              <X className="h-3.5 w-3.5" />
-              Return
-            </button>
           </div>
         </header>
+
+        {!authUser && (
+          <div className="mt-4 flex flex-col gap-3 rounded-xl border border-cyan-500/25 bg-cyan-500/[0.06] p-3 sm:flex-row sm:items-center">
+            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-cyan-500/30 bg-cyan-500/10">
+              <UserRound className="h-4 w-4 text-cyan-300" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-cyan-300">
+                Playing as guest
+              </div>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
+                Your coins and campaign progress are saved only in this browser. Create a free
+                callsign to back them up and sync across devices.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenAuth}
+              className="shrink-0 rounded-lg bg-cyan-500 px-3 py-2 font-mono text-[9px] font-black uppercase tracking-wider text-gray-950 transition-colors hover:bg-cyan-400"
+            >
+              Create account / Sign in
+            </button>
+          </div>
+        )}
 
         <nav className="mt-4 flex gap-1 rounded-lg border border-slate-800 bg-slate-950/60 p-1">
           {TABS.map(({ id, label, icon: Icon }) => (
             <button
               key={id}
               type="button"
-              onClick={() => setTab(id)}
+              onClick={() => onTabChange?.(id)}
               className={`flex flex-1 items-center justify-center gap-1.5 rounded-md py-2 font-mono text-[10px] font-bold uppercase tracking-wider transition-colors ${
                 tab === id ? 'bg-cyan-500 text-gray-950' : 'text-slate-400 hover:text-white'
               }`}
@@ -312,27 +460,6 @@ export default function HomeScreen({
           <div className="mt-5 grid flex-1 gap-5 lg:grid-cols-[1.15fr_1fr]">
             <section className="space-y-3">
               <h2 className="hud-label">Mode</h2>
-
-              <button
-                type="button"
-                onClick={() => setMode('sandbox')}
-                className={`w-full rounded-xl border p-4 text-left transition-colors ${
-                  mode === 'sandbox'
-                    ? 'border-cyan-500/60 bg-cyan-500/5'
-                    : 'border-slate-800 bg-slate-950/50 hover:border-slate-700'
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-2 text-sm font-bold text-slate-100">
-                    <Rocket className="h-4 w-4 text-cyan-400" /> Sandbox
-                  </span>
-                  {mode === 'sandbox' && <Check className="h-4 w-4 text-cyan-400" />}
-                </div>
-                <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
-                  Free flight on any arena with endless hostiles. No win condition, no coin loss —
-                  the place to learn a new airframe.
-                </p>
-              </button>
 
               <button
                 type="button"
@@ -441,11 +568,7 @@ export default function HomeScreen({
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-cyan-500 py-3 font-mono text-xs font-black uppercase tracking-[0.2em] text-gray-950 transition-colors hover:bg-cyan-400"
               >
                 <Play className="h-4 w-4" />
-                {mode === 'campaign'
-                  ? 'Start campaign'
-                  : mode === 'endless'
-                    ? 'Start survival'
-                    : 'Launch sandbox'}
+                {mode === 'campaign' ? 'Launch sortie' : 'Start survival'}
               </button>
             </section>
 
@@ -480,14 +603,14 @@ export default function HomeScreen({
                   <span className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => setTab('GARAGE')}
+                      onClick={() => onTabChange?.('GARAGE')}
                       className="font-mono text-[9px] uppercase tracking-wider text-cyan-400 hover:text-cyan-300"
                     >
                       Garage
                     </button>
                     <button
                       type="button"
-                      onClick={() => setTab('SHOP')}
+                      onClick={() => onTabChange?.('SHOP')}
                       className="font-mono text-[9px] uppercase tracking-wider text-cyan-400 hover:text-cyan-300"
                     >
                       Change
@@ -748,49 +871,495 @@ export default function HomeScreen({
         )}
 
         {tab === 'SETTINGS' && (
-          <div className="mt-5 grid gap-4 lg:grid-cols-2">
-            <section className="rounded-xl border border-slate-800 bg-slate-950/50 p-4">
-              <h2 className="hud-label">Controls</h2>
-              <div className="mt-2 space-y-1.5">
-                {CONTROLS.map(([key, action]) => (
-                  <div key={key} className="flex items-center justify-between">
-                    <span className="font-mono text-[10px] text-slate-400">{action}</span>
-                    <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-200">
-                      {key}
-                    </span>
-                  </div>
-                ))}
+          <div className="mt-5 grid gap-4 lg:grid-cols-[180px_minmax(0,1fr)]">
+            <nav className="self-start rounded-xl border border-slate-800 bg-slate-950/70 p-2 lg:sticky lg:top-4">
+              <div className="px-2 pb-2 pt-1 font-mono text-[8px] font-black uppercase tracking-[0.2em] text-slate-600">
+                // Settings
               </div>
-              <p className="mt-3 text-[10px] leading-relaxed text-slate-500">
-                Rebinding is not wired yet — this list is the current fixed layout.
+              <div className="flex gap-1 overflow-x-auto lg:flex-col">
+                {SETTINGS_SECTIONS.map((section) => {
+                  const Icon = section.icon;
+                  const active = settingsSection === section.id;
+                  return (
+                    <button
+                      key={section.id}
+                      type="button"
+                      onClick={() => setSettingsSection(section.id)}
+                      className={`flex shrink-0 items-center gap-2 rounded-lg border px-2.5 py-2 font-mono text-[9px] font-bold uppercase tracking-wider transition-colors ${
+                        active
+                          ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-200'
+                          : 'border-transparent text-slate-500 hover:bg-slate-900 hover:text-slate-300'
+                      }`}
+                    >
+                      <Icon className="h-3.5 w-3.5" /> {section.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="hidden px-2 pb-1 pt-3 text-[8px] leading-relaxed text-slate-700 lg:block">
+                Settings save automatically and are separate from your career save.
               </p>
-            </section>
+            </nav>
 
-            <section className="rounded-xl border border-red-500/20 bg-red-500/5 p-4">
-              <h2 className="font-mono text-[10px] font-bold uppercase tracking-[0.2em] text-red-300">
-                Save data
-              </h2>
-              <p className="mt-2 text-[10px] leading-relaxed text-slate-400">
-                Guest progress is stored in this browser. Signed-in pilots also sync to the
-                commander's server, so a reset overwrites both copies on the next sync. Resetting
-                cannot be undone.
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  if (
-                    window.confirm(
-                      'Reset coins, purchases and campaign progress? Signed-in progress will also be overwritten on the server.'
-                    )
-                  ) {
-                    onReset();
-                  }
-                }}
-                className="mt-3 rounded-lg border border-red-500/40 px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-wider text-red-300 transition-colors hover:bg-red-500/10"
-              >
-                Reset progress
-              </button>
-            </section>
+            <div className="min-w-0 space-y-4">
+              {settingsSection === 'CONTROLS' && (
+                <>
+                  <SettingsSection title="Flight Controls" subtitle="Feel & assist">
+                    <SettingRow
+                      label="Flight assist default"
+                      hint="Applied at the start of every sortie. G toggles it in flight."
+                    >
+                      <Segmented
+                        value={settings.flightAssistDefault}
+                        options={[
+                          { value: 'STAB', label: 'STAB auto-level' },
+                          { value: 'ACRO', label: 'ACRO angle-hold' },
+                        ]}
+                        onChange={(value) => onUpdateSettings({ flightAssistDefault: value })}
+                      />
+                    </SettingRow>
+                    <SettingRow label="Invert pitch" hint="Flight-sim style: up on the stick noses down.">
+                      <Toggle value={settings.invertPitch} onChange={(value) => onUpdateSettings({ invertPitch: value })} />
+                    </SettingRow>
+                    <RangeSetting
+                      label="Pitch sensitivity"
+                      value={settings.pitchSensitivity}
+                      min={1}
+                      max={2.5}
+                      step={0.05}
+                      onChange={(value) => onUpdateSettings({ pitchSensitivity: value })}
+                      format={(value) => `${value.toFixed(2)}x`}
+                    />
+                    <RangeSetting
+                      label="Roll sensitivity"
+                      value={settings.rollSensitivity}
+                      min={1}
+                      max={2.5}
+                      step={0.05}
+                      onChange={(value) => onUpdateSettings({ rollSensitivity: value })}
+                      format={(value) => `${value.toFixed(2)}x`}
+                    />
+                    <RangeSetting
+                      label="Yaw sensitivity"
+                      value={settings.yawSensitivity}
+                      min={1}
+                      max={2.5}
+                      step={0.05}
+                      onChange={(value) => onUpdateSettings({ yawSensitivity: value })}
+                      format={(value) => `${value.toFixed(2)}x`}
+                    />
+                  </SettingsSection>
+
+                  <SettingsSection title="Keyboard Bindings" subtitle="Click a key, then press the replacement">
+                    {BINDING_GROUPS.map((group) => (
+                      <div key={group} className="border-b border-slate-800/70 py-2 last:border-b-0">
+                        <div className="mb-1 font-mono text-[8px] font-black uppercase tracking-[0.18em] text-slate-600">
+                          {group}
+                        </div>
+                        {BINDING_ACTIONS.filter((action) => action.group === group).map((action) => (
+                          <div key={action.id} className="flex items-center justify-between gap-3 py-0.5">
+                            <span className="text-[10px] text-slate-400">{action.label}</span>
+                            <button
+                              type="button"
+                              onClick={() => setListening(listening === action.id ? null : action.id)}
+                              className={`min-w-[86px] rounded border px-2 py-0.5 font-mono text-[9px] font-bold tracking-wider transition-colors ${
+                                listening === action.id
+                                  ? 'animate-pulse border-amber-400/60 bg-amber-400/15 text-amber-200'
+                                  : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-cyan-500/50'
+                              }`}
+                            >
+                              {listening === action.id ? 'PRESS KEY…' : formatBinding(bindings[action.id])}
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ))}
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={onResetBindings}
+                        className="flex items-center gap-1 rounded border border-slate-700 px-2 py-1 font-mono text-[9px] font-bold uppercase tracking-wider text-slate-300 hover:bg-slate-800"
+                      >
+                        <RotateCcw className="h-3 w-3" /> Restore defaults
+                      </button>
+                      <span className="text-[8px] uppercase tracking-wider text-slate-600">
+                        Backspace clears · Esc cancels · Mouse 1/2 fire
+                      </span>
+                    </div>
+                  </SettingsSection>
+                </>
+              )}
+
+              {settingsSection === 'GRAPHICS' && (
+                <>
+                  <SettingsSection title="Graphics Preset" subtitle="One click, four budgets">
+                    <SettingRow
+                      label="Quality preset"
+                      hint="Presets set every graphics option below. Changing one option marks the preset Custom."
+                    >
+                      <Segmented
+                        value={settings.graphicsPreset === 'custom' ? 'custom' : settings.graphicsPreset}
+                        options={[
+                          { value: 'low', label: 'Low' },
+                          { value: 'medium', label: 'Medium' },
+                          { value: 'high', label: 'High' },
+                          { value: 'ultra', label: 'Ultra' },
+                        ]}
+                        onChange={onApplyGraphicsPreset}
+                      />
+                    </SettingRow>
+                    {settings.graphicsPreset === 'custom' && (
+                      <div className="rounded border border-amber-400/25 bg-amber-400/10 px-2 py-1 font-mono text-[8px] uppercase tracking-wider text-amber-300">
+                        Custom profile — select a preset to reset the bundle
+                      </div>
+                    )}
+                  </SettingsSection>
+
+                  <SettingsSection title="Resolution & Shadows" subtitle="Most expensive knobs first">
+                    <SettingRow label="Render resolution" hint="1x is the balanced default; Native uses the full display DPR.">
+                      <Segmented
+                        value={settings.renderScale}
+                        options={[
+                          { value: '0.75', label: '0.75x' },
+                          { value: '1', label: '1.0x' },
+                          { value: '1.25', label: '1.25x' },
+                          { value: 'native', label: 'Native' },
+                        ]}
+                        onChange={(value) => setGraphic({ renderScale: value })}
+                      />
+                    </SettingRow>
+                    <SettingRow label="Sun shadows" hint="Low uses 1024² maps; High uses 3 cascades at 2048². Changes rebuild the paused scene.">
+                      <Segmented
+                        value={settings.shadows}
+                        options={[
+                          { value: 'off', label: 'Off' },
+                          { value: 'low', label: 'Low' },
+                          { value: 'high', label: 'High' },
+                        ]}
+                        onChange={(value) => setGraphic({ shadows: value })}
+                      />
+                    </SettingRow>
+                    <SettingRow label="Ambient occlusion" hint="GTAO contact shading. Half-res is the current default.">
+                      <Segmented
+                        value={settings.ao}
+                        options={[
+                          { value: 'off', label: 'Off' },
+                          { value: 'half', label: 'Half' },
+                          { value: 'full', label: 'Full' },
+                        ]}
+                        onChange={(value) => setGraphic({ ao: value })}
+                      />
+                    </SettingRow>
+                    <SettingRow label="Framerate target" hint="Caps rendering, not flight physics.">
+                      <Segmented
+                        value={settings.fpsTarget}
+                        options={[
+                          { value: 30, label: '30 FPS' },
+                          { value: 60, label: '60 FPS' },
+                          { value: 0, label: 'Uncapped' },
+                        ]}
+                        onChange={(value) => setGraphic({ fpsTarget: value })}
+                      />
+                    </SettingRow>
+                  </SettingsSection>
+
+                  <SettingsSection title="Post Processing" subtitle="Lens & camera effects">
+                    <SettingRow label="Bloom" hint="Thresholded emitter glow. The biggest post pass after AO.">
+                      <Toggle value={settings.bloom} onChange={(value) => setGraphic({ bloom: value })} />
+                    </SettingRow>
+                    <SettingRow label="Camera motion smear" hint="Reprojected peripheral blur during turns and boost.">
+                      <Toggle value={settings.motionBlur} onChange={(value) => setGraphic({ motionBlur: value })} />
+                    </SettingRow>
+                    <SettingRow label="Film grain">
+                      <Toggle value={settings.filmGrain} onChange={(value) => setGraphic({ filmGrain: value })} />
+                    </SettingRow>
+                    <SettingRow label="Lens fringing">
+                      <Toggle value={settings.lensFringing} onChange={(value) => setGraphic({ lensFringing: value })} />
+                    </SettingRow>
+                    <SettingRow label="Speed lines" hint="Radial streaks and smear while boosting.">
+                      <Toggle value={settings.speedLines} onChange={(value) => setGraphic({ speedLines: value })} />
+                    </SettingRow>
+                    <SettingRow label="Vignette">
+                      <Toggle value={settings.vignette} onChange={(value) => setGraphic({ vignette: value })} />
+                    </SettingRow>
+                  </SettingsSection>
+
+                  <SettingsSection title="Environment Detail">
+                    <SettingRow label="Ground clutter" hint="Decorative tufts, pebbles and drifts. No gameplay colliders.">
+                      <Segmented
+                        value={settings.clutter}
+                        options={[
+                          { value: 'off', label: 'Off' },
+                          { value: 'medium', label: '1,200' },
+                          { value: 'dense', label: '2,400' },
+                        ]}
+                        onChange={(value) => setGraphic({ clutter: value })}
+                      />
+                    </SettingRow>
+                    <SettingRow label="Weather particles" hint="Global rain, dust and embers. Map-owned weather keeps its own budget.">
+                      <Segmented
+                        value={settings.weather}
+                        options={[
+                          { value: 0.25, label: '25%' },
+                          { value: 1, label: '100%' },
+                        ]}
+                        onChange={(value) => setGraphic({ weather: value })}
+                      />
+                    </SettingRow>
+                  </SettingsSection>
+                </>
+              )}
+
+              {settingsSection === 'CAMERA' && (
+                <>
+                  <SettingsSection title="Field of View" subtitle="Comfort & speed sense">
+                    <RangeSetting
+                      label="Base FOV"
+                      hint="Lower is calmer; higher shows more of the arena."
+                      value={settings.fov}
+                      min={60}
+                      max={100}
+                      step={1}
+                      onChange={(value) => onUpdateSettings({ fov: value })}
+                      format={(value) => `${value}°`}
+                    />
+                    <SettingRow label="Dynamic speed FOV" hint="Expands FOV with airspeed. Disable for motion-sensitive pilots.">
+                      <Toggle value={settings.speedFov} onChange={(value) => onUpdateSettings({ speedFov: value })} />
+                    </SettingRow>
+                  </SettingsSection>
+
+                  <SettingsSection title="Comfort">
+                    <RangeSetting
+                      label="Camera bank"
+                      hint="Cosmetic roll on the chase camera. 0° locks the horizon flat."
+                      value={settings.cameraBank}
+                      min={0}
+                      max={10}
+                      step={1}
+                      onChange={(value) => onUpdateSettings({ cameraBank: value })}
+                      format={(value) => `${value}°`}
+                    />
+                    <RangeSetting
+                      label="Camera shake"
+                      hint="Firing, impacts and terrain hits."
+                      value={Math.round((settings.cameraShake ?? 1) * 100)}
+                      min={0}
+                      max={100}
+                      step={5}
+                      onChange={(value) => onUpdateSettings({ cameraShake: value / 100 })}
+                      format={(value) => `${value}%`}
+                    />
+                  </SettingsSection>
+
+                  <SettingsSection title="Chase Camera" subtitle="Applies live">
+                    <SettingRow label="Distance">
+                      <Segmented
+                        value={settings.chaseDistance}
+                        options={[
+                          { value: 6, label: 'Close 6m' },
+                          { value: 9, label: 'Medium 9m' },
+                          { value: 13, label: 'Far 13m' },
+                        ]}
+                        onChange={(value) => onUpdateSettings({ chaseDistance: value })}
+                      />
+                    </SettingRow>
+                    <SettingRow label="Height">
+                      <Segmented
+                        value={settings.chaseHeight}
+                        options={[
+                          { value: 3, label: 'Low 3m' },
+                          { value: 4.5, label: 'Std 4.5m' },
+                          { value: 6, label: 'High 6m' },
+                        ]}
+                        onChange={(value) => onUpdateSettings({ chaseHeight: value })}
+                      />
+                    </SettingRow>
+                  </SettingsSection>
+                </>
+              )}
+
+              {settingsSection === 'AUDIO' && (
+                <SettingsSection title="Audio Mixer" subtitle="Procedural engine offline">
+                  <div className="rounded border border-amber-400/25 bg-amber-400/10 px-2.5 py-2 text-[9px] leading-relaxed text-amber-200/80">
+                    The procedural Web Audio engine is currently unwired in this build. These values
+                    are saved now and will drive the buses when the audio pass returns; no sound is
+                    produced yet.
+                  </div>
+                  {[
+                    ['Master volume', 'audioMaster'],
+                    ['Engine & rotor', 'audioEngine'],
+                    ['Weapons & combat', 'audioWeapons'],
+                    ['Atmosphere & weather', 'audioAtmosphere'],
+                    ['Avionics & warnings', 'audioAvionics'],
+                  ].map(([label, key]) => (
+                    <RangeSetting
+                      key={key}
+                      label={label}
+                      value={Math.round((settings[key] ?? 0.8) * 100)}
+                      min={0}
+                      max={100}
+                      step={5}
+                      onChange={(value) => onUpdateSettings({ [key]: value / 100 })}
+                      format={(value) => `${value}%`}
+                    />
+                  ))}
+                  <SettingRow label="Mute on focus loss">
+                    <Toggle value={settings.muteOnBlur} onChange={(value) => onUpdateSettings({ muteOnBlur: value })} />
+                  </SettingRow>
+                </SettingsSection>
+              )}
+
+              {settingsSection === 'HUD' && (
+                <>
+                  <SettingsSection title="HUD Layout" subtitle="Scale & visibility">
+                    <RangeSetting
+                      label="HUD scale"
+                      value={Math.round((settings.hudScale ?? 1) * 100)}
+                      min={80}
+                      max={120}
+                      step={5}
+                      onChange={(value) => onUpdateSettings({ hudScale: value / 100 })}
+                      format={(value) => `${value}%`}
+                    />
+                    <RangeSetting
+                      label="HUD opacity"
+                      value={Math.round((settings.hudOpacity ?? 1) * 100)}
+                      min={45}
+                      max={100}
+                      step={5}
+                      onChange={(value) => onUpdateSettings({ hudOpacity: value / 100 })}
+                      format={(value) => `${value}%`}
+                    />
+                  </SettingsSection>
+
+                  <SettingsSection title="Combat Readouts">
+                    <SettingRow label="Aim assist" hint="Micro-gimbal cone. The current baseline is 6°.">
+                      <Segmented
+                        value={settings.aimAssist}
+                        options={[
+                          { value: 0, label: 'Off' },
+                          { value: 6, label: '6°' },
+                          { value: 12, label: '12°' },
+                          { value: 24, label: '24°' },
+                        ]}
+                        onChange={(value) => onUpdateSettings({ aimAssist: value })}
+                      />
+                    </SettingRow>
+                    <SettingRow label="Radar orientation">
+                      <Segmented
+                        value={settings.radarMode}
+                        options={[
+                          { value: 'heading', label: 'Heading-up' },
+                          { value: 'north', label: 'North-up' },
+                        ]}
+                        onChange={(value) => onUpdateSettings({ radarMode: value })}
+                      />
+                    </SettingRow>
+                    <SettingRow label="Lead pipper">
+                      <Segmented
+                        value={settings.leadPipper}
+                        options={[
+                          { value: 'full', label: 'Diamond' },
+                          { value: 'dot', label: 'Dot' },
+                          { value: 'off', label: 'Off' },
+                        ]}
+                        onChange={(value) => onUpdateSettings({ leadPipper: value })}
+                      />
+                    </SettingRow>
+                  </SettingsSection>
+
+                  <SettingsSection title="Damage Effects" subtitle="Photosensitivity">
+                    <SettingRow label="Low-hull warning">
+                      <Segmented
+                        value={settings.hullWarning}
+                        options={[
+                          { value: 'vignette', label: 'Vignette' },
+                          { value: 'tint', label: 'Red tint' },
+                          { value: 'off', label: 'Off' },
+                        ]}
+                        onChange={(value) => onUpdateSettings({ hullWarning: value })}
+                      />
+                    </SettingRow>
+                    <SettingRow label="Screen glitch on hit" hint="Remove the scanline/channel split for photosensitive players.">
+                      <Toggle value={settings.hitGlitch} onChange={(value) => onUpdateSettings({ hitGlitch: value })} />
+                    </SettingRow>
+                  </SettingsSection>
+
+                  <SettingsSection title="Diagnostics">
+                    <SettingRow label="In-flight telemetry overlay" hint="FPS, frame time, draw calls, triangles and active colliders.">
+                      <Toggle value={settings.diagnostics} onChange={(value) => onUpdateSettings({ diagnostics: value })} />
+                    </SettingRow>
+                    <p className="pt-2 text-[9px] leading-relaxed text-slate-600">
+                      HUD color themes are not exposed yet; the cyan tactical palette remains the
+                      single palette until the HUD colors are tokenized.
+                    </p>
+                  </SettingsSection>
+                </>
+              )}
+
+              {settingsSection === 'DATA' && (
+                <>
+                  <SettingsSection title="Profile Backup" subtitle="Move progress between browsers">
+                    <p className="text-[10px] leading-relaxed text-slate-400">
+                      Export copies the same JSON profile the game saves (coins, airframes, campaign,
+                      records, stats, upgrades, paint). Import replaces the current local profile;
+                      signed-in pilots will sync the imported save.
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={onExportProfile}
+                        className="flex items-center gap-1.5 rounded-lg bg-cyan-500 px-3 py-1.5 font-mono text-[9px] font-black uppercase tracking-wider text-gray-950 hover:bg-cyan-400"
+                      >
+                        <Download className="h-3.5 w-3.5" /> Export profile
+                      </button>
+                      <label className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 font-mono text-[9px] font-black uppercase tracking-wider text-cyan-200 hover:bg-cyan-500/20">
+                        <Upload className="h-3.5 w-3.5" /> Import profile
+                        <input
+                          type="file"
+                          accept=".json,application/json"
+                          className="hidden"
+                          onChange={async (event) => {
+                            const file = event.target.files?.[0];
+                            if (!file) return;
+                            onImportProfile(await file.text());
+                            event.target.value = '';
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </SettingsSection>
+
+                  <SettingsSection title="Reset Career" subtitle="Danger zone">
+                    <p className="text-[10px] leading-relaxed text-slate-400">
+                      Clears coins, purchases, upgrades, paint, campaign progress, records and stats.
+                      Guest progress is local; signed-in pilots overwrite the cloud copy on the next
+                      sync. Settings are kept. This cannot be undone.
+                    </p>
+                    <div className="mt-3 flex flex-wrap items-center gap-2">
+                      <input
+                        value={resetText}
+                        onChange={(event) => setResetText(event.target.value)}
+                        placeholder="Type RESET"
+                        spellCheck={false}
+                        className="w-36 rounded-lg border border-red-500/30 bg-slate-950 px-2.5 py-1.5 font-mono text-[10px] uppercase tracking-wider text-red-200 outline-none placeholder:text-red-900 focus:border-red-400/60"
+                      />
+                      <button
+                        type="button"
+                        disabled={resetText.trim().toUpperCase() !== 'RESET'}
+                        onClick={() => {
+                          onReset();
+                          setResetText('');
+                        }}
+                        className="rounded-lg border border-red-500/50 bg-red-500/10 px-3 py-1.5 font-mono text-[9px] font-black uppercase tracking-wider text-red-300 transition-colors hover:bg-red-500/20 disabled:cursor-not-allowed disabled:opacity-30"
+                      >
+                        Wipe career
+                      </button>
+                    </div>
+                  </SettingsSection>
+                </>
+              )}
+            </div>
           </div>
         )}
       </div>

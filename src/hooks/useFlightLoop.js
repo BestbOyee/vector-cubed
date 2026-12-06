@@ -25,9 +25,8 @@ const BEACON_FADE_START = 22;
 const BEACON_FADE_END = 70;
 
 // Chase camera bank: a cosmetic roll on top of the yaw-only look-at, not a
-// change to the look-at target. 4° max keeps the horizon readable; the gain
-// turns the airframe's 0..~0.5 rad quaternion bank into that clamp.
-const CAMERA_BANK_MAX = THREE.MathUtils.degToRad(4);
+// change to the look-at target. The gain turns the airframe's 0..~0.5 rad
+// quaternion bank into the player-tuned degree clamp.
 const CAMERA_BANK_GAIN = 0.16;
 const CAMERA_BANK_RESPONSE = 4;
 
@@ -105,7 +104,8 @@ function evaluateProximity(position, velocity, getGroundHeight, grid, colliders,
 export function useFlightLoop({
   world,
   worldRef,
-  screenRef,
+  appStateRef,
+  run,
   modeRef,
   profileRef,
   campaignLevelRef,
@@ -115,9 +115,10 @@ export function useFlightLoop({
   grant,
   setCampaignState,
   setRunResult,
-  setScreen,
+  setAppState,
   setTelemetry,
   setCombatState,
+  settingsRef,
 }) {
   useEffect(() => {
     if (!world) return undefined;
@@ -183,11 +184,10 @@ export function useFlightLoop({
                 ? plan.level + 1
                 : null,
           });
-          // The sortie is over: stop the run, park the live combat state and show
-          // the debrief. The flight loop is already frozen because the screen is
-          // no longer 'game'
+          // The sortie is over. GAME_OVER unmounts this entire session, which
+          // disposes the world and guarantees the debrief cannot resume it.
           setCampaignState(null);
-          setScreen('result');
+          setAppState('GAME_OVER');
           campaignRun = null;
           combatManager.autoRespawn = false;
         };
@@ -198,6 +198,7 @@ export function useFlightLoop({
             // level's hull, ammo, cooldowns or tally.
             abilityManager.reset();
             combatManager.resetForRun(physics);
+            physics.autoLevel = settingsRef.current?.flightAssistDefault !== 'ACRO';
             campaignRun = new CampaignRun(combatManager, {
               level,
               endless: Boolean(options.endless),
@@ -215,20 +216,15 @@ export function useFlightLoop({
             campaignHud = snapshot;
             setCampaignState(snapshot);
           },
-          startSandbox() {
-            abilityManager.reset();
-            combatManager.resetForRun(physics);
-            campaignRun = null;
-            campaignHud = null;
-            playerDeaths = 0;
-            wasDead = false;
-            lastKills = combatManager.kills;
-            setCampaignState(null);
-            combatManager.autoRespawn = true;
-            combatManager.setDifficulty(1);
-            combatManager.spawnWave(4);
-          },
         };
+
+        // The run spec is created before GameSession mounts; starting here means
+        // the fresh world exists before Wave 1, the timer and telemetry do.
+        if (run?.mode === 'campaign') {
+          gameRef.current.startCampaign(run.level, { endless: false });
+        } else if (run?.mode === 'endless') {
+          gameRef.current.startCampaign(1, { endless: true });
+        }
 
         // Previous-frame camera matrices for motion blur; disabled on the first
         // frame because there is nothing to reproject against yet.
@@ -240,18 +236,17 @@ export function useFlightLoop({
         // Camera spring-damper + FOV-on-speed state
         const cameraVelocity = new THREE.Vector3();
         const cameraNear = [];
-        const BASE_FOV = 60;
-        const MAX_FOV = 92;
         const FOV_SPEED_FACTOR = 0.6;
+        const FOV_SPEED_RANGE = 32;
         const CAMERA_SPRING_STIFFNESS = 60;
         const CAMERA_SPRING_DAMPING = 12;
         const CAMERA_PROP_CLEARANCE = 0.6;
-        let currentFov = BASE_FOV;
+        let currentFov = settingsRef.current?.fov ?? 60;
         let currentBank = 0;
         // CSM cascade slices are derived from the projection matrix, so they
         // have to be rebuilt when FOV-on-speed changes it. The 1.5° step keeps
         // that off the every-frame path during a long acceleration.
-        let csmFov = BASE_FOV;
+        let csmFov = currentFov;
 
     // Hero-drone animation state: per-motor heat, arm flex, gimbal aim, strobe.
     const motorHeat = new Float32Array(rotorCount);
@@ -266,6 +261,9 @@ export function useFlightLoop({
     // publishes.
     const HUD_PUBLISH_INTERVAL = 1 / 24;
     let hudPublishIn = HUD_PUBLISH_INTERVAL;
+    let smoothedRenderFps = 60;
+    let renderBudget = 0;
+    let lastRenderAt = 0;
     let hudHitMarker = false;
     let hudPlayerHit = false;
     let hudDamageEvent = null;
@@ -289,30 +287,24 @@ export function useFlightLoop({
     const leadFrame = { visible: false, x: 50, y: 50, locked: false };
     const proximityNear = [];
     const proximityDir = new THREE.Vector3();
-    let menuFrame = false;
-
     const animate = () => {
       // A world rebuild tears the scene down before the next effect starts;
       // stop the old loop instead of stepping a disposed graph.
       if (worldRef.current !== world) return;
       animationFrameId = requestAnimationFrame(animate);
+      // Paused keeps the session mounted but freezes simulation and rendering;
+      // the pause overlay is the only thing that can resume it.
+      if (appStateRef.current !== 'PLAYING') return;
       const delta = Math.min(clock.getDelta(), 0.1);
-
-      // The menu is a live backdrop: the scene keeps rendering but physics,
-      // combat and the run clock are frozen underneath it. Render it at half
-      // rate — half the GPU heat while browsing, and the still camera does not
-      // make the 30 fps obvious.
-      if (screenRef.current !== 'game') {
-        menuFrame = !menuFrame;
-        if (!menuFrame) return;
-        skyDome.update(clock.getElapsedTime());
-        composer.render(delta);
-        return;
-      }
+      const prefs = settingsRef.current || {};
 
       let collisionImpact = 0;
       let collisionImpactNormal = null;
       if (!combatManager.isPlayerDead) {
+        physics.invertPitch = Boolean(prefs.invertPitch);
+        physics.controlSensitivity.pitch = prefs.pitchSensitivity ?? 1;
+        physics.controlSensitivity.roll = prefs.rollSensitivity ?? 1;
+        physics.controlSensitivity.yaw = prefs.yawSensitivity ?? 1;
         const physicsFrame = physics.update(delta, keys);
         collisionImpact = physicsFrame.collisionImpact;
         collisionImpactNormal = physicsFrame.collisionImpactNormal;
@@ -327,8 +319,8 @@ export function useFlightLoop({
       const combatEvents = combatManager.update(delta, physics);
 
       // Kills pay out on the frame they happen; campaign pays more per hull the
-      // deeper the level, sandbox keeps a token rate. Defense-turret bounties
-      // arrive through the same grant so the balance updates in one commit.
+      // deeper the level, endless stays flat. Defense-turret bounties arrive
+      // through the same grant so the balance updates in one commit.
       const bountyCoins = combatManager.consumeBountyCoins();
       if (combatManager.kills > lastKills || bountyCoins > 0) {
         const gained = combatManager.kills - lastKills;
@@ -338,11 +330,7 @@ export function useFlightLoop({
           nextProfile = recordKills(
             nextProfile,
             gained,
-            modeRef.current === 'campaign'
-              ? 20 + campaignLevelRef.current * 10
-              : modeRef.current === 'endless'
-                ? 20
-                : 10
+            modeRef.current === 'campaign' ? 20 + campaignLevelRef.current * 10 : 20
           );
         }
         if (bountyCoins > 0) {
@@ -537,7 +525,9 @@ export function useFlightLoop({
                         const lookAtPoint = physics.position.clone().add(new THREE.Vector3(0, 0.8, 0));
 
                         if (cameraModeRef.current === 'CHASE') {
-                          const targetCameraOffset = new THREE.Vector3(0, 4.5, -9).applyEuler(new THREE.Euler(0, physics.rotation.y, 0));
+                          const chaseHeight = prefs.chaseHeight ?? 4.5;
+                          const chaseDistance = prefs.chaseDistance ?? 9;
+                          const targetCameraOffset = new THREE.Vector3(0, chaseHeight, -chaseDistance).applyEuler(new THREE.Euler(0, physics.rotation.y, 0));
                           const targetCameraPos = physics.position.clone().add(targetCameraOffset);
 
                           const springForce = targetCameraPos.clone().sub(camera.position).multiplyScalar(CAMERA_SPRING_STIFFNESS);
@@ -633,10 +623,11 @@ export function useFlightLoop({
                           // Cosmetic bank after the look-at: the target and its
                           // yaw-only heading are untouched, only the camera up
                           // vector rolls with the airframe.
+                          const bankMax = THREE.MathUtils.degToRad(prefs.cameraBank ?? 4);
                           const bankTarget = THREE.MathUtils.clamp(
                             physics.rotation.z * CAMERA_BANK_GAIN,
-                            -CAMERA_BANK_MAX,
-                            CAMERA_BANK_MAX
+                            -bankMax,
+                            bankMax
                           );
                           currentBank = THREE.MathUtils.lerp(currentBank, bankTarget, Math.min(1, delta * CAMERA_BANK_RESPONSE));
                           camera.rotation.z += currentBank;
@@ -651,7 +642,7 @@ export function useFlightLoop({
                         // Camera shake: a short random rotation offset on top
                         // of the look-at, decaying exponentially between hits.
                         if (cameraShake.energy > 0.002) {
-                          const amplitude = cameraShake.energy * 0.012;
+                          const amplitude = cameraShake.energy * 0.012 * (prefs.cameraShake ?? 1);
                           camera.rotation.x += (Math.random() - 0.5) * amplitude;
                           camera.rotation.y += (Math.random() - 0.5) * amplitude;
                           camera.rotation.z += (Math.random() - 0.5) * amplitude * 1.4;
@@ -662,7 +653,14 @@ export function useFlightLoop({
 
                         // FOV-on-speed
                         const droneSpeedForFov = physics.velocity.length();
-                        const targetFov = THREE.MathUtils.clamp(BASE_FOV + droneSpeedForFov * FOV_SPEED_FACTOR, BASE_FOV, MAX_FOV);
+                        const baseFov = prefs.fov ?? 60;
+                        const targetFov = prefs.speedFov === false
+                          ? baseFov
+                          : THREE.MathUtils.clamp(
+                              baseFov + droneSpeedForFov * FOV_SPEED_FACTOR,
+                              baseFov,
+                              baseFov + FOV_SPEED_RANGE
+                            );
                         currentFov = THREE.MathUtils.lerp(currentFov, targetFov, delta * 3);
                         if (Math.abs(camera.fov - currentFov) > 0.05) {
                           camera.fov = currentFov;
@@ -793,9 +791,17 @@ export function useFlightLoop({
           stabilized: physics.autoLevel,
           boostGauge: physics.boostGauge,
           boostReady: physics.boostReady,
+          missionTime: campaignRun?.elapsed ?? 0,
           radarRange: combatManager.radarRange,
           radarJammed: combatManager.radarJammed,
           updraft: physics.updraftStrength,
+          diagnostics: {
+            fps: Math.round(smoothedRenderFps),
+            frameTime: (1000 / Math.max(1, smoothedRenderFps)).toFixed(1),
+            drawCalls: renderer.info.render.calls,
+            triangles: renderer.info.render.triangles,
+            colliders: physics.propColliders.length,
+          },
         });
 
         setCombatState({
@@ -856,7 +862,20 @@ export function useFlightLoop({
         }
       }
 
-      composer.render(delta);
+      // Framerate cap only throttles rendering; physics still advances at the
+      // display rate so input and collision stay responsive. The accumulator
+      // becomes the post-processing delta so motion blur stays time-correct.
+      renderBudget += delta;
+      const fpsTarget = Number(prefs.fpsTarget) || 0;
+      if (!fpsTarget || renderBudget >= 1 / fpsTarget - 0.004) {
+        const now = performance.now();
+        if (lastRenderAt) {
+          smoothedRenderFps = smoothedRenderFps * 0.9 + (1000 / Math.max(1, now - lastRenderAt)) * 0.1;
+        }
+        lastRenderAt = now;
+        composer.render(Math.min(renderBudget, 0.1));
+        renderBudget = 0;
+      }
 
       // Store the camera matrices this frame so the next frame can reproject.
       camera.updateMatrixWorld();
@@ -873,7 +892,8 @@ export function useFlightLoop({
   }, [
     world,
     worldRef,
-    screenRef,
+    appStateRef,
+    run,
     modeRef,
     profileRef,
     campaignLevelRef,
@@ -883,8 +903,9 @@ export function useFlightLoop({
     grant,
     setCampaignState,
     setRunResult,
-    setScreen,
+    setAppState,
     setTelemetry,
     setCombatState,
+    settingsRef,
   ]);
 }

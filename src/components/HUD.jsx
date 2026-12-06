@@ -3,8 +3,9 @@ import { createPortal } from 'react-dom';
 import {
   Activity, Compass, BatteryCharging, Zap, Camera, Navigation, MapPin,
   Shield, Crosshair, Skull, Award, Radar, Swords, Wind,
-  Coins, Menu,
+  Coins, Pause,
 } from 'lucide-react';
+import { BINDING_ACTIONS, DEFAULT_BINDINGS, formatBinding } from '../game/settings';
 
 const RADAR_RADIUS = 70;
 const RADAR_SIZE = RADAR_RADIUS * 2;
@@ -13,21 +14,12 @@ const COMPASS_PX_PER_DEG = 2.2;
 
 const CARDINALS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 
-const KEYBINDS = [
-  ['SPACE', 'FIRE'],
-  ['W / S', 'THRUST'],
-  ['A / D', 'YAW'],
-  ['← →', 'ROLL'],
-  ['↑ ↓', 'PITCH'],
-  ['SHIFT', 'BOOST'],
-  ['X', 'BRAKE'],
-  ['F', 'ABILITY'],
-  ['C', 'CAMERA'],
-  ['V', 'VISOR'],
-  ['G', 'ASSIST'],
-  ['R', 'RELOAD'],
-  ['Q', 'SECONDARY'],
-];
+function formatMissionTime(seconds) {
+  const hundredths = Math.max(0, Math.floor((seconds || 0) * 100));
+  const minutes = Math.floor(hundredths / 6000);
+  const wholeSeconds = Math.floor((hundredths % 6000) / 100);
+  return `${String(minutes).padStart(2, '0')}:${String(wholeSeconds).padStart(2, '0')}.${String(hundredths % 100).padStart(2, '0')}`;
+}
 
 const TONE_ALT = { icon: 'text-cyan-400', value: 'text-cyan-200', bar: 'bg-cyan-400' };
 const TONE_SPD = { icon: 'text-amber-400', value: 'text-amber-200', bar: 'bg-amber-400' };
@@ -69,7 +61,7 @@ function StatBlock({ icon: Icon, label, value, valueClass }) {
 // The intercept marker is driven straight from a mutable frame object written
 // by the render loop. Reading it in a rAF and writing the transform here keeps
 // the pipper smooth at render rate without a React commit per frame.
-function LeadPipper({ frame }) {
+function LeadPipper({ frame, mode = 'full' }) {
   const boxRef = useRef(null);
   const ringRef = useRef(null);
   const lockedRef = useRef(false);
@@ -96,6 +88,8 @@ function LeadPipper({ frame }) {
     return () => cancelAnimationFrame(raf);
   }, [frame]);
 
+  if (mode === 'off') return null;
+
   return (
     <div
       ref={boxRef}
@@ -103,29 +97,48 @@ function LeadPipper({ frame }) {
       style={{ transform: 'translate(-50%, -50%) translate(50vw, 50vh)' }}
     >
       <div ref={ringRef} className="relative flex h-10 w-10 items-center justify-center transition-transform duration-100">
-        <div className="absolute inset-0 rounded-full border-2 border-current opacity-90 shadow-[0_0_10px_currentColor]" />
-        <div className="absolute inset-1.5 rounded-full border border-dashed border-current opacity-55" />
-        <div className="absolute left-0 top-0 h-2 w-2 border-l border-t border-current" />
-        <div className="absolute right-0 top-0 h-2 w-2 border-r border-t border-current" />
-        <div className="absolute bottom-0 left-0 h-2 w-2 border-b border-l border-current" />
-        <div className="absolute bottom-0 right-0 h-2 w-2 border-b border-r border-current" />
-        <div className="h-1.5 w-1.5 rotate-45 border border-current bg-gray-950/40" />
+        {mode === 'dot' ? (
+          <div className="h-2.5 w-2.5 rounded-full border border-current bg-current shadow-[0_0_8px_currentColor]" />
+        ) : (
+          <>
+            <div className="absolute inset-0 rounded-full border-2 border-current opacity-90 shadow-[0_0_10px_currentColor]" />
+            <div className="absolute inset-1.5 rounded-full border border-dashed border-current opacity-55" />
+            <div className="absolute left-0 top-0 h-2 w-2 border-l border-t border-current" />
+            <div className="absolute right-0 top-0 h-2 w-2 border-r border-t border-current" />
+            <div className="absolute bottom-0 left-0 h-2 w-2 border-b border-l border-current" />
+            <div className="absolute bottom-0 right-0 h-2 w-2 border-b border-r border-current" />
+            <div className="h-1.5 w-1.5 rotate-45 border border-current bg-gray-950/40" />
+          </>
+        )}
       </div>
     </div>
   );
 }
 
 export default function HUD({
+  settings = null,
   telemetry,
   combatState,
   selectedMap,
   cameraMode = 'CHASE',
   visionMode = 0,
   campaign = null,
-  mode = 'sandbox',
+  mode = 'campaign',
   coins = 0,
-  onExit,
+  onPause,
 }) {
+  const bindings = settings?.bindings ?? DEFAULT_BINDINGS;
+  const radarMode = settings?.radarMode ?? 'heading';
+  const hudScale = settings?.hudScale ?? 1;
+  const hudOpacity = settings?.hudOpacity ?? 1;
+  const hullWarning = settings?.hullWarning ?? 'vignette';
+  const keyLabel = (action, fallback) => formatBinding(bindings[action] ?? fallback);
+  const keybindStrip = BINDING_ACTIONS.filter((action) =>
+    ['throttleUp', 'throttleDown', 'pitchUp', 'pitchDown', 'boost', 'airbrake', 'fire', 'ability', 'reload'].includes(action.id)
+  ).map((action) => [
+    keyLabel(action.id, DEFAULT_BINDINGS[action.id]),
+    action.label.replace('Pitch nose ', 'Pitch ').replace('Fire ', '').replace('Special ', ''),
+  ]);
   const [isPhotoMode, setIsPhotoMode] = useState(false);
   const [showHitMarker, setShowHitMarker] = useState(false);
   const [showDamageFlash, setShowDamageFlash] = useState(false);
@@ -208,6 +221,11 @@ export default function HUD({
       y: RADAR_RADIUS - forward * mapScale
     };
   };
+  const getNorthUpCoords = (objX, objZ) => ({
+    x: RADAR_RADIUS + (objX - telemetry.position.x) * mapScale,
+    y: RADAR_RADIUS - (objZ - telemetry.position.z) * mapScale,
+  });
+  const getRadarCoords = radarMode === 'north' ? getNorthUpCoords : getHeadingUpCoords;
   const isOnRadar = (coord) =>
     coord.x >= 6 && coord.x <= RADAR_SIZE - 6 && coord.y >= 6 && coord.y <= RADAR_SIZE - 6;
 
@@ -215,7 +233,7 @@ export default function HUD({
   // the rim, pointing at their true bearing. Without it an enemy spawned at
   // 120–220 m is invisible until it is almost on top of the drone.
   const radarContacts = (combatState.radarEnemies || []).map((enemy) => {
-    const coord = getHeadingUpCoords(enemy.x, enemy.z);
+    const coord = getRadarCoords(enemy.x, enemy.z);
     return { enemy, coord, visible: isOnRadar(coord) };
   });
   const offRadarContacts = radarContacts.filter(({ visible }) => !visible);
@@ -266,10 +284,21 @@ export default function HUD({
   const boostReady = telemetry.boostReady !== false;
 
   const onRadarContacts = radarContacts.filter(({ visible }) => visible).length;
-  const padCoord = getHeadingUpCoords(landingPadPos.x, landingPadPos.z);
+  const padCoord = getRadarCoords(landingPadPos.x, landingPadPos.z);
 
   return (
-    <>
+    <div
+      data-hud-root
+      className="pointer-events-none fixed left-0 top-0 z-20 origin-top-left [&_button]:pointer-events-auto"
+      style={{
+        width: `${100 / hudScale}%`,
+        height: `${100 / hudScale}%`,
+        opacity: hudOpacity,
+        transform: `scale(${hudScale})`,
+        transformOrigin: 'top left',
+        willChange: 'transform',
+      }}
+    >
       {/* Damage screen flash — edge vignette instead of a full red wash */}
       {showDamageFlash && (
         <div
@@ -284,7 +313,7 @@ export default function HUD({
 
       {/* Damage glitch: scanlines plus offset red/cyan channel bars, 200 ms,
           driven by the same damage event as the flash. DOM only. */}
-      {showDamageFlash && (
+      {showDamageFlash && settings?.hitGlitch !== false && (
         <div className="pointer-events-none fixed inset-0 z-40 overflow-hidden">
           <div className="damage-scanlines absolute inset-0" />
           <div className="damage-split damage-split--red absolute inset-0" />
@@ -292,14 +321,22 @@ export default function HUD({
         </div>
       )}
 
-      {/* Low-hull warning vignette */}
-      {!isPhotoMode && !combatState.isDead && hullPercent <= 25 && (
+      {/* Low-hull warning, retunable independently of the hit flash. */}
+      {!isPhotoMode && !combatState.isDead && hullPercent <= 25 && hullWarning !== 'off' && (
         <div
-          className="hud-critical pointer-events-none fixed inset-0 z-10"
-          style={{
-            background:
-              'radial-gradient(ellipse at center, rgba(239,68,68,0) 48%, rgba(239,68,68,0.4) 100%)',
-          }}
+          className={
+            hullWarning === 'tint'
+              ? 'pointer-events-none fixed inset-0 z-10 bg-red-500/20'
+              : 'hud-critical pointer-events-none fixed inset-0 z-10'
+          }
+          style={
+            hullWarning === 'tint'
+              ? undefined
+              : {
+                  background:
+                    'radial-gradient(ellipse at center, rgba(239,68,68,0) 48%, rgba(239,68,68,0.4) 100%)',
+                }
+          }
         />
       )}
 
@@ -436,7 +473,7 @@ export default function HUD({
 
           {/* Predictive pipper: the intercept point, not the target's body.
               Amber while acquiring, green once the 6° micro-gimbal can help. */}
-          <LeadPipper frame={telemetry.leadFrame} />
+          <LeadPipper frame={telemetry.leadFrame} mode={settings?.leadPipper ?? 'full'} />
 
           {/* Ammo counter beside the reticle, with the reload bar underneath. */}
           {!combatState.isDead && (
@@ -621,11 +658,12 @@ export default function HUD({
                 </span>
                 <button
                   type="button"
-                  onClick={onExit}
-                  title="Command menu"
+                  onClick={onPause}
+                  title="Pause sortie"
+                  aria-label="Pause sortie"
                   className="flex items-center justify-center rounded border border-slate-700/60 bg-slate-800/50 p-1 text-slate-300 transition-colors hover:bg-slate-700 hover:text-white"
                 >
-                  <Menu className="h-3 w-3" />
+                  <Pause className="h-3 w-3" />
                 </button>
               </div>
             </div>
@@ -639,7 +677,7 @@ export default function HUD({
             <div className="mx-3 mt-2 space-y-1 rounded-lg border border-slate-800 bg-slate-950/50 px-2.5 py-1.5">
               <div className="flex items-center justify-between font-mono text-[9px] uppercase tracking-wider">
                 <span className="text-slate-400">
-                  {mode === 'campaign' ? 'Campaign' : mode === 'endless' ? 'Endless' : 'Sandbox'}
+                  {mode === 'endless' ? 'Endless' : 'Campaign'}
                 </span>
                 <span className="flex items-center gap-1 font-bold text-amber-300">
                   <Coins className="h-2.5 w-2.5" />
@@ -656,6 +694,13 @@ export default function HUD({
                     {campaign.waveCount ? `/${campaign.waveCount}` : ''}
                   </span>
                   <span className="text-slate-300">{campaign.remaining} left</span>
+                  <span
+                    data-sortie-timer
+                    className="hud-num font-bold text-cyan-200"
+                    title="Sortie time"
+                  >
+                    {formatMissionTime(telemetry.missionTime)}
+                  </span>
                 </div>
               )}
               {campaign?.boss && (
@@ -1080,15 +1125,19 @@ export default function HUD({
                 );
               })}
 
-              {/* Player icon (heading-up) */}
+              {/* Player icon: heading-up points forward, north-up rotates. */}
               <div className="absolute left-1/2 top-1/2 flex -translate-x-1/2 -translate-y-1/2 items-center justify-center">
-                <svg viewBox="0 0 24 24" className="h-4 w-4 fill-cyan-400 drop-shadow-[0_0_6px_#38bdf8]">
+                <svg
+                  viewBox="0 0 24 24"
+                  className="h-4 w-4 fill-cyan-400 drop-shadow-[0_0_6px_#38bdf8]"
+                  style={radarMode === 'north' ? { transform: `rotate(${heading}deg)` } : undefined}
+                >
                   <polygon points="12,2 22,22 12,17 2,22" />
                 </svg>
               </div>
 
               <span className="pointer-events-none absolute bottom-1.5 left-1/2 -translate-x-1/2 font-mono text-[8px] font-bold tracking-widest text-slate-600">
-                FWD
+                {radarMode === 'north' ? 'N-UP' : 'FWD'}
               </span>
             </div>
 
@@ -1113,7 +1162,7 @@ export default function HUD({
 
           {/* Bottom center: compact keybind strip */}
           <div className="hud-panel hud-cut absolute bottom-4 left-1/2 z-10 hidden -translate-x-1/2 items-center px-1.5 py-2 xl:flex">
-            {KEYBINDS.map(([key, label]) => (
+            {keybindStrip.map(([key, label]) => (
               <div
                 key={key}
                 className="flex items-center gap-1 whitespace-nowrap border-l border-slate-800/80 px-2.5 first:border-l-0"
@@ -1129,6 +1178,19 @@ export default function HUD({
           </div>
         </>
       )}
-    </>
+
+      {settings?.diagnostics && telemetry.diagnostics && (
+        <div className="pointer-events-none absolute bottom-20 right-4 z-30 rounded-md border border-emerald-500/25 bg-slate-950/80 px-2.5 py-2 font-mono text-[9px] uppercase tracking-wider text-emerald-300 shadow-lg backdrop-blur-sm">
+          <div className="mb-1 text-[8px] font-black tracking-[0.2em] text-emerald-400">// Diagnostics</div>
+          <div className="grid grid-cols-2 gap-x-4 gap-y-0.5 text-slate-400">
+            <span>FPS <b className="text-emerald-300">{telemetry.diagnostics.fps}</b></span>
+            <span>Frame <b className="text-emerald-300">{telemetry.diagnostics.frameTime} ms</b></span>
+            <span>Draws <b className="text-emerald-300">{telemetry.diagnostics.drawCalls}</b></span>
+            <span>Tris <b className="text-emerald-300">{telemetry.diagnostics.triangles}</b></span>
+            <span className="col-span-2">Colliders <b className="text-emerald-300">{telemetry.diagnostics.colliders}</b></span>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

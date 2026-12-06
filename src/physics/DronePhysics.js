@@ -64,6 +64,8 @@ export class DronePhysics {
     // springs the attitude back to level. G switches to ACRO, which holds the
     // last attitude until the opposite input is applied.
     this.autoLevel = true;
+    this.invertPitch = false;
+    this.controlSensitivity = { pitch: 1, roll: 1, yaw: 1 };
   }
 
   // Ends a burst and starts the recharge. The gauge restarts at empty so the
@@ -96,8 +98,8 @@ export class DronePhysics {
 
     // Boost is gated by the gauge, not just the key: a held Shift cannot
     // restart the burst while the 12 s cooldown is still refilling.
-    const boostHeld = !!(keys['ShiftLeft'] || keys['ShiftRight']);
-    this.isBraking = !!(keys['KeyX'] || keys['ControlLeft']);
+    const boostHeld = Boolean(keys.boost);
+    this.isBraking = Boolean(keys.airbrake);
 
     if (!this.isBoosting && boostHeld && this.boostReady) {
       this.isBoosting = true;
@@ -122,17 +124,19 @@ export class DronePhysics {
     }
 
     // Smooth continuous throttle ramping
-    if (keys['KeyW']) {
+    if (keys.throttleUp) {
       this.throttle = Math.min(1.0, this.throttle + delta * 0.7);
     }
-    if (keys['KeyS']) {
+    if (keys.throttleDown) {
       this.throttle = Math.max(0.0, this.throttle - delta * 1.5);
     }
 
-    // Target inputs from keyboard
-    const targetPitch = (keys['ArrowUp'] ? 1 : 0) - (keys['ArrowDown'] ? 1 : 0);
-    const targetRoll = (keys['ArrowRight'] ? 1 : 0) - (keys['ArrowLeft'] ? 1 : 0);
-    const targetYaw = (keys['KeyD'] ? 1 : 0) - (keys['KeyA'] ? 1 : 0);
+    // Target inputs are logical actions, so key remapping never touches the
+    // flight model. Inverted pitch swaps only the nose axis.
+    const pitchAxis = (keys.pitchUp ? 1 : 0) - (keys.pitchDown ? 1 : 0);
+    const targetPitch = this.invertPitch ? -pitchAxis : pitchAxis;
+    const targetRoll = (keys.rollRight ? 1 : 0) - (keys.rollLeft ? 1 : 0);
+    const targetYaw = (keys.yawRight ? 1 : 0) - (keys.yawLeft ? 1 : 0);
 
     // Smooth control inertia (per-axis rates). ACRO holds the last pitch/roll
     // on release instead of springing back to level.
@@ -325,9 +329,18 @@ export class DronePhysics {
       }
     }
 
-    this.rotation.x = THREE.MathUtils.lerp(this.rotation.x, this.currentPitch * 0.5 * this.agility, delta * this.controlRates.pitchRotation);
-    this.rotation.z = THREE.MathUtils.lerp(this.rotation.z, this.currentRoll * 0.5 * this.agility, delta * this.controlRates.rollRotation);
-    this.rotation.y -= this.currentYaw * 1.5 * delta * this.agility;
+    const sensitivity = this.controlSensitivity;
+    this.rotation.x = THREE.MathUtils.lerp(
+      this.rotation.x,
+      this.currentPitch * 0.5 * this.agility,
+      Math.min(1, delta * this.controlRates.pitchRotation * (sensitivity.pitch ?? 1))
+    );
+    this.rotation.z = THREE.MathUtils.lerp(
+      this.rotation.z,
+      this.currentRoll * 0.5 * this.agility,
+      Math.min(1, delta * this.controlRates.rollRotation * (sensitivity.roll ?? 1))
+    );
+    this.rotation.y -= this.currentYaw * 1.5 * delta * this.agility * (sensitivity.yaw ?? 1);
 
     // Surface-normal impact speed and the normal at the strongest hit are
     // reported once per frame; health and death are owned by CombatManager,

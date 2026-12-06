@@ -51,15 +51,14 @@ const AI_FIRE_RANGE = 110;
 // A hostile that has closed to fire range keeps attacking until the player is
 // clearly out of it; without the gap a 30 m orbit would flip states every frame.
 const AI_ATTACK_EXIT_RANGE = 135;
-// Sandbox keeps a full squad airborne with the usual 6 s respawn: four
-// hostiles is what a 10-minute session needs to keep contact across the arena.
-const SANDBOX_HOSTILES = 4;
+// Four pooled normal hostiles per squad; the fifth slot is the parked boss.
+const BASE_HOSTILE_SLOTS = 4;
 const AI_LOS_INTERVAL = 0.18;
 const AI_LOS_STEP = 3;
 const AI_LOS_MARGIN = 0.5;
 const AI_SEARCH_TIME = 6;
 const AI_EVADE_TIME = 2.2;
-// Below ~35 % (one hit from death on the 60 HP sandbox hull) a hostile breaks
+// Below ~35 % (one hit from death on the 60 HP base hull) a hostile breaks
 // off once, then re-engages after the cooldown.
 const AI_EVADE_HEALTH = 0.35;
 const AI_EVADE_COOLDOWN = 7;
@@ -782,6 +781,8 @@ export class CombatManager {
     // Dust / dense mist drops the radar to 40 m and disables the aim assist.
     this.radarJamRange = options.radarJamRange ?? 0;
     this.tempJamTimer = 0;
+    // Player-tunable micro-gimbal cone; settings sets this live in useWorld.
+    this.aimAssistRad = AIM_ASSIST_RAD;
     // Coins earned by side targets (defense turrets); drained by the flight
     // loop so its next grant can pay them with the normal kill payout.
     this.bountyCoins = 0;
@@ -817,9 +818,9 @@ export class CombatManager {
     this.reloadTimer = 0;
     this.isReloading = false;
     // Enemy scaling for campaign waves: health, damage and fire rate all
-    // multiply by this. 1 is the sandbox behaviour.
+    // multiply by this. 1 is the level-1 baseline.
     this.difficulty = 1;
-    // Sandbox hostiles respawn forever; a campaign wave is finite and the run
+    // Endless hostiles can respawn; a campaign wave is finite and the run
     // manager decides when the next group arrives.
     this.autoRespawn = true;
     // Ability hooks: a shield scales all incoming damage down, a cloak hides
@@ -1135,14 +1136,14 @@ export class CombatManager {
   }
 
   initEnemies() {
-    const starts = this._ringSpawnPositions(this.initialPlayerPosition, SANDBOX_HOSTILES + 1);
+    const starts = this._ringSpawnPositions(this.initialPlayerPosition, BASE_HOSTILE_SLOTS + 1);
     starts.forEach((pos, index) => {
-      const isBoss = index === SANDBOX_HOSTILES;
+      const isBoss = index === BASE_HOSTILE_SLOTS;
       const archetypeId = isBoss ? null : ARCHETYPE_ORDER[index % ARCHETYPE_ORDER.length];
       const enemy = this._createEnemy(index + 1, pos, isBoss, archetypeId);
       if (isBoss) {
         // Parked from the first frame: the mesh exists so CSM has patched its
-        // materials, but a sandbox wave never sees it on radar.
+        // materials, but a normal wave never sees it on radar.
         enemy.isDead = true;
         enemy.respawnTimer = Infinity;
         enemy.mesh.visible = false;
@@ -1884,7 +1885,7 @@ export class CombatManager {
       distance: rel.length(),
       angle: leadAngle,
       // Jamming breaks the 6° micro-gimbal even when the pipper is centred.
-      locked: !this.radarJammed && leadAngle <= AIM_ASSIST_RAD,
+      locked: !this.radarJammed && leadAngle <= this.aimAssistRad,
     };
   }
 

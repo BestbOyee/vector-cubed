@@ -17,8 +17,8 @@ everything that moves.
 
 Stack: **React 18.3 · Three.js 0.186 · Vite 5.4 · Tailwind CSS 4** (via `@tailwindcss/vite`) ·
 lucide-react icons. Plain JavaScript, JSX, no TypeScript, no test runner, no linter config.
-Production bundle is a single ~1,250 kB chunk (341 kB gzip) plus a ~57 kB
-stylesheet (10.1 kB gzip; the exact size moves with what Tailwind scans).
+Production bundle is a single ~1,337 kB chunk (365 kB gzip) plus a ~65 kB
+stylesheet (11.3 kB gzip; the exact size moves with what Tailwind scans).
 
 ---
 
@@ -34,18 +34,20 @@ stylesheet (10.1 kB gzip; the exact size moves with what Tailwind scans).
 │   ├── index.js                 # optional Express 5 + SQLite auth/profile API
 │   └── data/                    # game.db + WAL files (gitignored)
 ├── src/
-│   ├── App.jsx                  # composes shell hooks and renders HUD/Home/AuthModal/result
+│   ├── App.jsx                  # lifecycle switch: GameSession only while playing/paused
 │   ├── hooks/
-│   │   ├── useWorld.js          # 1011 lines: scene/renderer/post chain, map + player build, input, dispose
-│   │   ├── useFlightLoop.js     # 657 lines: animation frame, run/campaign lifecycle, camera, HUD push
-│   │   └── useGameShell.js      # 199 lines: profile, menu, economy, deploy + shop handlers, camera/vision modes
+│   │   ├── useWorld.js          # 1292 lines: scene/renderer/post chain, map + player build, input, dispose
+│   │   ├── useFlightLoop.js     # 915 lines: animation frame, run/campaign lifecycle, camera, HUD push
+│   │   └── useGameShell.js      # 616 lines: state machine, profile, economy, run/deploy/pause handlers
 │   ├── main.jsx
 │   ├── index.css
 │   ├── audio/
 │   │   └── EngineSound.js       # Web Audio: rotor hum, wind, laser, hit, explosion, thunder, impact
 │   ├── components/
+│   │   ├── GameSession.jsx      # owns world + flight loop + HUD; keyed remount per run
+│   │   ├── PauseMenu.jsx        # in-flight Resume / Restart / Abandon; only place Resume exists
 │   │   ├── HUD.jsx              # crosshair, compass tape, hull, telemetry, radar, map overlay, campaign + boss strip
-│   │   ├── HomeScreen.jsx       # deploy, shop, garage, awards, settings, account pill
+│   │   ├── HomeScreen.jsx       # launch, shop, garage, awards, settings, guest account card
 │   │   ├── AuthModal.jsx        # callsign/password modal + guest upload-vs-fresh choice
 │   │   └── LevelResultScreen.jsx # debrief: outcome, time, kills, payout, next/retry/command
 │   ├── services/
@@ -53,6 +55,7 @@ stylesheet (10.1 kB gzip; the exact size moves with what Tailwind scans).
 │   ├── game/
 │   │   ├── profile.js           # local save: coins, owned/equipped, campaign, records, stats, achievements, upgrades, skins
 │   │   ├── profileDefaults.js   # shared starter profile for browser and server
+│   │   ├── settings.js          # persisted settings, presets, key binding model
 │   │   ├── upgrades.js          # garage module data/costs, applyUpgrades, paint jobs
 │   │   ├── AbilityManager.js    # per-airframe special ability on F
 │   │   └── CampaignRun.js       # wave quota, difficulty curve, boss finale, extraction, win/fail
@@ -100,7 +103,7 @@ stylesheet (10.1 kB gzip; the exact size moves with what Tailwind scans).
 |---|---|---|
 | Flight model | ✅ Working | Lift/cruise decoupled, 3 s boost burst + 12 s recharge, airbrake, slope-aware collision, prop spheres, arena wall |
 | Chase/FPV camera | ✅ Working | Spring-damper, FOV-on-speed, terrain + prop pull-in |
-| Combat | ✅ Working | 4 sandbox hostiles, 200 m sight, archetype fire ranges 106–180 m, traveling bolts, sticky aim assist, magazines + reloads, three swappable secondaries, active reload, weak-point damage, respawn, explosions |
+| Combat | ✅ Working | Waves of hostiles, 200 m sight, archetype fire ranges 106–180 m, traveling bolts, sticky aim assist, magazines + reloads, three swappable secondaries, active reload, weak-point damage, respawn, explosions |
 | AI | ✅ FSM | Explicit `PATROL → SEARCH → CHASE → ATTACK → EVADE` with four archetypes, anvil/hammer roles, predictive bursts, vulnerability aggression, cover masking, 22 m flocking separation, attack jinking, reactive evasion and interceptor boom-and-zoom; the boss keeps its own orbit/strafe/volley routine |
 | Map modules | ✅ 10 of 10 | all arenas are registered modules: eight 800² heightfields plus a flooded heightfield and a 390 m station deck |
 | Prop collision | ✅ | Every solid prop in all 10 modules has a world-space collider; no legacy generation branch remains |
@@ -115,6 +118,7 @@ stylesheet (10.1 kB gzip; the exact size moves with what Tailwind scans).
 | Game loop | ✅ | Five-level campaign per arena (2–3 waves of 3–5, extraction at the (0,0) beacon, Dreadnought finale), endless survival, three-hull runs |
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
 | Accounts & sync | ✅ Optional | Username/password JWT auth on a companion Express/SQLite server; local-first profile, guest backup, 5 s debounced cloud saves plus run-end/beforeunload flushes |
+| Settings | ✅ | Persisted controls, graphics presets and post toggles, camera/FOV, HUD scale/opacity, aim assist/radar/pipper, profile export/import and diagnostics; gamepad, HUD color themes and the audio mixer runtime are deferred |
 
 **Playable today:** all ten arenas — verdant is the default. Every map fights a squad of 4 hostiles
 that spawn on a ring around the player and hunt by sight from 200 m out. All ten heightfields are procedurally textured and every map has a sky with
@@ -214,7 +218,7 @@ only dropped a bouncing sphere. `H` altitude hold was removed in the same pass.
 - Player: **1000 HP**, 20 damage per enemy bolt, collision damage from surface-normal impacts
   > 8 m/s (`round((speed − 8) × 6)`), 3 s respawn at origin. The HUD renders this as a percentage
   of the max (0–100 %).
-- Enemies: 4 in the sandbox, 60 HP base scaled by archetype (0.7–1.45×), 20 damage per player bolt,
+- Enemies: 4 per wave, 60 HP base scaled by archetype (0.7–1.45×), 20 damage per player bolt,
   6 s respawn. Initial placement and every respawn use a 120–220 m ring around the player at
   `getGroundHeight(x,z) + 15`, biased inward near the arena edge and clamped inside
   `arenaRadius − 40`. The patrol center is the spawn point, so there are no hardcoded arena positions.
@@ -321,7 +325,7 @@ only dropped a bouncing sphere. `H` altitude hold was removed in the same pass.
   lead solutions, cannot block bolts, and detonates on terrain/prop contact or after **6 s** (bosses
   double the burst). The impact reuses the six pooled shards (18 meshes sharing one
   geometry/material, spin/gravity/terrain stop/shrink after 4 s) and soft smoke puffs, then a
-  sandbox hostile respawns **6 s after detonation**. A boss wreck never respawns.
+  a hostile respawns **6 s after detonation** when auto-respawn is enabled. A boss wreck never respawns.
 - Hazards: `{x,z,radius}` zones damage 10 HP per 0.5 s within 6 m of the local terrain height.
   Volcanic registers 49 zones along its lava channel; every other module returns `[]`.
 - Collision damage is applied from the peak surface-normal impact speed per frame; the post-hit
@@ -781,13 +785,15 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   survival with `endless: true`: waves never stop, size grows every other wave (cap 6), health +12 %
   and difficulty +0.08 per wave (speed cap 1.6), there is no extraction, and only the three-hull rule
   ends the run. Endless pays 20 coins per kill; campaign pays 20 + 10×level.
-- **Fresh sortie:** both `startCampaign` and `startSandbox` call `AbilityManager.reset()` and
-  `CombatManager.resetForRun(physics)` before constructing `CampaignRun`. This restores hull, gun
-  magazine, secondary charges/selection, laser/secondary cooldowns, active-reload bonus,
-  score/kills, pending damage, hazard timer, boost gauge/cooldown, ability effects/cooldown and the
-  drone's pose at the pad; enemies and in-flight missiles are cleared. Because the reset precedes
-  the run constructor, `startKills` begins at zero
-  and a new level on the same map cannot inherit the previous level's health or stats.
+- **Fresh sortie:** a launch creates a new run id, remounts `GameSession` and rebuilds the world;
+  `startCampaign` then calls `AbilityManager.reset()` and `CombatManager.resetForRun(physics)`
+  before constructing `CampaignRun`. This restores hull, gun magazine, secondary
+  charges/selection, laser/secondary cooldowns, active-reload bonus, score/kills, pending damage,
+  hazard timer, boost gauge/cooldown, ability effects/cooldown and the drone's pose at the pad;
+  enemies and in-flight missiles are cleared. Because the reset precedes the run constructor,
+  `startKills` begins at zero and a new level on the same map cannot inherit the previous level's
+  health or stats. New worlds also reset the HUD telemetry before the first publish, including the
+  `00:00.00` sortie clock, hull, ammo, boost and position.
 - **Run records**: `CampaignRun` accumulates `elapsed` in `update` and reports the run's own
   `kills` (`combat.kills − startKills`) with its COMPLETE/FAILED event. `recordRun` writes a
   campaign record only for a completed extraction (fastest time wins) and an endless record for any
@@ -803,15 +809,15 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   faster orbit, four-bolt volleys, shorter cooldown). The HUD draws a Dreadnought bar from
   `bossSnapshot()` (amber → red when enraged) and a larger amber radar pip. The level reward adds
   a 450-coin boss bounty, so a level-5 clear pays 1,000.
-- **Screens**: `useGameShell` holds `screen` (`home` | `game` | `result`) and `mode` (`sandbox` |
-  `campaign`). Home is a full overlay over a live-but-paused scene: the loop still renders (sky
-  drifts) but skips physics, combat and the run clock, so returning to the menu is instant and leaks
-  nothing. Deploy calls into `gameRef` (assigned inside the flight-loop effect) to start a run on the
-  already-built world; map or airframe changes during a live campaign exit to the menu instead of
-  desyncing the HUD. When a campaign level clears or fails, `endRun` records the result, parks the
-  run (no respawn, `campaignRun = null`) and switches to `result`; `LevelResultScreen` owns next
-  level / retry / command and the loop stays frozen underneath it. The run is never resumed from the
-  debrief.
+- **Screens**: `useGameShell` is the top-level state machine (`MENU`, `HANGAR`, `PLAYING`,
+  `PAUSED`, `GAME_OVER`) and validates every transition against `APP_TRANSITIONS`. `App` renders
+  `GameSession` only for `PLAYING`/`PAUSED`; MENU, HANGAR and GAME_OVER have no canvas, HUD, input
+  listeners, physics tick, render loop or audio context. The home screen is a base route with no
+  Return/Resume action. Esc opens the in-flight pause menu, where Resume freezes/unfreezes the run
+  (loop skips simulation, rendering and input; clock frozen). A level clear/fail records the result,
+  parks the run and sets `GAME_OVER`, which unmounts/disposes the world; next-level, retry and
+  command build a fresh run/world or return to MENU. `GameSession` is keyed by `run.id`, so restart,
+  retry and level switch are deterministic remounts rather than reused managers.
 - **Interactive environment** (`src/physics/EnvironmentManager.js`): one manager per world owns four
   air-defense turrets on high, prop-free ground (140 hull, 175 m engagement range, two-shot flak
   bursts, 90-coin bounty on destruction) plus one biome trap family per arena — volcanic magma vents
@@ -823,19 +829,20 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   airspeed toward +12 m/s without throttle (`DronePhysics.updraftAt`). `selectedMap.radarJam` (dust,
   storm, canyon) cuts `CombatManager.radarRange` to 40 m and forces `locked: false`, so the HUD radar
   rescales and aim assist drops; the HUD marks `JAMMED` and shows a thermal-updraft chip when lifted.
-- **Economy**: kills pay 10 coins in sandbox and 20 + 10×level in campaign (endless pays 20), paid
-  on the frame the kill counter advances; level clears pay 150 + 100×(level−1), plus a 450 boss
-  bounty on level 5; achievements pay once. `HUD` shows the mode, coin balance and live level/wave/remaining strip, and a menu button;
+- **Economy**: kills pay 20 + 10×level in campaign (endless pays 20), paid on the frame the kill
+  counter advances; level clears pay 150 + 100×(level−1), plus a 450 boss bounty on level 5;
+  achievements pay once. `HUD` shows the mode, coin balance, live level/wave/remaining strip,
+  `00:00.00` sortie clock and a pause button;
   the loadout tab lists only owned airframes.
 - **Garage** (`src/game/upgrades.js`, home tab `GARAGE`): three modules per owned airframe — Plating
   (+10 % hull/level), Weapon Core (+12 % damage/level) and Motors (+6 % max thrust/level) — five
   levels each on a flat cost ladder 120/220/360/540/780. Levels are stored per drone id; every
   module is relative, so no catalog numbers are duplicated. `applyUpgrades(drone, levels)` produces
   the effective airframe that `useWorld` hands to `DronePhysics` and `CombatManager`, which is why the
-  world-rebuild dependencies now include it. Paint jobs are cosmetic, owned once for the whole
+  next run's world rebuild uses it. Paint jobs are cosmetic, owned once for the whole
   fleet, price 300–550, and only replace the chassis albedo (`color: null` keeps each frame's
-  factory colour). Upgrading or repainting while the menu is open rebuilds the paused world; the
-  next deploy flies the new numbers.
+  factory colour). Upgrading or repainting at home changes the next launch; no world exists to
+  rebuild while the menu is open.
 - **Abilities** (`src/game/AbilityManager.js`, key `F`): one effect per airframe, described entirely
   by the `ability` block in `dronesConfig.js` — id, cooldown, duration and its parameters. The manager
   only drives hooks that already existed or were added for it: `physics.abilityThrustMult` (boost),
@@ -870,7 +877,7 @@ impulse from rest; repair took hull 400 → 700 (30 % of 1000). Shop purchase of
 coins 5000 → 3800 and equipped it;
 first real kill paid 10 + 50 (First Blood) = 60; campaign level 1 ran ACTIVE → wave 2 → EXTRACT →
 COMPLETE on landing, paying 150 + the Extracted award and writing `campaign.verdant = 1`; forced fail
-returned to the menu with run stats recorded; home paused the drone (identical position over 1.2 s);
+returned to the menu with run stats recorded; the post-lifecycle home screen has no live canvas;
 ten arenas load through the new shell with zero console errors.
 
 Verified 2026-12-05 (best-run records): a seeded profile showed `1:32` / `2:14` under Verdant
@@ -923,11 +930,48 @@ third-party identity exists.
   and flushes it; fresh adopts the starter. Logout removes the token and restores the pre-account
   guest backup. Logging into an existing account on a new device adopts that cloud save over the
   blank/starter local one, exactly as specified in the account blueprint.
-- **UI**: `HomeScreen` has the account pill (`// PILOT: GUEST · LINK`, or callsign + sync status +
-  logout) and `AuthModal` is the cyan tactical dialog with `SIGN IN`, `CREATE`, inline error copy
+- **UI**: `HomeScreen` has a prominent guest card (`PLAYING AS GUEST`, browser-only save warning,
+  `CREATE ACCOUNT / SIGN IN`) plus a header guest pill, or the callsign + sync status + logout when
+  signed in. `AuthModal` is the cyan tactical dialog with `SIGN IN`, `CREATE`, inline error copy
   (`CALLSIGN ALREADY REGISTERED`, `INVALID CALLSIGN OR PASSWORD`, `AUTH SERVER OFFLINE — RUN 'npm run server'`)
   and the guest-progress choice. `vite.config.js` proxies `/api` to `127.0.0.1:8787` in both dev and
   preview so normal play stays same-origin.
+
+### 4.16 Player settings — `src/game/settings.js`
+
+Settings live in their own localStorage slot (`drone-combat-settings-v1`), separate from the career
+save so wiping a career does not reset controls. `normalizeSettings` clamps ranges and fills missing
+keys/presets, and `useGameShell` saves on every change. The SETTINGS tab is a sub-navigated screen:
+Controls, Graphics, Camera, Audio, HUD & Access and Data.
+
+- **Controls**: flight-assist default (STAB/ACRO), invert pitch, pitch/roll/yaw sensitivity, and
+  click-to-rebind keyboard actions. `BINDING_ACTIONS`/`DEFAULT_BINDINGS` are logical actions;
+  `useWorld` maps `KeyboardEvent.code` to an action, `DronePhysics` reads only action flags, and the
+  rebind capture uses capture-phase `stopImmediatePropagation` so binding Space/Shift cannot fire a
+  weapon or boost. Backspace clears, Escape cancels, and duplicate keys are removed from the other
+  action. Mouse 1/2 remain primary/secondary; gamepad input is not wired.
+- **Graphics**: Low/Medium/High/Ultra presets, 0.75x/1x/1.25x/Native render scale, shadow preset,
+  GTAO off/half/full, bloom, motion smear, grain, fringing, speed lines, vignette, clutter density,
+  weather draw count and an FPS render cap. `useWorld.applySettings` mutates the live renderer/passes
+  so sliders do not rebuild the scene; only the shadow preset rebuilds because CSM cascade count is
+  fixed at construction. The FPS cap skips renders, not physics, and the diagnostics FPS reflects
+  rendered frames.
+- **Camera**: base FOV, speed-FOV toggle, bank clamp, shake scale and chase distance/height. The
+  flight loop reads these through `settingsRef` each frame, so they apply live and never restart a
+  run.
+- **HUD & Access**: HUD scale/opacity, aim-assist cone, radar heading/north-up, lead-pipper style,
+  low-hull warning mode, hit-glitch toggle and the diagnostics overlay. HUD color themes are not
+  exposed yet because the cyan palette is still hardcoded across the component.
+- **Audio**: the mixer values persist, but the procedural Web Audio engine is currently unwired; the
+  screen says so rather than pretending the sliders make sound.
+- **Data**: export the profile as clipboard JSON (download fallback), import a JSON file through
+  `normalizeProfile`, and wipe a career only after typing `RESET`. Settings survive a career wipe.
+
+Verified 2026-12-06 (settings): the low preset persisted render scale 0.75, shadows off and bloom off;
+changing bloom marked the preset Custom; FOV 80 and HUD scale 1.2 persisted. Rebuilding throttle-up
+from `W` to `I` made the old key inert and the new key raise the HUD throttle; north-up radar showed
+`N-UP`, the diagnostics overlay rendered, and the scaled HUD menu remained hit-testable. Export
+responded, the wipe button stayed disabled until `RESET`, and the console stayed clean.
 
 Verified 2026-12-06 (accounts): a seeded 3,000-coin guest registered, chose upload, and the server
 returned 3,000 coins plus the starter airframe; buying the 500-coin Vector Nano Racer unlocked a
@@ -936,6 +980,51 @@ restored the 3,000-coin guest backup; a wrong password rendered `INVALID CALLSIG
 correct login adopted the 2,550-coin cloud save and a reload pulled it again. API checks covered
 case-insensitive duplicate rejection, bcrypt hashes, 401s, profile round-trips, invalid/oversize
 profiles and starter creation. No console errors.
+
+### 4.17 App lifecycle & deterministic teardown
+
+`useGameShell` owns the top-level lifecycle and refuses illegal transitions:
+
+| From | Allowed next states |
+| --- | --- |
+| `MENU` | `HANGAR`, `PLAYING` |
+| `HANGAR` | `MENU`, `PLAYING` |
+| `PLAYING` | `PAUSED`, `GAME_OVER`, `MENU` |
+| `PAUSED` | `PLAYING`, `MENU`, `GAME_OVER` |
+| `GAME_OVER` | `MENU`, `HANGAR`, `PLAYING` |
+
+- **World ownership:** `App` renders `GameSession` only for `PLAYING`/`PAUSED`, keyed by `run.id`.
+  `GameSession` owns `useWorld`, `useFlightLoop`, the HUD and the pause menu. MENU/HANGAR/GAME_OVER
+  therefore unmount the canvas and every effect: render loop, input listeners, physics, audio and
+  module atmospheres are gone. There is no menu backdrop render.
+- **Launch / level switch:** `handleDeploy` increments a run sequence, stores `{id, mode, level}`,
+  resets all HUD telemetry, then transitions to PLAYING. The new key mounts a fresh world; the
+  flight loop starts Wave 1 / endless wave 1 with a new `00:00.00` timer. Restart, retry, next level
+  and map launch all use this path. Selecting a map or airframe while at home only changes the next
+  run's configuration.
+- **Pause:** Esc or the HUD pause button enters PAUSED. The world stays mounted but the loop returns
+  before physics/rendering, and `useWorld` drops new key/mouse input. Resume continues the same run;
+  Restart and Abandon leave PAUSED through teardown. Resume exists only inside this menu.
+- **Debrief:** `endRun` records the payout/record, clears the campaign run and transitions to
+  `GAME_OVER`, unmounting the world before `LevelResultScreen` appears. Its actions are next level,
+  retry and command; none resumes the finished simulation.
+- **Sandbox removal:** the old free-flight mode, its home card and `startSandbox` API were removed.
+  Home now offers Campaign and Endless; the primary action reads `LAUNCH SORTIE`.
+- **Home navigation:** the header has no Return/Resume button. The tabs are Launch, Shop, Garage,
+  Awards and Settings, with guest account onboarding directly below the header.
+- **Achievements:** 14 one-time awards, adding Exterminator (100 kills), Veteran (25 sorties),
+  Squadron Builder (4 airframes), Overclocked (module level 5), Arena Tour (clear 3 arenas), Boss
+  Breaker (clear level 5) and Marathon (5-minute Endless run).
+- **Favicon:** `public/vector3.svg` is the cyan Vector³ cube with an amber V, linked by `index.html`.
+
+Verified 2026-12-06 (lifecycle): in headless Chrome the home screen had zero canvases, zero HUD
+roots, zero animation-frame calls and no audio context; it had no Return, Resume or Sandbox action,
+and the guest card opened the account modal. Launching mounted exactly one canvas/HUD with a
+`00:00.12` clock. Esc paused with Resume, the clock froze at `00:00.22`, Resume advanced it, and
+Restart disconnected the old canvas, mounted one new canvas and reset the clock to `00:00.13`.
+Abandon returned to a canvas-free home. Seeding level 2 and launching it created one new world, read
+`Level 2`, and reset the clock to `00:00.20`. No runtime exceptions or console errors. The pure
+achievement predicate test unlocked all seven new awards exactly once; build passes.
 
 ---
 
@@ -1653,6 +1742,8 @@ visible; C needs new hooks; E needs CSM and a light-budget answer.
 - No third-party physics engine; the hand-written model is a feature.
 - No state-management library, TypeScript migration, or hosted backend. The optional `server/`
   companion is local-only and must stay disposable.
+- No gamepad adapter, HUD color-theme tokenization or audio runtime until those systems are opened
+  deliberately; the settings UI already persists their values where applicable.
 - No multiplayer/netcode until the single-player loop in Phase 3 is complete.
 
 ---

@@ -181,8 +181,8 @@ Non-negotiable details:
 - There is **no pre-fire telegraph**: no nose charge, connector beam, tracer or incoming HUD
   chevron. Hostiles fire straight from their predictive burst; do not reintroduce a warning mesh
   or `getIncomingWarning`. Death spirals keep the hull alive until terrain/prop impact or the 6 s
-  fallback, then detonate; dying hulls must stay out of targeting, radar and bolt collision, and
-  sandbox respawns 6 s after detonation. Do not restore the old instant kill pop.
+  fallback, then detonate; dying hulls must stay out of targeting, radar and bolt collision.
+  Do not restore the old instant kill pop.
 - Prop colliders are broadphased by `src/utils/colliderGrid.js`. Build it once per world with
   `physics.setPropColliders(colliders)` and hand `physics.colliderGrid` to `CombatManager`; query
   with a reused array (`queryNear` / `querySegment`). Do not reintroduce full
@@ -317,12 +317,27 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   `server/index.js` (`npm run server`); its DB and `.env` are gitignored, passwords are bcrypt
   hashes, and a deployed server must set `JWT_SECRET`. Endpoints are `/api/register`, `/api/login`,
   `GET/PUT /api/profile`; keep Vite's `/api` proxy in sync with the server port.
-- A level start is a fresh sortie. Both `startCampaign` and `startSandbox` must call
-  `abilityManager.reset()` and `combatManager.resetForRun(physics)` **before** constructing the
+- Player settings belong to `src/game/settings.js` (`drone-combat-settings-v1`), never to the career
+  profile. Keybindings are logical actions, not raw key codes: `useWorld` translates `e.code`, and
+  `DronePhysics` reads action flags. `useWorld.applySettings` owns live renderer/post toggles; camera
+  values reach the flight loop through `settingsRef` so editing a slider never rebuilds the scene.
+  Only the shadow preset is a build dependency. A new graphics toggle must update both the shader/
+  pass and `applySettings`; a new flying action needs a `BINDING_ACTIONS` row and a key handler.
+  Gamepad, HUD color themes and the audio runtime are not wired yet — do not silently pretend they are.
+- The top-level lifecycle lives in `useGameShell` (`MENU`, `HANGAR`, `PLAYING`, `PAUSED`,
+  `GAME_OVER`) and every transition is checked against `APP_TRANSITIONS`. The Three.js world lives
+  only inside `GameSession`, mounted for `PLAYING`/`PAUSED` and keyed by `run.id`. Entering
+  MENU/HANGAR/GAME_OVER unmounts it, so there is no canvas, render loop, input listener, physics
+  tick or audio context behind the menu. Never reintroduce a live menu backdrop or a home-screen
+  Return/Resume action; Resume belongs only to the in-flight pause menu.
+- A level start is a fresh sortie. `handleDeploy` creates a new run id, remounting `GameSession` and
+  rebuilding the world; `useFlightLoop` then calls `startCampaign`, which resets
+  `AbilityManager` and `CombatManager.resetForRun(physics)` **before** constructing the
   `CampaignRun`; reset hull, magazine, secondary rack, cooldowns, score/kills, pending damage, hazard
   timer, boost gauge/cooldown, ability hooks/cooldown, pose, enemy pool and the environment layer
   (`EnvironmentManager.reset()` revives turrets and spent traps). The reset-before-constructor order
   is what makes `startKills` zero, so a new level on the same map never inherits the last one.
+  Every launch/restart/retry/next-level goes through that path — never reuse a finished world.
 - Campaign wave logic lives in `CampaignRun`, never in `CombatManager.update`. The manager only owns
   `spawnWave`, `spawnBoss`, `clearEnemies`, `liveEnemyCount`, `difficulty` and `autoRespawn`; adding
   spawn cadence or win conditions there is how the old endless loop grew back. The level-5 boss is
@@ -330,25 +345,24 @@ safe to call before `init()` (they early-return on `!this.ready`), no per-frame 
   (`isBoss`) and park the normal hostiles, and `spawnWave` must always skip boss entries. Boss
   materials are created with the world (parked, hidden) so CSM patches them — never create a boss
   mesh mid-run.
-- A live campaign belongs to one map and one airframe. Changing either one exits to the home screen
-  (the world rebuild destroys the `CombatManager` the run is driving), and the equip action is
-  ignored mid-run. Do not silently keep flying a dead run.
-- The home screen is an overlay over a paused world: the loop keeps rendering so the sky drifts, but
-  physics, combat and the run clock are skipped. Never tear the scene down to show the menu.
+- A live campaign belongs to one map and one airframe. Map and airframe changes are menu-only; the
+  equip action is ignored mid-run. A new selection always gets a newly generated world.
+- Pausing is not teardown. Esc transitions `PLAYING ↔ PAUSED`; the world stays mounted but the
+  flight loop skips simulation, rendering and input, and the run clock freezes. Restart and abandon
+  both leave PAUSED through a full teardown (`handleRestartRun` / `handleAbandon`).
 - A finished sortie is not a menu return. `useFlightLoop.endRun` records the result, parks the run
-  (`campaignRun = null`, no respawn) and sets `screen = 'result'`; `LevelResultScreen` is the debrief,
-  with next-level / retry / command as its only exits. Keep the loop frozen there and never
-  reintroduce the old "drop to home with a result banner" path — that made a finished run look like
-  a screen swap while the sortie was still live underneath.
-- Economy numbers live in code, not the profile: kills pay 10 in sandbox and 20 + 10×level in a
-  campaign (endless pays 20), clears pay 150 + 100×(level−1) plus the 450 level-5 boss bounty,
-  achievements pay once from `ACHIEVEMENTS`, and garage upgrades use the flat `UPGRADE_COSTS` ladder.
+  (`campaignRun = null`, no respawn) and sets `GAME_OVER`; that unmounts `GameSession` and disposes
+  the world. `LevelResultScreen` owns next-level / retry / command, and all three paths build a new
+  run/world or return to MENU. Never resume a world from the debrief.
+- Economy numbers live in code, not the profile: kills pay 20 + 10×level in a campaign (endless pays
+  20), clears pay 150 + 100×(level−1) plus the 450 level-5 boss bounty, achievements pay once from
+  `ACHIEVEMENTS`, and garage upgrades use the flat `UPGRADE_COSTS` ladder.
 - Garage modules are relative multipliers in `src/game/upgrades.js`; the catalog stays the base
   airframe and `applyUpgrades` is the only place levels become hull/damage/thrust. Never bake
   upgraded numbers back into `dronesConfig.js` or branch on module ids outside the UI. Buying an
-  upgrade or paint is a profile mutation through the pure helpers; the world rebuild depends on the
-  effective airframe and skin, so the change takes effect on the next paused-world rebuild. Paint
-  is cosmetic only: never let a skin touch stats or colliders.
+  upgrade or paint is a profile mutation through the pure helpers; the next run's world rebuild
+  uses the effective airframe and skin. Paint is cosmetic only: never let a skin touch stats or
+  colliders.
 - Airframe abilities are config plus a hook: `AbilityManager` may only touch `physics.abilityThrustMult`,
   a one-shot velocity impulse, `combat.playerDamageScale`, `combat.playerCloaked`/`playerShotCount`,
   a hull restore and `combat.stunEnemies`. Do not branch physics or combat on ability ids, and always
@@ -534,8 +548,9 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       orbit/strafe AI, three-bolt volleys, 50 % enrage, dedicated HUD bar and radar pip, +450 bounty
 - [x] Best-run records (2026-12-05): campaign clear time per map/level and endless survival time
       per map (kills alongside), persisted in `profile.records` and shown on deploy + debrief
-- [x] Fresh-sortie reset (2026-12-06): every campaign level and sandbox launch restores hull, ammo,
-      missiles, boost, ability and score/kills before the next run; verified on a shared Verdant world
+- [x] Fresh-sortie reset (2026-12-06): every campaign level, endless run, restart and retry builds a
+      new keyed GameSession, restores hull/ammo/missiles/boost/ability/score/kills and starts its
+      own timer; cruise hangar/menu has no live world at all
 
 ### Phase 4 — Flight feel & juice — safe items complete 2026-12-06; audio/blur deferred
 - [x] Auto-level/ACRO on `G` (2026-12-05): STAB is the default feel, ACRO holds attitude; HUD chip.
@@ -583,8 +598,8 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 - [x] Split `App.jsx` into `useWorld` / `useFlightLoop` / `useGameShell` (2026-12-04); `App.jsx`
       is now composition only at 91 lines
 - [x] HUD updates bounded (2026-12-06): telemetry/combat at 24 Hz with hit/damage events latched
-      between publishes; menu backdrop at 30 fps (the 10 Hz target was stricter than needed and
-      would have made the readouts visibly steppy)
+      between publishes; the menu has no render loop at all (2026-12-06 lifecycle pass), so there
+      is no backdrop to throttle
 
 ### Phase 6 — Presentation backlog (A–E shipped)
 
@@ -628,6 +643,7 @@ haze), D (visor optics, FLIR/NVG, damage glitch, lead pipper) shipped 2026-12-03
 
 ### Deferred / do not start
 - Multiplayer, hosted deployment, leaderboards (the `server/` auth companion is local-only)
+- Gamepad/flight-stick support, HUD color-theme tokenization, and audio mixer wiring
 - TypeScript migration, state-management library, CSS framework change
 - Any asset pipeline
 

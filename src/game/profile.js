@@ -69,6 +69,61 @@ export const ACHIEVEMENTS = [
     check: (profile) => (profile.skins || []).length > 1,
     reward: 150,
   },
+  {
+    id: 'exterminator',
+    name: 'Exterminator',
+    description: 'Destroy 100 hostile drones',
+    check: (profile) => profile.stats.kills >= 100,
+    reward: 800,
+  },
+  {
+    id: 'veteran',
+    name: 'Veteran',
+    description: 'Fly 25 sorties',
+    check: (profile) => profile.stats.runs >= 25,
+    reward: 400,
+  },
+  {
+    id: 'squadron',
+    name: 'Squadron Builder',
+    description: 'Own four different airframes',
+    check: (profile) => profile.owned.length >= 4,
+    reward: 600,
+  },
+  {
+    id: 'overclocked',
+    name: 'Overclocked',
+    description: 'Take any garage module to level 5',
+    check: (profile) =>
+      Object.values(profile.upgrades || {}).some((levels) =>
+        Object.values(levels || {}).some((level) => level >= 5)
+      ),
+    reward: 450,
+  },
+  {
+    id: 'arena-tour',
+    name: 'Arena Tour',
+    description: 'Clear a campaign level on three different arenas',
+    check: (profile) =>
+      Object.values(profile.campaign || {}).filter((level) => level >= 1).length >= 3,
+    reward: 500,
+  },
+  {
+    id: 'boss-breaker',
+    name: 'Boss Breaker',
+    description: 'Clear level 5 of any arena',
+    check: (profile) =>
+      Object.values(profile.campaign || {}).some((level) => level >= 5),
+    reward: 1000,
+  },
+  {
+    id: 'marathon',
+    name: 'Marathon',
+    description: 'Survive five minutes in one Endless run',
+    check: (profile) =>
+      Object.values(profile.records?.endless || {}).some((best) => (best?.time ?? 0) >= 300),
+    reward: 600,
+  },
 ];
 
 /**

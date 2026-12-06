@@ -196,6 +196,7 @@ export class CampaignRun {
       endless: this.endless,
       wave: this.wave,
       waveCount: this.endless ? 0 : this.plan.waves,
+      elapsed: this.elapsed,
       size: this._waveStats().size,
       remaining: this.combat.liveEnemyCount(),
       quota: this.endless ? 0 : this.plan.quota,

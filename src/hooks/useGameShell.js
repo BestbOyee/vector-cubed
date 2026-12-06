@@ -19,6 +19,14 @@ import {
 } from '../game/profile';
 import { applyUpgrades, equippedSkin } from '../game/upgrades';
 import {
+  applyGraphicsPreset,
+  assignBinding,
+  loadSettings,
+  normalizeSettings,
+  restoreDefaultBindings,
+  saveSettings,
+} from '../game/settings';
+import {
   commitSession,
   flushProfileSync,
   getStoredUser,
@@ -33,6 +41,26 @@ import {
   subscribeAuth,
   subscribeSync,
 } from '../services/auth';
+
+// Top-level lifecycle. The world is only mounted for PLAYING/PAUSED; entering
+// MENU, HANGAR or GAME_OVER unmounts the scene, input listeners and render loop.
+export const APP_STATES = Object.freeze({
+  MENU: 'MENU',
+  HANGAR: 'HANGAR',
+  PLAYING: 'PLAYING',
+  PAUSED: 'PAUSED',
+  GAME_OVER: 'GAME_OVER',
+});
+
+// Every screen change goes through this table. A stale timer, result callback or
+// double-click cannot jump straight into an impossible state.
+const APP_TRANSITIONS = Object.freeze({
+  MENU: ['HANGAR', 'PLAYING'],
+  HANGAR: ['MENU', 'PLAYING'],
+  PLAYING: ['PAUSED', 'GAME_OVER', 'MENU'],
+  PAUSED: ['PLAYING', 'MENU', 'GAME_OVER'],
+  GAME_OVER: ['MENU', 'HANGAR', 'PLAYING'],
+});
 
 // Start on a fully migrated arena so the first load has terrain and prop
 // collision; verdant is the park-style default.
@@ -64,11 +92,23 @@ export function useGameShell() {
   const [profile, setProfile] = useState(loadProfile);
   const profileRef = useRef(profile);
   profileRef.current = profile;
-  // 'home' pauses the sim behind the menu overlay; 'game' is live flight.
-  const [screen, setScreen] = useState('home');
-  const screenRef = useRef(screen);
-  screenRef.current = screen;
-  const [mode, setMode] = useState('sandbox');
+  const [settings, setSettings] = useState(loadSettings);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+  const [appState, setAppState] = useState(APP_STATES.MENU);
+  const appStateRef = useRef(APP_STATES.MENU);
+  appStateRef.current = appState;
+  const transitionAppState = useCallback((next) => {
+    const current = appStateRef.current;
+    if (current === next) return;
+    if (!(APP_TRANSITIONS[current] || []).includes(next)) return;
+    appStateRef.current = next;
+    setAppState(next);
+  }, []);
+  // The home screen is menu/hangar only; it is never an overlay over a live
+  // world. `homeTab` is controlled here so the lifecycle state reflects it.
+  const [homeTab, setHomeTab] = useState('DEPLOY');
+  const [mode, setMode] = useState('campaign');
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const [campaignLevel, setCampaignLevel] = useState(1);
@@ -76,6 +116,12 @@ export function useGameShell() {
   campaignLevelRef.current = campaignLevel;
   const [campaignState, setCampaignState] = useState(null);
   const [runResult, setRunResult] = useState(null);
+  // A run is a complete world generation: every launch increments the id and
+  // remounts GameSession, so no entity, timer or manager survives a level switch.
+  const [run, setRun] = useState(null);
+  const runRef = useRef(null);
+  runRef.current = run;
+  const runSequence = useRef(0);
   const [toast, setToast] = useState(null);
 
   // Account state is a thin mirror of the token in `services/auth`; the save
@@ -155,8 +201,27 @@ export function useGameShell() {
     if (authUser) scheduleProfileSync(profile);
   }, [profile, authUser]);
 
+  useEffect(() => {
+    saveSettings(settings);
+  }, [settings]);
+
   useEffect(() => subscribeSync((state) => setSyncStatus(state.status)), []);
   useEffect(() => subscribeAuth((user) => setAuthUser(user)), []);
+
+  // Esc is the only pause toggle. It is deliberately active only while a run
+  // is mounted; the home screen and debrief own their separate navigation.
+  useEffect(() => {
+    if (appState !== APP_STATES.PLAYING && appState !== APP_STATES.PAUSED) return undefined;
+    const onKeyDown = (event) => {
+      if (event.code !== 'Escape' || event.repeat) return;
+      event.preventDefault();
+      transitionAppState(
+        appState === APP_STATES.PLAYING ? APP_STATES.PAUSED : APP_STATES.PLAYING
+      );
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [appState, transitionAppState]);
   useEffect(() => {
     installBeforeUnloadSync();
   }, []);
@@ -168,6 +233,69 @@ export function useGameShell() {
     saveProfile(normalized);
     return normalized;
   }, []);
+
+  const updateSettings = useCallback((patch) => {
+    setSettings((prev) => normalizeSettings({ ...prev, ...patch }));
+  }, []);
+
+  const updateBinding = useCallback((action, code) => {
+    setSettings((prev) =>
+      normalizeSettings({ ...prev, bindings: assignBinding(prev.bindings, action, code) })
+    );
+  }, []);
+
+  const resetBindings = useCallback(() => {
+    setSettings((prev) => restoreDefaultBindings(prev));
+  }, []);
+
+  const selectGraphicsPreset = useCallback((preset) => {
+    setSettings((prev) => applyGraphicsPreset(prev, preset));
+  }, []);
+
+  const handleExportProfile = useCallback(async () => {
+    const text = JSON.stringify(profileRef.current);
+    try {
+      await navigator.clipboard.writeText(text);
+      setToast('Profile JSON copied to clipboard');
+      return true;
+    } catch {
+      // Clipboard permission is not guaranteed; a download is the fallback.
+      try {
+        const blob = new Blob([text], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'vector3-profile.json';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 0);
+        setToast('Profile downloaded');
+        return true;
+      } catch {
+        setToast('Export failed');
+        return false;
+      }
+    }
+  }, []);
+
+  const handleImportProfile = useCallback(
+    (text) => {
+      try {
+        const parsed = JSON.parse(text);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('not a profile');
+        }
+        const imported = adoptProfile(parsed);
+        setRunResult(null);
+        setToast('Profile imported');
+        if (authUser) flushProfileSync(imported);
+        return { ok: true };
+      } catch {
+        setToast('Import failed — invalid profile JSON');
+        return { ok: false };
+      }
+    },
+    [adoptProfile, authUser]
+  );
 
   // On a reload with a live token, the cloud save replaces the local copy (the
   // blueprint's new-device rule). An offline/expired fetch leaves the local
@@ -285,28 +413,99 @@ export function useGameShell() {
     adoptProfile(loadGuestProfile() ?? defaultProfile());
   };
 
+  const handleHomeTab = (tab) => {
+    setHomeTab(tab);
+    transitionAppState(tab === 'DEPLOY' ? APP_STATES.MENU : APP_STATES.HANGAR);
+  };
+
   const handleDeploy = (nextMode, level = 1) => {
+    if (nextMode !== 'campaign' && nextMode !== 'endless') return;
+    runSequence.current += 1;
+    const nextRun = {
+      id: runSequence.current,
+      mode: nextMode,
+      level: nextMode === 'endless' ? 1 : level,
+    };
+    runRef.current = nextRun;
+    setRun(nextRun);
     setMode(nextMode);
-    setCampaignLevel(level);
-    setRunResult(null);
-    setScreen('game');
-    // The world is already built and paused behind the menu, so the run API is
-    // live; wait one frame so the screen change commits first.
-    requestAnimationFrame(() => {
-      if (nextMode === 'campaign') gameRef.current.startCampaign?.(level, { endless: false });
-      else if (nextMode === 'endless') gameRef.current.startCampaign?.(1, { endless: true });
-      else gameRef.current.startSandbox?.();
-    });
-  };
-
-  const handleExit = () => {
-    setScreen('home');
+    setCampaignLevel(nextRun.level);
     setCampaignState(null);
+    setRunResult(null);
+    // Clear every HUD readout before the new world publishes its first frame;
+    // no previous sortie's hull, boost, ammo or clock can flash through.
+    setTelemetry((prev) => ({
+      ...prev,
+      altitude: '0.0',
+      speed: '0.0',
+      throttle: '0',
+      heading: 0,
+      position: { x: 0, z: 0 },
+      rotationY: 0,
+      boostGauge: 1,
+      boostReady: true,
+      missionTime: 0,
+      radarJammed: false,
+      updraft: 0,
+      proximity: null,
+      leadFrame: { visible: false, x: 50, y: 50, locked: false },
+      diagnostics: undefined,
+    }));
+    setCombatState((prev) => ({
+      ...prev,
+      health: airframe.hull,
+      maxHealth: airframe.hull,
+      kills: 0,
+      score: 0,
+      isDead: false,
+      respawnCountdown: 0,
+      hitMarker: false,
+      playerDamageFlash: false,
+      damageEvent: null,
+      radarEnemies: [],
+      ammo: airframe.weapon.magSize,
+      maxAmmo: airframe.weapon.magSize,
+      isReloading: false,
+      reloadProgress: 0,
+      secondaryAmmo: prev.secondaryMax ?? 3,
+      secondaryReady: true,
+      lockProgress: 0,
+      activeReloadReady: false,
+      muzzleBonus: 1,
+      ability: null,
+    }));
+    transitionAppState(APP_STATES.PLAYING);
   };
 
-  // A level clear/fail ends the sortie on its own debrief screen. These three
-  // actions are the only ways out of it; each one starts (or leaves) a run
-  // explicitly instead of resuming the finished world behind the menu.
+  const handlePause = () => {
+    if (appStateRef.current !== APP_STATES.PLAYING) return;
+    transitionAppState(APP_STATES.PAUSED);
+  };
+
+  const handleResume = () => {
+    if (appStateRef.current !== APP_STATES.PAUSED) return;
+    transitionAppState(APP_STATES.PLAYING);
+  };
+
+  const handleRestartRun = () => {
+    const current = runRef.current;
+    if (!current) return;
+    handleDeploy(current.mode, current.level);
+  };
+
+  // Leaving a run is always a teardown: the GameSession unmounts, disposing the
+  // world, and the home screen is a fresh menu rather than a live backdrop.
+  const handleAbandon = () => {
+    runRef.current = null;
+    setRun(null);
+    setCampaignState(null);
+    setRunResult(null);
+    setHomeTab('DEPLOY');
+    transitionAppState(APP_STATES.MENU);
+  };
+
+  // A level clear/fail ends the sortie on its own debrief screen. The world is
+  // already unmounted by GAME_OVER; next and retry create a brand-new one.
   const handleResultNext = () => {
     if (!runResult?.nextLevel) return;
     handleDeploy('campaign', runResult.nextLevel);
@@ -315,10 +514,7 @@ export function useGameShell() {
     if (!runResult) return;
     handleDeploy(runResult.endless ? 'endless' : 'campaign', runResult.level ?? 1);
   };
-  const handleResultCommand = () => {
-    setRunResult(null);
-    setScreen('home');
-  };
+  const handleResultCommand = () => handleAbandon();
 
   const handleBuy = (drone) => grant(buyDrone(profileRef.current, drone));
   const handleBuyUpgrade = (moduleId) =>
@@ -330,16 +526,14 @@ export function useGameShell() {
   // rebuilds the world, so the run is abandoned instead of silently desyncing
   // the HUD from a dead CombatManager.
   const inLiveCampaign = () =>
-    (modeRef.current === 'campaign' || modeRef.current === 'endless') && screenRef.current === 'game';
+    appStateRef.current === APP_STATES.PLAYING || appStateRef.current === APP_STATES.PAUSED;
   const handleEquip = (droneId) => {
     if (inLiveCampaign()) return;
     setProfile(equipDrone(profileRef.current, droneId));
   };
   const handleSelectMap = (map) => {
-    if (inLiveCampaign()) {
-      setScreen('home');
-      setCampaignState(null);
-    }
+    // Map choice belongs to the menu. A live sortie must be abandoned first.
+    if (inLiveCampaign()) return;
     setSelectedMap(map);
   };
   const handleReset = () => {
@@ -355,16 +549,28 @@ export function useGameShell() {
     containerRef,
     profile,
     profileRef,
-    screen,
-    screenRef,
+    appState,
+    appStateRef,
+    homeTab,
+    handleHomeTab,
     mode,
     modeRef,
+    run,
+    runRef,
     campaignState,
     setCampaignState,
     runResult,
     setRunResult,
-    setScreen,
+    setAppState: transitionAppState,
     toast,
+    settings,
+    settingsRef,
+    updateSettings,
+    updateBinding,
+    resetBindings,
+    selectGraphicsPreset,
+    handleExportProfile,
+    handleImportProfile,
     authUser,
     syncStatus,
     guestHasProgress: hasLocalProgress(profile),
@@ -392,7 +598,10 @@ export function useGameShell() {
     gameRef,
     grant,
     handleDeploy,
-    handleExit,
+    handlePause,
+    handleResume,
+    handleRestartRun,
+    handleAbandon,
     handleResultNext,
     handleResultRetry,
     handleResultCommand,

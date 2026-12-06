@@ -1,0 +1,73 @@
+import React from 'react';
+import HUD from './HUD';
+import PauseMenu from './PauseMenu';
+import { useWorld } from '../hooks/useWorld';
+import { useFlightLoop } from '../hooks/useFlightLoop';
+
+/**
+ * The entire live 3D session. It is mounted only for PLAYING/PAUSED and keyed by
+ * run id, so mounting builds a fresh world and unmounting disposes every Three.js
+ * resource, listener and render loop. Home and debrief never see a live canvas.
+ */
+export default function GameSession({ shell, run }) {
+  const { world, worldRef } = useWorld({
+    containerRef: shell.containerRef,
+    selectedDrone: shell.selectedDrone,
+    airframe: shell.airframe,
+    skin: shell.skin,
+    selectedMap: shell.selectedMap,
+    settings: shell.settings,
+    settingsRef: shell.settingsRef,
+    appStateRef: shell.appStateRef,
+    setVisionMode: shell.setVisionMode,
+    onToggleCamera: shell.toggleCamera,
+  });
+
+  useFlightLoop({
+    world,
+    worldRef,
+    appStateRef: shell.appStateRef,
+    run,
+    modeRef: shell.modeRef,
+    profileRef: shell.profileRef,
+    campaignLevelRef: shell.campaignLevelRef,
+    cameraModeRef: shell.cameraModeRef,
+    gameRef: shell.gameRef,
+    selectedMap: shell.selectedMap,
+    grant: shell.grant,
+    setCampaignState: shell.setCampaignState,
+    setRunResult: shell.setRunResult,
+    setAppState: shell.setAppState,
+    setTelemetry: shell.setTelemetry,
+    setCombatState: shell.setCombatState,
+    settingsRef: shell.settingsRef,
+  });
+
+  return (
+    <>
+      <div ref={shell.containerRef} className="absolute inset-0" />
+      <HUD
+        settings={shell.settings}
+        telemetry={shell.telemetry}
+        combatState={shell.combatState}
+        selectedMap={shell.selectedMap}
+        cameraMode={shell.cameraMode}
+        visionMode={shell.visionMode}
+        campaign={shell.campaignState}
+        mode={shell.mode}
+        coins={shell.profile.coins}
+        onPause={shell.handlePause}
+      />
+      {shell.appState === 'PAUSED' && (
+        <PauseMenu
+          mapName={shell.selectedMap.name}
+          mode={shell.mode}
+          level={run.level}
+          onResume={shell.handleResume}
+          onRestart={shell.handleRestartRun}
+          onAbandon={shell.handleAbandon}
+        />
+      )}
+    </>
+  );
+}
