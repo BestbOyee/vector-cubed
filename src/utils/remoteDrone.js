@@ -194,6 +194,7 @@ export function createRemotePilotLayer(scene, pilots) {
           alive: state.alive,
           health: state.health,
           maxHealth: state.maxHealth,
+          pinging: state.pinging,
         });
       }
     },

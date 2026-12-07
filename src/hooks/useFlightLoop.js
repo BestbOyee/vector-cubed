@@ -1098,6 +1098,11 @@ export function useFlightLoop({
           radarRange: combatManager.radarRange,
           radarJammed: combatManager.radarJammed,
           hackProgress: isBattleRoyale ? hackProgress : 0,
+          relays: isBattleRoyale && relayTowers
+            ? relayTowers.towers
+                .filter((tower) => !tower.hacked)
+                .map((tower) => ({ x: tower.x, z: tower.z }))
+            : null,
           updraft: physics.updraftStrength,
           diagnostics: {
             fps: Math.round(smoothedRenderFps),

@@ -1229,7 +1229,8 @@ final 35 m vortex at 270 s (values are fractions of a 390 m arena, so smaller ar
 centre eases toward a seeded final point. Zone damage is 4 %, 9 % and 15 % of the joined airframe's
 hull per second, applied server-side every 500 ms. Pilots spawn at 450 m with a −24 m/s dive, so the
 insertion is a controllable plunge (pitch down to arrive first, flare with the airbrake to trade
-altitude for range) rather than a passive drop; there is no slow carrier countdown, the lobby itself
+altitude for range) rather than a passive drop, and the HUD prints an "Orbital insertion · N m ·
+airbrake to flare" line while the hull is still above 300 m; there is no slow carrier countdown, the lobby itself
 is the hold.
 
 **The ceiling.** The storm is a cylinder with a lid. Each phase also carries `ceil` in metres — 250 /
@@ -1272,14 +1273,16 @@ die client-side before their hull is gone. Rigs reset to Stock between matches.
 beacon, vertical guidance beam) and `useFlightLoop` starts a counter when the local hull is inside
 17 m. Holding contact for 1.5 s slices the relay: the client marks the mast dark, applies the Apex rig
 locally and sends `hack`. The room owns the one-shot claim (`hackedTowers`), pays the Apex hull and
-broadcasts `hack`, which the HUD prints as "Relay sliced". Like caches this is a casual trust model:
+broadcasts `hack`, which the HUD prints as "Relay sliced". Unsliced masts are cyan diamonds on the
+radar (pinned to the rim when they are out of range), so they are findable without a compass. Like caches this is a casual trust model:
 the client detects the skim, the authority decides whether the mast still had a relay to steal.
 
 **Aegis override.** `room.lastDamageAt` feeds a director in the tick: 25 s into the match, if three or
-more hulls are alive and nobody has taken damage for 20 s, `spawnHunters` drops two hunter-killers on
-the storm fringe (ace profile +8 m/s and +14 % accuracy, 1100 hull) and broadcasts `aegis`, which the
-HUD prints as "Aegis override" and the feed logs. 45 s cooldown, and hunters are ordinary room players
-so they can be shot down like anyone else.
+more hulls are alive and either nobody has taken damage for 20 s **or** every survivor is parked beyond
+72 % of the ring radius, `spawnHunters` drops two hunter-killers on the storm fringe (ace profile
++8 m/s and +14 % accuracy, 1100 hull) and broadcasts `aegis` with the reason — `TARGET STAGNATION
+DETECTED` or `RIM CAMP DETECTED`. The HUD prints it as "Aegis override" and the feed logs it. 45 s
+cooldown, and hunters are ordinary room players so they can be shot down like anyone else.
 
 **Debrief salvage.** `matchEnd` standings carry `clean` (never took zone or ceiling damage).
 `useGameShell` pays placement + 25 per kill + a 200 no-storm bonus and passes the itemised breakdown to

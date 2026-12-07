@@ -230,7 +230,7 @@ export function useBattleRoyale() {
         setNotice({
           id,
           label: 'AEGIS OVERRIDE',
-          detail: 'Two hunter-killers deployed on the storm fringe',
+          detail: `${message.message ?? 'Stagnation detected'} · two hunter-killers on the storm fringe`,
           callsign: 'AEGIS',
           self: false,
           cacheType: 'aegis',

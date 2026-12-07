@@ -1451,6 +1451,7 @@ export class CombatManager {
     target.velocity.copy(state.velocity);
     target.health = state.health;
     target.maxHealth = state.maxHealth ?? target.maxHealth;
+    target.pinging = Boolean(state.pinging);
     if (!state.alive || state.health <= 0) this.markRemoteEliminated(remoteId);
     return target;
   }
@@ -3931,7 +3932,14 @@ export class CombatManager {
         if (range >= 130) return true;
         return Math.hypot(e.position.x - origin.x, e.position.z - origin.z) <= range;
       })
-      .map((e) => ({ x: e.position.x, z: e.position.z, y: e.position.y, boss: Boolean(e.isBoss) }));
+      .map((e) => ({
+        x: e.position.x,
+        z: e.position.z,
+        y: e.position.y,
+        boss: Boolean(e.isBoss),
+        // Battle Royale campers broadcast: the radar draws them differently.
+        pinging: Boolean(e.pinging),
+      }));
   }
 
   dispose() {

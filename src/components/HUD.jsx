@@ -411,6 +411,12 @@ export default function HUD({
         </div>
       )}
 
+      {brActive && !brEliminated && Number(telemetry.altitude) > 300 && (brLive?.elapsed ?? 0) < 20 && (
+        <div className="pointer-events-none fixed left-1/2 top-[196px] z-20 -translate-x-1/2 font-mono text-[8px] font-black uppercase tracking-[0.22em] text-cyan-300/90">
+          Orbital insertion · {Math.round(Number(telemetry.altitude))} m · airbrake to flare
+        </div>
+      )}
+
       {brActive && brLive?.pings?.length > 0 && !brEliminated && (
         <div className="pointer-events-none fixed left-1/2 top-[170px] z-20 -translate-x-1/2 font-mono text-[8px] font-bold uppercase tracking-[0.18em] text-cyan-400/80">
           Inertial blip · {brLive.pings.slice(0, 3).join(' · ')}
@@ -1294,20 +1300,44 @@ export default function HUD({
                 />
               )}
 
+              {/* Relay masts: cyan diamonds, on the disc or pinned to the rim */}
+              {(telemetry.relays ?? []).map((relay, i) => {
+                const coord = getRadarCoords(relay.x, relay.z);
+                const visible = isOnRadar(coord);
+                const rim = toRadarRim(coord);
+                return (
+                  <div
+                    key={`relay-${i}`}
+                    className={`absolute -translate-x-1/2 -translate-y-1/2 rotate-45 border border-cyan-300 bg-cyan-400/70 ${
+                      visible ? 'h-2 w-2' : 'h-1.5 w-1.5 opacity-75'
+                    }`}
+                    style={{ left: visible ? coord.x : rim.x, top: visible ? coord.y : rim.y }}
+                    title="Relay mast · skim for 1.5 s to slice"
+                  />
+                );
+              })}
+
               {/* Hostile pips */}
               {radarContacts.map(({ enemy, coord, visible }, i) => {
                 if (!visible) return null;
                 return (
-                  <div
-                    key={i}
-                    className={`absolute -translate-x-1/2 -translate-y-1/2 animate-pulse rounded-full border ${
-                      enemy.boss
-                        ? 'h-4 w-4 border-amber-200 bg-amber-400 shadow-md shadow-amber-500'
-                        : 'h-2.5 w-2.5 border-red-300 bg-red-500 shadow-md shadow-red-500'
-                    }`}
-                    style={{ left: coord.x, top: coord.y }}
-                    title={enemy.boss ? 'Dreadnought' : 'Hostile Drone'}
-                  />
+                  <div key={i}>
+                    <div
+                      className={`absolute -translate-x-1/2 -translate-y-1/2 animate-pulse rounded-full border ${
+                        enemy.boss
+                          ? 'h-4 w-4 border-amber-200 bg-amber-400 shadow-md shadow-amber-500'
+                          : 'h-2.5 w-2.5 border-red-300 bg-red-500 shadow-md shadow-red-500'
+                      }`}
+                      style={{ left: coord.x, top: coord.y }}
+                      title={enemy.boss ? 'Dreadnought' : enemy.pinging ? 'Inertial blip · stationary hull' : 'Hostile Drone'}
+                    />
+                    {enemy.pinging && (
+                      <div
+                        className="absolute h-7 w-7 -translate-x-1/2 -translate-y-1/2 animate-ping rounded-full border border-cyan-300/80"
+                        style={{ left: coord.x, top: coord.y }}
+                      />
+                    )}
+                  </div>
                 );
               })}
 

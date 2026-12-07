@@ -927,7 +927,7 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
    * hunt. They are ordinary room players, so they show up on radar, take damage
    * and die like anyone else — the director only decides when to drop them.
    */
-  function spawnHunters(room, at) {
+  function spawnHunters(room, at, reason = 'TARGET STAGNATION DETECTED') {
     const zone = zoneAt(room, at);
     for (let i = 0; i < 2; i++) {
       const angle = Math.random() * Math.PI * 2;
@@ -954,7 +954,7 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     room.lastAegisAt = at;
     broadcast(room, {
       type: 'aegis',
-      message: 'TARGET STAGNATION DETECTED',
+      message: reason,
       remaining: livePlayers(room).length,
       elapsed: Math.max(0, (at - room.startedAt) / 1000),
     });
@@ -1008,18 +1008,23 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
           elapsed,
         });
       }
-      // Aegis override: nobody has taken damage for 20 s and at least three hulls
-      // are still up, so the fight has stalled. Two hunters enter from the storm
-      // fringe and chase the healthiest hulls into the open.
+      // Aegis override. Two ways to stall a match: nobody has traded damage for
+      // 20 s, or every survivor is hugging the rim of the ring where nobody has
+      // line of sight on anybody. Both get two hunters from the storm fringe.
+      const zoneNow = zoneAt(room, at);
+      const aliveNow = livePlayers(room);
       const anyoneHurt = at - (room.lastDamageAt || room.startedAt) <= AEGIS_STALL_MS;
       const recentlyDeployed = at - (room.lastAegisAt || 0) <= AEGIS_COOLDOWN_MS;
+      const rimCamping = aliveNow.length >= 3 && aliveNow.every(
+        (player) => Math.hypot(player.x - zoneNow.cx, player.z - zoneNow.cz) > zoneNow.radius * 0.72
+      );
       if (
         elapsed > AEGIS_MIN_ELAPSED &&
-        livePlayers(room).length >= 3 &&
-        !anyoneHurt &&
+        aliveNow.length >= 3 &&
+        (!anyoneHurt || rimCamping) &&
         !recentlyDeployed
       ) {
-        spawnHunters(room, at);
+        spawnHunters(room, at, rimCamping ? 'RIM CAMP DETECTED' : 'TARGET STAGNATION DETECTED');
       }
       if (at - room.lastSnapshotAt >= snapshotInterval(room)) {
         room.lastSnapshotAt = at;
