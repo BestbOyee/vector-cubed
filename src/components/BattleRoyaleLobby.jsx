@@ -8,13 +8,16 @@ import {
   LogOut,
   Play,
   Radio,
+  RefreshCw,
   Shield,
   Users,
+  Wifi,
 } from 'lucide-react';
+import { checkRelays } from '../network/relayCheck';
 
 const ERROR_COPY = {
-  CONNECT_FAILED: 'Could not reach the room relay. Check this device is online, then try again.',
-  CONNECT_TIMEOUT: 'The room relay did not answer. Check the network, then try again.',
+  CONNECT_FAILED: 'Could not reach the room relay. Press Test connection to see what this network blocks.',
+  CONNECT_TIMEOUT: 'The room relay did not answer. Check the network, then try Test connection.',
   CONNECTION_LOST: 'The link to the room dropped. Press Create room to host a fresh room, or join the code again.',
   ROOM_NOT_FOUND: 'No pilot is hosting that code. Check the five characters, and ask the host to keep the game open.',
   ROOM_FULL: 'That room already has 32 pilots.',
@@ -96,6 +99,8 @@ export default function BattleRoyaleLobby({
   const [callsign, setCallsign] = useState(defaultCallsign);
   const [code, setCode] = useState('');
   const [copied, setCopied] = useState(false);
+  const [probing, setProbing] = useState(false);
+  const [relayProbe, setRelayProbe] = useState(null);
 
   useEffect(() => {
     setCallsign(defaultCallsign);
@@ -141,6 +146,20 @@ export default function BattleRoyaleLobby({
       code,
     });
   };
+
+  // On a managed Chromebook there is no devtools, so the lobby has to be able
+  // to answer "is this network blocking the relay?" itself.
+  const testConnection = async () => {
+    setProbing(true);
+    try {
+      setRelayProbe(await checkRelays());
+    } catch {
+      setRelayProbe([]);
+    } finally {
+      setProbing(false);
+    }
+  };
+  const reachable = relayProbe?.filter((result) => result.ok).length ?? 0;
 
   const copyCode = async () => {
     try {
@@ -219,6 +238,65 @@ export default function BattleRoyaleLobby({
         {error && (
           <div className="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2 font-mono text-[9px] uppercase tracking-wider text-red-300">
             {error}
+          </div>
+        )}
+
+        {!inRoom && (
+          <div className="rounded-xl border border-slate-800 bg-slate-950/50 px-3 py-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 font-mono text-[8px] font-bold uppercase tracking-[0.18em] text-slate-500">
+                <Wifi className="h-3 w-3 text-cyan-400" /> Relay check
+              </span>
+              <button
+                type="button"
+                onClick={testConnection}
+                disabled={probing || connected}
+                className="flex items-center gap-1 rounded-md border border-slate-700 px-2 py-1 font-mono text-[8px] font-bold uppercase tracking-wider text-slate-300 transition-colors hover:border-cyan-500/40 hover:text-cyan-200 disabled:cursor-not-allowed disabled:text-slate-600"
+              >
+                {probing ? (
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3 w-3" />
+                )}
+                {probing ? 'Testing' : 'Test connection'}
+              </button>
+            </div>
+            {relayProbe ? (
+              <div className="mt-1.5 space-y-1">
+                {relayProbe.map((result) => (
+                  <div
+                    key={result.id}
+                    className="flex items-center justify-between gap-2 font-mono text-[8px] uppercase tracking-wider"
+                  >
+                    <span className="text-slate-500">{result.label}</span>
+                    <span
+                      className={
+                        result.ok
+                          ? result.rtt != null
+                            ? 'text-emerald-300'
+                            : 'text-amber-300'
+                          : 'text-red-300'
+                      }
+                    >
+                      {result.ok
+                        ? result.rtt != null
+                          ? `reachable · ${result.rtt} ms`
+                          : 'connected, no echo'
+                        : `blocked · ${result.reason}`}
+                    </span>
+                  </div>
+                ))}
+                <p className="pt-0.5 font-mono text-[8px] uppercase tracking-wider text-slate-600">
+                  {reachable > 0
+                    ? `${reachable}/${relayProbe.length} relays reachable — rooms work from this device`
+                    : 'No relay answers. This network blocks the room relay: nothing to install fixes that.'}
+                </p>
+              </div>
+            ) : (
+              <p className="mt-1 font-mono text-[8px] uppercase tracking-wider text-slate-600">
+                Run this on the Chromebook before blaming the room code.
+              </p>
+            )}
           </div>
         )}
 

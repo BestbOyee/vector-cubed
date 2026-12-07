@@ -63,7 +63,9 @@ stylesheet (13.5 kB gzip; the exact size moves with what Tailwind scans).
 │   ├── network/
 │   │   ├── BattleRoyaleClient.js # session state, 20 Hz transforms, room events
 │   │   ├── RelayRoyale.js       # host/guest room transport over a public MQTT broker
-│   │   └── MqttRelay.js         # 200-line MQTT 3.1.1-over-WebSocket client (QoS 0, reconnect)
+│   │   ├── MqttRelay.js         # 200-line MQTT 3.1.1-over-WebSocket client (QoS 0, reconnect)
+│   │   ├── WorkerRelay.js       # optional same-origin relay over wss /relay (server/cloudflare)
+│   │   └── relayCheck.js        # per-broker reachability probe behind the lobby's Relay check
 │   ├── services/
 │   │   └── auth.js              # JWT session, cloud profile pull/push, debounced sync
 │   ├── game/
@@ -145,7 +147,7 @@ stylesheet (13.5 kB gzip; the exact size moves with what Tailwind scans).
 | Flight assists | ✅ | STAB/ACRO on `G` (auto-level default, ACRO holds attitude). Altitude hold was removed 2026-12-06: it fought the stick and duplicated a throttle skill |
 | Game loop | ✅ | Five-level campaign per arena (2–3 waves of 3–5, extraction at the (0,0) beacon, Dreadnought finale), endless survival, three-hull runs |
 | Campaign route | ✅ | Home renders the ten operations in chapter order (not `MAPS` order) across three acts. Each arena after Verdant requires the previous operation at 5/5; DEV and a save that already has progress on that arena bypass the gate. Locked nodes are disabled and the shell rejects locked selections |
-| Sky Collapse (Battle Royale) | ✅ Browser-hosted rooms | Up to 32 pilots join by five-character room code, dive from 320 m, one life, a 4:30 shrinking ion ring, 18 seeded nanite caches (shield/overclock/ammo), PvP laser/secondary damage, kill feed, spectator orbit with pilot cycling and last-standing payout. The host's browser owns room/clock/ring/health/cache claims and relays over a public MQTT broker on `wss` 443, so school Chromebooks join; clients own flight and projectile detection. The room survives the match, and the host can relaunch it |
+| Sky Collapse (Battle Royale) | ✅ Browser-hosted rooms | Up to 32 pilots join by five-character room code, dive from 320 m, one life, a 4:30 shrinking ion ring, 18 seeded nanite caches (shield/overclock/ammo), PvP laser/secondary damage, kill feed, spectator orbit with pilot cycling and last-standing payout. The host's browser owns room/clock/ring/health/cache claims and relays over a public MQTT broker on `wss` 443 (or an optional same-origin Cloudflare Worker, `server/cloudflare/`), so school Chromebooks join; clients own flight and projectile detection. The room survives the match, and the host can relaunch it |
 | Narrative | ✅ Complete | Cast, chapter dossiers, dialogue scripts, the priority-FIFO `TransmissionQueue` and a per-mission `NarrativeDirector`; the radio strip and synthesized squelch are live, mission triggers (launch, wave clear, boss spawn/enrage/defeat, extraction) and reactive barks fire, and the level-5 plate names the arena's Dreadnought. Campaign launches open a pre-mission dossier with DEPLOY/ABORT, and the INTEL tab shows operation debriefs, personnel files and intercepts unlocked by persisted arena clears |
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
 | Accounts & sync | ✅ Optional | Username/password JWT auth on a companion Express/SQLite server; local-first profile, guest backup, 5 s debounced cloud saves plus run-end/beforeunload flushes; a local-only `DEV` / `DEV` test account bypasses the server entirely |
@@ -1166,8 +1168,31 @@ simulates flight. The pilot who presses **Create room** runs that engine in thei
 one code path. Every other pilot reaches them through a public MQTT broker over `wss` on port 443:
 guests publish to `vc3royale/v2/<CODE>/in`, the host answers on `.../out`, and `src/network/MqttRelay.js`
 is a dependency-free MQTT 3.1.1 client (CONNECT/SUBSCRIBE/PUBLISH QoS 0, PINGREQ, reconnect with the
-same client id). Brokers, in order: Shiftr's public instance on 443 (`public`/`public`), HiveMQ 8884,
-the Mosquitto test server 8081; `VITE_ROYALE_BROKER` prepends one of your own.
+same client id). Brokers: Shiftr's public instance on 443 (`public`/`public`), HiveMQ 8884, the
+Mosquitto test server 8081; `VITE_ROYALE_BROKER` prepends one of your own. They are dialled **in
+parallel** and the first CONNACK wins, so a network that black-holes a broker pays one timeout rather
+than three in sequence (measured: 438 ms to open a room where the serial version could spend 21 s).
+Losing sockets are closed as soon as a winner lands.
+
+Because a managed Chromebook has no devtools, `src/network/relayCheck.js` answers "can this device
+reach a relay at all?" from the lobby: it opens each broker, subscribes a private `vc3probe/…` topic,
+publishes one message and reports the round trip, or `blocked`/`no answer`. That distinguishes a
+filtered network from a wrong room code. No account exists on this path and none can: Shiftr is the
+only anonymous MQTT-over-`wss`-on-443 broker left (EMQX 8084 dropped 50 % of probes; the Eclipse and
+Mosquitto 443 endpoints do not answer).
+
+**Same-origin relay.** `server/cloudflare/` is a Cloudflare Worker plus one Durable Object per room
+code that plays the broker's part on a hostname you control — the only free option against a filter
+that blocks *foreign* domains by category, because the game's own hostname is already allowed.
+`src/network/WorkerRelay.js` maps the same `.../in` / `.../out` topics onto one WebSocket at
+`wss://<site>/relay/rooms/<CODE>?role=host|guest` (`subscribe` takes the code and role from the topic,
+`publish` ignores it), so `RelayRoyale` cannot tell which transport it got. The Durable Object is a
+dumb pipe: guest packets go to the host socket, host packets go to every guest, nothing is parsed.
+It hibernates when idle (free-plan duration), caps rooms at 40 sockets, 32 kB per message and 120
+messages/s per socket, and the newest host connection supersedes an older one so a reloaded tab
+recovers immediately. Build with `VITE_ROYALE_RELAY=worker` to try it first and fall back to the
+public brokers after a 2.5 s health check; `VITE_ROYALE_WORKER_URL` points at a Worker on another
+hostname, and dev/preview proxy `/relay` to `127.0.0.1:8788` for `wrangler dev`.
 
 This replaced WebRTC on 2026-12-07. A data-channel room needs direct peer routes, which school
 networks block between student devices, or TURN, whose free public credentials were shut down in

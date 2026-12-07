@@ -25,14 +25,85 @@ the end of a match: everyone stays linked and the host can press Launch again fo
 
 ### Relays
 
-`wss://public.cloud.shiftr.io:443/mqtt` is used first (shared credentials `public` / `public`, nothing
-to sign up for), then HiveMQ on 8884 and the Mosquitto test server on 8081. They are public test
-brokers: topics are readable by anyone who knows the room code and there is no uptime guarantee. To
-use your own broker, set `VITE_ROYALE_BROKER=wss://host:port/mqtt` at build time.
+`wss://public.cloud.shiftr.io:443/mqtt` (shared credentials `public` / `public`, nothing to sign up
+for), HiveMQ on 8884 and the Mosquitto test server on 8081. All three are tried **in parallel** and
+the first one to answer carries the room, so a network that black-holes one broker costs its own
+timeout instead of three in a row. They are public test brokers: topics are readable by anyone who
+knows the room code and there is no uptime guarantee. To use your own broker, set
+`VITE_ROYALE_BROKER=wss://host:port/mqtt` at build time.
+
+No account is involved anywhere in this path, and none can be: as of December 2026 Shiftr is the
+only public broker that offers anonymous MQTT over `wss` on port 443 (EMQX on 8084 dropped half of
+20 probe messages, `mqtt.eclipseprojects.io:443` and `test.mosquitto.org:443` do not answer), so
+there is no second free 443 endpoint to add as a fallback. Any service that would widen the odds —
+Ably, PubNub, a Cloudflare Worker — needs an account.
+
+### Testing it on the Chromebook
+
+1. Open the site, choose the **Royale** tab.
+2. In the **Relay check** row press **Test connection**. Each relay is listed with a verdict:
+   `reachable · 97 ms` means DNS, TLS, the WebSocket upgrade and MQTT all work from that device;
+   `blocked` or `no answer` means this network drops that endpoint.
+   - `3/3` (or even `1/3`) reachable: rooms work here. Press **Create room** on one device and
+     **Join** the five-character code on another.
+   - `0/3` reachable: the network blocks the relay. Nothing that can be installed client-side fixes
+     it; the options are a different network, or asking IT to allow one hostname and pointing
+     `VITE_ROYALE_BROKER`/`VITE_ROYALE_WORKER_URL` at a relay there.
+3. Once in a room, the header should read `1/32 linked` on the host and `2/32` after a second pilot
+   joins. Launch needs two pilots; the match then shows `ALIVE 2/2`.
+4. After the match, the debrief's **Back to the room** returns everyone to the lobby with the same
+   code, and the host can launch again.
 
 WebRTC was the previous transport and no longer is: school networks block the direct peer routes a
 data channel needs, and the free public TURN credentials that could have relayed it were shut down in
 October 2026, so a managed Chromebook could create a room but never complete a join.
+
+### Your own relay on the site's domain (`server/cloudflare/`)
+
+If a district blocks *foreign* hostnames by category, no third-party broker will pass — but the
+hostname the game is served from already does. `server/cloudflare/` is a ~150-line Cloudflare Worker
+plus one Durable Object per room code that does the same job as the public broker on your own domain.
+It is a dumb pipe: room state and the match clock still live in the host's browser, so the game's
+protocol is unchanged.
+
+```bash
+cd server/cloudflare
+npx wrangler deploy          # first run asks you to log in to Cloudflare
+npx wrangler dev             # local relay on http://127.0.0.1:8788
+```
+
+Then put the site on a Cloudflare zone (a Pages custom domain works) and route only `/relay/*` to the
+Worker — uncomment the `routes` line in `wrangler.toml`:
+
+```toml
+routes = [{ pattern = "play.example.com/relay/*", zone_name = "example.com" }]
+```
+
+Build the client with the relay enabled, and it is tried before the public brokers:
+
+```bash
+VITE_ROYALE_RELAY=worker npm run build
+```
+
+`npm run dev` and `npm run preview` already proxy `/relay` to `127.0.0.1:8788`, so the same-origin path
+works locally without a custom domain. If the Worker is missing or unreachable the client falls back
+to the public brokers on its own (about two seconds), and `VITE_ROYALE_WORKER_URL=wss://host/relay`
+points it at a Worker on another hostname.
+
+Cost and limits on the free plan: 100,000 requests/day, WebSocket messages routed through a Worker are
+not counted as requests, and Durable Objects must use the SQLite storage backend (`new_sqlite_classes`
+in `wrangler.toml` already does). One Durable Object per five-character code, hibernating when a room
+is idle.
+
+Things it does not hide:
+
+- **Room codes are the only secret.** The relay pairs a host with its guests; anyone who guesses or is
+told a code can join, and the newest host connection takes the room over (that is what makes a
+reloaded tab work).
+- **A short code space is guessable** (about 33 million combinations); five characters is a classroom
+  convenience, not authentication.
+- **Cross-site requests are allowed** (the health check sends `access-control-allow-origin: *`), so
+  another site could talk to your Worker if it knew a live room code.
 
 ## Playing on separate devices (LAN)
 

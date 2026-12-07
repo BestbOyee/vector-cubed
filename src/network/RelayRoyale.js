@@ -1,4 +1,5 @@
 import { MqttRelay } from './MqttRelay';
+import { WorkerRelay } from './WorkerRelay';
 import { createRoyaleRooms, makeRoomCode } from '../game/royaleRooms';
 
 /**
@@ -9,7 +10,7 @@ import { createRoyaleRooms, makeRoomCode } from '../game/royaleRooms';
  * `VITE_ROYALE_BROKER` prepends a broker of your own (any MQTT 3.1.1 WSS URL)
  * for a network that blocks all three.
  */
-const BROKERS = [
+export const RELAY_BROKERS = [
   { url: 'wss://public.cloud.shiftr.io:443/mqtt', username: 'public', password: 'public' },
   { url: 'wss://broker.hivemq.com:8884/mqtt' },
   { url: 'wss://test.mosquitto.org:8081/' },
@@ -17,7 +18,27 @@ const BROKERS = [
 
 function brokerList() {
   const custom = import.meta.env?.VITE_ROYALE_BROKER;
-  return custom ? [{ url: custom }, ...BROKERS] : BROKERS;
+  return custom ? [{ url: custom }, ...RELAY_BROKERS] : RELAY_BROKERS;
+}
+
+/**
+ * Transports to try, in order. `VITE_ROYALE_RELAY=worker` puts the same-origin
+ * Cloudflare relay (server/cloudflare) first and keeps the public brokers as a
+ * fallback, so a site that has not deployed the Worker still works. The default
+ * is broker-only and needs no infrastructure at all.
+ */
+function transportFactories() {
+  const sameOrigin = import.meta.env?.VITE_ROYALE_RELAY === 'worker';
+  const factories = [];
+  if (sameOrigin) {
+    factories.push(
+      () => new WorkerRelay({ url: import.meta.env?.VITE_ROYALE_WORKER_URL })
+    );
+  }
+  for (const broker of brokerList()) {
+    factories.push(() => new MqttRelay({ ...broker, clientId: `vc3-${randomId()}` }));
+  }
+  return factories;
 }
 
 const TOPIC_ROOT = 'vc3royale/v2';
@@ -159,24 +180,49 @@ export class RelayRoyale {
     this.relay = null;
   }
 
+  /**
+   * Race every transport and keep the first one that answers.
+   *
+   * Trying them in sequence means a network that black-holes one broker makes
+   * the pilot wait for its timeout before the next is even tried — three blocked
+   * brokers was 21 seconds of spinner before the error. Racing caps that at the
+   * slowest single attempt, and a room opens on whichever relay this network
+   * actually allows. The runners-up are closed as soon as a winner lands.
+   */
   async _connect() {
-    let failure = 'CONNECT_FAILED';
-    for (const broker of brokerList()) {
-      const relay = new MqttRelay({ ...broker, clientId: `vc3-${randomId()}` });
-      relay.onMessage = (topic, payload) => this._receive(topic, payload);
-      relay.onStatus = (status) => {
-        if (status === 'lost') this._lost();
-      };
-      try {
-        await relay.connect(CONNECT_TIMEOUT_MS);
-        this.relay = relay;
-        return;
-      } catch (error) {
-        failure = error?.message === 'CONNECT_TIMEOUT' ? 'CONNECT_TIMEOUT' : 'CONNECT_FAILED';
-        relay.close();
+    const factories = transportFactories();
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let pending = factories.length;
+      let failure = 'CONNECT_FAILED';
+      for (const createRelay of factories) {
+        const relay = createRelay();
+        relay.onMessage = (topic, payload) => this._receive(topic, payload);
+        relay.onStatus = (status) => {
+          if (status === 'lost') this._lost();
+        };
+        relay.connect(CONNECT_TIMEOUT_MS).then(
+          () => {
+            if (settled) {
+              relay.close();
+              return;
+            }
+            settled = true;
+            this.relay = relay;
+            resolve();
+          },
+          (error) => {
+            failure = error?.message === 'CONNECT_TIMEOUT' ? 'CONNECT_TIMEOUT' : 'CONNECT_FAILED';
+            relay.close();
+            pending -= 1;
+            if (pending === 0 && !settled) {
+              settled = true;
+              reject(new Error(failure));
+            }
+          }
+        );
       }
-    }
-    throw new Error(failure);
+    });
   }
 
   _receive(topic, payload) {

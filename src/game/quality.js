@@ -20,7 +20,12 @@
 
 const SOFTWARE_GPU = /swiftshader|llvmpipe|software|basic render|microsoft basic/i;
 const STRONG_GPU = /(rtx|gtx|geforce|quadro|radeon rx|radeon pro|apple m\d|arc a\d|iris xe max)/i;
-const WEAK_GPU = /(mali|adreno|powervr|videocore|uhd graphics|hd graphics|gma|tegra)/i;
+// Mobile-class GPUs (Chromebooks, tablets) are the frame-rate bottleneck here no
+// matter how many cores or gigabytes sit next to them.
+const MOBILE_GPU = /(mali|adreno|powervr|videocore|tegra|gma)/i;
+// Intel's low-end integrated parts. Iris and up is a different class.
+const WEAK_INTEGRATED = /(hd|uhd) graphics/i;
+const IRIS_GPU = /iris/i;
 
 /** Read the unmasked GPU string once; browsers that hide it return ''. */
 function readGpuName() {
@@ -56,7 +61,10 @@ export function detectQualityPreset() {
   if (gpu) {
     if (SOFTWARE_GPU.test(gpu)) return 'low';
     if (STRONG_GPU.test(gpu)) return 'high';
-    if (WEAK_GPU.test(gpu)) return cores >= 8 && memory >= 8 ? 'medium' : 'low';
+    // GPU class wins over the CPU: a Mali or UHD flanked by eight cores is
+    // still a low-budget renderer, which is exactly the school-Chromebook case.
+    if (MOBILE_GPU.test(gpu) || WEAK_INTEGRATED.test(gpu)) return 'low';
+    if (IRIS_GPU.test(gpu)) return cores >= 8 && memory >= 8 ? 'medium' : 'low';
   }
   // ChromeOS devices are fanless budget hardware even when the GPU string is
   // hidden, so this is the safest floor.
@@ -130,7 +138,10 @@ export function createAdaptiveResolution({ apply, min = FLOOR, max = 1, fpsTarge
       samples += 1;
       // Shader compilation and the first world frames are always slow; letting
       // them count would pin a capable laptop to a low resolution for the run.
-      if (samples < 30 || now - startedAt < WARMUP_MS) return;
+      // Time is the real guard; the frame count only skips a handful of
+      // first-frame stutters. At 3 fps a 30-frame counter would delay
+      // adaptation by ten seconds, which is most of a firefight.
+      if (samples < 8 || now - startedAt < WARMUP_MS) return;
       // A hidden tab, a resize or a shader compile can produce a multi-second
       // frame; only those are ignored. Everything slower than the budget counts,
       // so a machine that renders at 4 fps still gets adaptation.
@@ -152,7 +163,10 @@ export function createAdaptiveResolution({ apply, min = FLOOR, max = 1, fpsTarge
       if (slowFor >= SLOW_WINDOW_MS && scale > lower) {
         step(Number((scale - STEP_DOWN).toFixed(2)));
       } else if (fastFor >= FAST_WINDOW_MS && scale < upper) {
-        step(Number((scale + STEP_UP).toFixed(2)));
+        // Proportional climb: far from the ceiling it recovers in a few steps,
+        // near it the steps shrink so the scale cannot pump around the target.
+        const up = Math.max(STEP_UP, (upper - scale) * 0.3);
+        step(Number((scale + up).toFixed(2)));
       }
     },
   };

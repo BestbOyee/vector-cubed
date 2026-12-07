@@ -1,0 +1,27 @@
+# Sky Collapse room relay on Cloudflare's free plan.
+#
+#   npx wrangler deploy
+#   npx wrangler dev          (local, http://127.0.0.1:8788)
+#
+# Durable Objects on the Workers free plan must use the SQLite storage backend,
+# hence `new_sqlite_classes`. WebSocket messages routed through a Worker are not
+# counted as requests, so a class-sized room fits well inside the 100,000
+# requests/day allowance.
+
+name = "sky-collapse-relay"
+main = "relay.js"
+compatibility_date = "2026-12-01"
+
+[[durable_objects.bindings]]
+name = "ROOMS"
+class_name = "RoyaleRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["RoyaleRoom"]
+
+# Same-domain hosting: put your site on a Cloudflare zone (Pages custom domain
+# or any proxied hostname) and route only /relay/* to this Worker. The filter
+# then sees one hostname, the one the game already loads from.
+#
+# routes = [{ pattern = "play.example.com/relay/*", zone_name = "example.com" }]

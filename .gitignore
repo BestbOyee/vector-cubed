@@ -4,3 +4,7 @@ server/data/
 *.db-shm
 *.db-wal
 .env
+
+# Wrangler keeps its local simulated Durable Object state here.
+server/cloudflare/.wrangler/
+
