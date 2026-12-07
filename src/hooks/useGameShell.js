@@ -34,6 +34,7 @@ import {
   restoreDefaultBindings,
   saveSettings,
 } from '../game/settings';
+import { weaponFor, modulesLabel } from '../config/rigConfig';
 import { useBattleRoyale } from './useBattleRoyale';
 import {
   commitSession,
@@ -734,6 +735,10 @@ export function useGameShell() {
       placementBonus,
       killBonus,
       stormBonus,
+      // The debrief prints the airframe the pilot actually finished in, so a
+      // mixed build reads back as a build instead of a rank number.
+      weapon: weaponFor(self?.rigTier ?? 0).label,
+      moduleLabel: modulesLabel(self?.modules),
       titleUnlocked,
       time: end.elapsed,
       mapId: battleRoyale.match?.room?.mapId ?? selectedMap.id,

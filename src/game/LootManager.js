@@ -36,7 +36,7 @@ export function cacheLabel(type) {
 // The rarity ladder lives in `config/rigConfig.js` so the room, the airframe and
 // the HUD read the same table; the loot field only needs the display half.
 export { CACHE_TIERS } from '../config/rigConfig';
-import { rigFor } from '../config/rigConfig';
+import { rigFor, MODULE_ORDER, moduleFor } from '../config/rigConfig';
 
 export function cacheTier(tier) {
   const rig = rigFor(tier);
@@ -77,6 +77,9 @@ function makeLayout(arenaRadius, seed, count = 18) {
       z: Math.sin(angle) * radius,
       phase: random() * Math.PI * 2,
       tier: TIER_ROLL[index % TIER_ROLL.length],
+      // Rarity and module cycle on different periods, so the field yields mixed
+      // builds instead of a single best crate.
+      module: MODULE_ORDER[index % MODULE_ORDER.length],
     });
   }
   return layout;
@@ -189,7 +192,7 @@ export function createLootField(scene, {
      * the relay still adjudicates the first claim of its id, so a drop costs one
      * small packet instead of a second loot system.
      */
-    spawnDrop({ id, type, tier, x, y, z }) {
+    spawnDrop({ id, type, tier, module, x, y, z }) {
       if (!id || picked.has(id)) return null;
       const cache = buildCache({
         id,
@@ -200,6 +203,7 @@ export function createLootField(scene, {
         phase: Math.random() * Math.PI * 2,
         scale: 1.4,
         tier: Math.max(0, Math.min(4, Math.round(Number(tier) || 0))),
+        module: moduleFor(module)?.id ?? MODULE_ORDER[0],
       });
       caches.push(cache);
       return cache;

@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BattleRoyaleClient } from '../network/BattleRoyaleClient';
 import { cacheLabel, cacheTier } from '../game/LootManager';
-import { weaponFor } from '../config/rigConfig';
+import { weaponFor, moduleFor, modulesLabel } from '../config/rigConfig';
+
+/** What a crate actually paid, appended to the pickup banner. */
+function pickupModuleDetail(message) {
+  const granted = String(message.module ?? '');
+  if (!granted) return '';
+  if (granted.startsWith('patch:')) return ' · slot full · +150 hull patch';
+  const module = moduleFor(granted);
+  return module ? ` · ${module.label} (${module.detail})` : '';
+}
 
 const LIVE_INTERVAL_MS = 250;
 const FEED_LIMIT = 5;
@@ -29,6 +38,8 @@ const EMPTY_LIVE = {
   rigTier: 0,
   rigLabel: 'Stock',
   rigColor: '#e2e8f0',
+  modules: [],
+  moduleLabel: 'No modules',
 };
 
 /**
@@ -110,6 +121,8 @@ export function useBattleRoyale() {
           rigLabel: cacheTier(self?.rigTier ?? 0).label,
           rigColor: cacheTier(self?.rigTier ?? 0).color,
           weaponLabel: weaponFor(self?.rigTier ?? 0).label,
+          modules: self?.modules ?? [],
+          moduleLabel: modulesLabel(self?.modules),
         });
       } else if (message.type === 'pickup') {
         const id = ++noticeSeq.current;
@@ -118,13 +131,13 @@ export function useBattleRoyale() {
           label: cacheLabel(message.cacheType),
           detail: `${
             message.cacheType === 'shield'
-              ? `+300 hull · ${Math.round(message.health)}/${Math.round(message.maxHealth)}`
+              ? `Hull ${Math.round(message.health)}/${Math.round(message.maxHealth)}`
               : message.cacheType === 'overclock'
                 ? 'Boost fully recharged'
                 : 'Magazine and secondary topped up'
-          } · ${cacheTier(message.rigTier ?? message.tier ?? 0).label} rig · ${
+          } · ${cacheTier(message.rigTier ?? message.tier ?? 0).label} · ${
             weaponFor(message.rigTier ?? message.tier ?? 0).label
-          }`,
+          }${pickupModuleDetail(message)}`,
           tier: message.rigTier ?? message.tier ?? 0,
           callsign: message.callsign,
           self: message.playerId === client.selfId,
@@ -209,7 +222,10 @@ export function useBattleRoyale() {
         setNotice({
           id,
           label: 'RELAY SLICED',
-          detail: `${message.callsign} downloaded an Apex rig from the mast`,
+          detail: `${message.callsign} downloaded an Apex rig from the mast${
+            message.module ? ` · ${moduleFor(message.module)?.label ?? ''}` : ''
+          }`,
+          modules: message.modules,
           callsign: message.callsign,
           self: message.playerId === client.selfId,
           cacheType: 'hack',

@@ -1,5 +1,11 @@
 import * as THREE from 'three';
-import { RIG_TIERS, rigFor, weaponFor } from '../config/rigConfig';
+import {
+  RIG_TIERS,
+  weaponFor,
+  normalizeModules,
+  SHIELD_HEAL,
+  PHASE_SHIELD_HEAL,
+} from '../config/rigConfig';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createColliderGrid } from '../utils/colliderGrid';
 import { SECONDARY_MODES } from '../game/secondaryWeapons';
@@ -815,6 +821,8 @@ export class CombatManager {
     // reset returns to the airframe, not to the last tier held.
     this.baseWeapon = { ...this.playerWeapon };
     this.rigTier = 0;
+    this.modules = [];
+    this.cacheHeal = SHIELD_HEAL;
     this.reloadDuration = this.playerWeapon.reloadTime;
     this.ammo = this.magSize;
     this.reloadTimer = 0;
@@ -1197,7 +1205,7 @@ export class CombatManager {
   applyNaniteCache(type, playerPhysics) {
     if (this.isPlayerDead) return false;
     if (type === 'shield') {
-      this.playerHealth = Math.min(this.playerMaxHealth, this.playerHealth + 300);
+      this.playerHealth = Math.min(this.playerMaxHealth, this.playerHealth + (this.cacheHeal ?? SHIELD_HEAL));
       return true;
     }
     if (type === 'overclock') {
@@ -1220,33 +1228,41 @@ export class CombatManager {
   }
 
   /**
-   * Battle Royale rig ladder. The room owns which tier a pilot has reached (it
-   * also pays the hull and the extra life); this applies the gun side of it so
-   * a higher-tier cache visibly changes how the aircraft shoots.
-   *   2 · Military  +25 % magazine
-   *   3 · Apex      +20 % bolt velocity on top
-   *   4 · Orbital   unchanged gun, the extra life is the reward
+   * Battle Royale weapon ladder. The room owns which rank a pilot has reached;
+   * this applies the gun side of it as an absolute profile swap, so the named
+   * weapon on the HUD is the weapon the aircraft actually fires. Survivability
+   * (hull, lives, repairs, boost) comes from modules — see `applyModules`.
    */
-  applyRigTier(tier, playerPhysics = null) {
+  applyRigTier(tier) {
     const rank = Math.max(0, Math.min(RIG_TIERS.length - 1, Math.round(Number(tier) || 0)));
     if (rank === this.rigTier) return false;
     this.rigTier = rank;
-    const rig = rigFor(rank);
     this.playerWeapon = { ...this.baseWeapon, ...weaponFor(rank) };
     this.magSize = this.playerWeapon.magSize;
     this.reloadDuration = this.playerWeapon.reloadTime;
     this.ammo = Math.min(this.ammo, this.magSize);
     this.playerLaserSpeed = this.playerWeapon.speed;
-    // Capacitor Overclock: faster boost turnaround. The airframe's own recharge
-    // is remembered on the physics body so downgrades (and match resets) restore
-    // it instead of compounding the discount.
+    return true;
+  }
+
+  /**
+   * Modules are collected independently of weapon rarity, so two pilots on the
+   * same gun can fly different airframes. Hull, the extra life and the stronger
+   * repair are authoritative in the room; only the boost discount is airframe
+   * state and lives here. Recomputed from the airframe's own recharge every time
+   * so a lost module (respawn, next match) restores it instead of compounding.
+   */
+  applyModules(ids, playerPhysics = null) {
+    const modules = normalizeModules(ids);
+    this.modules = modules;
+    this.cacheHeal = modules.includes('phase') ? PHASE_SHIELD_HEAL : SHIELD_HEAL;
     if (playerPhysics && Number.isFinite(playerPhysics.boostRecharge)) {
       if (!Number.isFinite(playerPhysics.baseBoostRecharge)) {
         playerPhysics.baseBoostRecharge = playerPhysics.boostRecharge;
       }
-      playerPhysics.boostRecharge = playerPhysics.baseBoostRecharge * (rank >= 2 ? 0.75 : 1);
+      playerPhysics.boostRecharge = playerPhysics.baseBoostRecharge * (modules.includes('capacitor') ? 0.75 : 1);
     }
-    return true;
+    return modules;
   }
 
   /**

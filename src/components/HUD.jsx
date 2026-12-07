@@ -393,8 +393,13 @@ export default function HUD({
             Ceiling {brLive?.ceiling ?? 0} m
           </span>
           <span className="h-4 w-px bg-slate-700" />
-          <span style={{ color: brLive?.rigColor ?? '#e2e8f0' }}>
+          <span className="text-right leading-tight" style={{ color: brLive?.rigColor ?? '#e2e8f0' }}>
             Rig {brLive?.rigLabel ?? 'Stock'}
+            {brLive?.modules?.length > 0 && (
+              <span className="block text-[7px] tracking-[0.14em] text-slate-400">
+                {brLive.moduleLabel}
+              </span>
+            )}
           </span>
         </div>
       )}

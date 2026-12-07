@@ -111,6 +111,19 @@ export default function BattleRoyaleResultScreen({ result, mapName, onCommand })
             </div>
           </div>
 
+          {result.weapon && (
+            <div className="mt-3 space-y-1 rounded-lg border border-slate-800/70 bg-slate-950/40 px-3 py-2 font-mono text-[9px] uppercase tracking-wider">
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-slate-500">Final rig</span>
+                <span className="min-w-0 truncate text-right font-bold text-cyan-200">{result.weapon}</span>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <span className="text-slate-500">Modules</span>
+                <span className="min-w-0 truncate text-right font-bold text-slate-200">{result.moduleLabel}</span>
+              </div>
+            </div>
+          )}
+
           <div className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-slate-800/70 bg-slate-950/40 px-3 py-2 font-mono text-[9px] uppercase tracking-wider">
             <span className="text-slate-500">Match time</span>
             <span className="hud-num font-bold text-cyan-200">{formatRunTime(result.time)}</span>

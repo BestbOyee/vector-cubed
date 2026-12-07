@@ -147,7 +147,7 @@ stylesheet (13.5 kB gzip; the exact size moves with what Tailwind scans).
 | Flight assists | ✅ | STAB/ACRO on `G` (auto-level default, ACRO holds attitude). Altitude hold was removed 2026-12-06: it fought the stick and duplicated a throttle skill |
 | Game loop | ✅ | Five-level campaign per arena (2–3 waves of 3–5, extraction at the (0,0) beacon, Dreadnought finale), endless survival, three-hull runs |
 | Campaign route | ✅ | Home renders the ten operations in chapter order (not `MAPS` order) across three acts. Each arena after Verdant requires the previous operation at 5/5; DEV and a save that already has progress on that arena bypass the gate. Locked nodes are disabled and the shell rejects locked selections |
-| Sky Collapse (Battle Royale) | ✅ Browser-hosted rooms | Up to 32 pilots join by five-character room code, drop from 450 m, one or two lives (rooms of four or fewer grant a second drop), a 3D ion storm that shrinks and whose ceiling descends to 40 m, lobby-paced timeline, 18 seeded nanite caches plus timed supply drops (shield/overclock/ammo), kill siphon, camper pings, toggleable AI fill to eight combatants, an Aegis hunter-killer override for stalled matches, a five-tier rig ladder fed by cache rarity, PvP laser/secondary damage, kill feed, spectator orbit with pilot cycling and itemised salvage payout. The host's browser owns room/clock/ring/health/cache claims and relays over a public MQTT broker on `wss` 443 (or an optional same-origin Cloudflare Worker, `server/cloudflare/`), so school Chromebooks join; clients own flight and projectile detection. The room survives the match, and the host can relaunch it |
+| Sky Collapse (Battle Royale) | ✅ Browser-hosted rooms | Up to 32 pilots join by five-character room code, drop from 450 m, one or two lives (rooms of four or fewer grant a second drop), a 3D ion storm that shrinks and whose ceiling descends to 40 m, lobby-paced timeline, 18 seeded nanite caches plus timed supply drops (shield/overclock/ammo), kill siphon, camper pings, toggleable AI fill to eight combatants, an Aegis hunter-killer override for stalled matches, a five-tier weapon ladder plus two collectable module slots (mixed builds), PvP laser/secondary damage, kill feed, spectator orbit with pilot cycling and itemised salvage payout. The host's browser owns room/clock/ring/health/cache claims and relays over a public MQTT broker on `wss` 443 (or an optional same-origin Cloudflare Worker, `server/cloudflare/`), so school Chromebooks join; clients own flight and projectile detection. The room survives the match, and the host can relaunch it |
 | Narrative | ✅ Complete | Cast, chapter dossiers, dialogue scripts, the priority-FIFO `TransmissionQueue` and a per-mission `NarrativeDirector`; the radio strip and synthesized squelch are live, mission triggers (launch, wave clear, boss spawn/enrage/defeat, extraction) and reactive barks fire, and the level-5 plate names the arena's Dreadnought. Campaign launches open a pre-mission dossier with DEPLOY/ABORT, and the INTEL tab shows operation debriefs, personnel files and intercepts unlocked by persisted arena clears |
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
 | Accounts & sync | ✅ Optional | Username/password JWT auth on a companion Express/SQLite server; local-first profile, guest backup, 5 s debounced cloud saves plus run-end/beforeunload flushes; a local-only `DEV` / `DEV` test account bypasses the server entirely |
@@ -1256,24 +1256,31 @@ count in the normal standings, so nothing downstream needed a bot branch. Three 
 (scrapper, predator, ace) differ in speed, preferred range and accuracy; a solo human can launch and
 get a full match, and the fill shrinks by one for each human who joins.
 
-**Rig ladder.** Caches and staged drops carry a rarity tier (Stock, Refined, Military, Apex, Orbital),
-seeded per index so every client agrees which float is worth the dive. `config/rigConfig.js` is the one
-table: each step names a weapon (`Stock Kinetic Carbine` → `Twin Heavy Bolters` → `Shard Gatling` →
-`High-Impulse Gauss Rail` → `Experimental Heavy Ion Array`) and a passive module, and the room, the loot
-field, `CombatManager.applyRigTier` and the HUD all read it. Weapons are absolute profiles merged over
-the airframe's own gun, not multipliers, so the HUD label always matches how the aircraft shoots. The
-room pays the parts that must be authoritative — +200 max hull, a 450-point shield cache under Phase
-Inverter, one extra life at Orbital — while `applyRigTier` swaps the gun and applies Capacitor
-Overclock's −25 % boost recharge (remembering the airframe's own recharge on `baseBoostRecharge`). The
-local tier is applied optimistically on contact and reconciled from the room's `pickup` broadcast,
-which also carries the authoritative hull — snapshots sync `playerMaxHealth` so a rigged pilot cannot
-die client-side before their hull is gone. Rigs reset to Stock between matches.
+**Rig: gun ladder plus modules.** `config/rigConfig.js` is the one table and there are two independent
+axes, so mixed builds exist. Rarity (Stock, Refined, Military, Apex, Orbital) only names the gun:
+`Stock Kinetic Carbine` → `Twin Heavy Bolters` → `Shard Gatling` → `High-Impulse Gauss Rail` →
+`Experimental Heavy Ion Array`, absolute profiles merged over the airframe's own weapon rather than
+multipliers, so the HUD label always matches how the aircraft shoots. Every crate separately carries
+one of four modules and a pilot holds `MODULE_SLOTS = 2`, so two pilots on the same gun rank can fly
+different airframes: Weave (+200 hull), Capacitor (boost recharge −25 %), Phase (shield caches heal 450)
+and Aegis (one extra life). Hull and lives are recomputed from `baseMaxHealth` plus the module list, not
+stacked per crate, so a respawn or a reset restores exactly what the modules describe. Duplicates and a
+full airframe pay `DUPLICATE_MODULE_HULL = 150` instead, so a late dive is never wasted.
+
+Authority splits the same way it always has: the room pays hull, lives, the stronger repair and the
+module list in the `pickup` broadcast, while `CombatManager.applyRigTier` swaps the gun and
+`applyModules` mirrors the boost discount and heal size on the airframe (remembering the airframe's own
+recharge on `baseBoostRecharge`). Both are applied optimistically on contact and reconciled from the
+room's broadcast, which also carries the authoritative hull — snapshots sync `playerMaxHealth` so a
+rigged pilot cannot die client-side before their hull is gone. Modules reset with the match, and a
+sliced relay mast installs a Phase Inverter when the pilot has a free slot.
 
 **Relay masts.** `RelayTowers.js` seeds three procedural masts per match (mast, arm, dish, pulsing
 beacon, vertical guidance beam) and `useFlightLoop` starts a counter when the local hull is inside
 17 m. Holding contact for 1.5 s slices the relay: the client marks the mast dark, applies the Apex rig
-locally and sends `hack`. The room owns the one-shot claim (`hackedTowers`), pays the Apex hull and
-broadcasts `hack`, which the HUD prints as "Relay sliced". Unsliced masts are cyan diamonds on the
+locally and sends `hack`. The room owns the one-shot claim (`hackedTowers`), pushes the gun rank to Apex
+and installs a Phase Inverter if the airframe has a free module slot, then broadcasts `hack`, which the
+HUD prints as "Relay sliced". Unsliced masts are cyan diamonds on the
 radar (pinned to the rim when they are out of range), so they are findable without a compass. Like caches this is a casual trust model:
 the client detects the skim, the authority decides whether the mast still had a relay to steal.
 

@@ -6,7 +6,16 @@
  * eliminations. It never simulates flight and knows nothing about the broker or
  * WebSocket — a connection is anything with `send(message)` and `ready`.
  */
-import { rigFor } from '../config/rigConfig';
+import {
+  rigFor,
+  moduleFor,
+  normalizeModules,
+  MODULE_SLOTS,
+  WEAVE_HULL,
+  DUPLICATE_MODULE_HULL,
+  SHIELD_HEAL,
+  PHASE_SHIELD_HEAL,
+} from '../config/rigConfig';
 
 const MAX_PILOTS = 32;
 const SNAPSHOT_MS = 1000 / 15;
@@ -57,6 +66,8 @@ const RESPAWN_LIVES = 2;
 // ring at the moment of the drop, so the crate is always reachable.
 const SUPPLY_DROP_FRACTIONS = [0.25, 0.55, 0.8];
 const SUPPLY_DROP_TYPES = ['shield', 'overclock', 'ammo'];
+// Staged drops carry the modules a pilot cannot reliably find in the field.
+const SUPPLY_DROP_MODULES = ['aegis', 'phase'];
 
 // Phase windows in seconds for a full 32-pilot room. Radius is a fraction of the
 // arena's play radius; the ring centre eases toward `finalX/finalZ` over the same
@@ -183,6 +194,7 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
         : Math.max(0, Math.ceil((player.respawnAt - Date.now()) / 1000)),
       isBot: Boolean(player.isBot),
       rigTier: player.rigTier ?? 0,
+      modules: normalizeModules(player.modules),
       // No-storm bonus: a pilot who never touched the wall or the lid.
       clean: !player.stormHit,
       // An inactive hull broadcasts its own position: camping is punished by
@@ -276,6 +288,8 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       player.alive = true;
       player.maxHealth = player.baseMaxHealth;
       player.rigTier = 0;
+      player.modules = [];
+      player.cacheHeal = SHIELD_HEAL;
       player.stormHit = false;
       player.health = player.maxHealth;
       player.kills = 0;
@@ -426,6 +440,8 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       hunter: false,
       baseMaxHealth: hull,
       rigTier: 0,
+      modules: [],
+      cacheHeal: SHIELD_HEAL,
       stormHit: false,
       movedAt: Date.now(),
       lastX: 0,
@@ -503,6 +519,7 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       kind: SUPPLY_DROP_TYPES[index % SUPPLY_DROP_TYPES.length],
       // Staged drops are worth the trip: Military or better, escalating.
       tier: Math.min(4, 2 + index),
+      module: SUPPLY_DROP_MODULES[index % SUPPLY_DROP_MODULES.length],
       announced: false,
       x: 0,
       z: 0,
@@ -527,6 +544,8 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       player.vz = 0;
       player.maxHealth = player.baseMaxHealth;
       player.rigTier = 0;
+      player.modules = [];
+      player.cacheHeal = SHIELD_HEAL;
       player.stormHit = false;
       player.health = player.maxHealth;
       player.alive = true;
@@ -751,25 +770,42 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
         if (at - player.lastPickupAt < 700) return;
         player.lastPickupAt = at;
         room.pickedCaches.add(cacheId);
-        // Rig ladder first: the crate's rarity upgrades the airframe, then the
-        // crate's own effect lands on the upgraded hull. The client knows the
-        // tier it flew through; the room clamps it and pays the parts that must
-        // be authoritative — extra hull, the extra life, the stronger repair.
+        // Two independent payouts. Rarity only touches the gun, so the crate's
+        // module is what makes two pilots on the same weapon rank fly differently.
+        // The client knows which crate it flew through; the room clamps the tier,
+        // validates the module id and pays the authoritative parts — hull, the
+        // extra life, the stronger repair.
         const tier = Math.round(clampNumber(message.tier, 0, 4, 0));
-        if (tier > player.rigTier) {
-          player.rigTier = tier;
-          const rig = rigFor(tier);
-          if (rig.hull) {
-            player.maxHealth = player.baseMaxHealth + rig.hull;
-            player.health = Math.min(player.maxHealth, player.health + rig.hull);
+        if (tier > player.rigTier) player.rigTier = tier;
+
+        const wanted = moduleFor(message.module)?.id ?? null;
+        let granted = null;
+        if (wanted) {
+          if (!player.modules.includes(wanted) && player.modules.length < MODULE_SLOTS) {
+            player.modules.push(wanted);
+            granted = wanted;
+            if (wanted === 'weave') {
+              // Recomputed from the base rather than stacked, so a respawn or a
+              // reset restores exactly the airframe the modules describe.
+              player.maxHealth = player.baseMaxHealth + WEAVE_HULL;
+              player.health = Math.min(player.maxHealth, player.health + WEAVE_HULL);
+            } else if (wanted === 'aegis') {
+              player.lives += 1;
+            } else if (wanted === 'phase') {
+              player.cacheHeal = PHASE_SHIELD_HEAL;
+            }
+          } else {
+            // Duplicate or no free slot: the crate still pays a hull patch so a
+            // late crate is never a wasted dive.
+            const before = player.health;
+            player.health = Math.min(player.maxHealth, player.health + DUPLICATE_MODULE_HULL);
+            granted = player.health > before ? `patch:${wanted}` : null;
           }
-          if (rig.lives) player.lives += rig.lives;
         }
 
         if (cacheType === 'shield') {
           // Phase Inverter turns the same float into a bigger repair.
-          const heal = rigFor(player.rigTier).cacheHeal ?? 300;
-          player.health = Math.min(player.maxHealth, player.health + heal);
+          player.health = Math.min(player.maxHealth, player.health + (player.cacheHeal ?? SHIELD_HEAL));
         }
 
         broadcast(room, {
@@ -777,6 +813,8 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
           cacheId,
           cacheType,
           tier,
+          module: granted,
+          modules: player.modules,
           rigTier: player.rigTier,
           playerId: player.id,
           callsign: player.callsign,
@@ -797,17 +835,20 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
         if (at - player.lastHackAt < 800) return;
         player.lastHackAt = at;
         room.hackedTowers.add(towerId);
-        const rig = rigFor(3);
-        if (player.rigTier < rig.tier) {
-          player.rigTier = rig.tier;
-          if (rig.hull) {
-            player.maxHealth = player.baseMaxHealth + rig.hull;
-            player.health = Math.min(player.maxHealth, player.health + rig.hull);
-          }
+        if (player.rigTier < 3) player.rigTier = 3;
+        // A sliced mast installs the Phase Inverter it was carrying, if the
+        // airframe has a free slot for it.
+        let granted = null;
+        if (!player.modules.includes('phase') && player.modules.length < MODULE_SLOTS) {
+          player.modules.push('phase');
+          player.cacheHeal = PHASE_SHIELD_HEAL;
+          granted = 'phase';
         }
         broadcast(room, {
           type: 'hack',
           towerId,
+          module: granted,
+          modules: player.modules,
           playerId: player.id,
           callsign: player.callsign,
           rigTier: player.rigTier,
@@ -1002,6 +1043,7 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
           id: drop.id,
           kind: drop.kind,
           tier: drop.tier,
+          module: drop.module,
           x: drop.x,
           z: drop.z,
           remaining: livePlayers(room).length,

@@ -1,11 +1,13 @@
 /**
- * Battle Royale rig ladder: one table shared by the loot field, the room, the
- * airframe and the HUD.
+ * Battle Royale rig table, shared by the loot field, the room, the airframe and
+ * the HUD.
  *
- * Each rarity step swaps the primary gun for a named weapon and bolts on a
- * passive module. Weapons are absolute profiles, not multipliers, so the label
- * on the HUD always matches how the aircraft actually shoots; the airframe's own
- * weapon is the Stock baseline.
+ * Two independent axes makes mixed builds possible:
+ *  - the crate's rarity upgrades the primary gun along `RIG_TIERS` (absolute
+ *    weapon profiles, not multipliers, so the HUD label matches how it shoots);
+ *  - every crate also carries one `MODULE`, and a pilot can hold two at once.
+ *    Survivability lives entirely in the modules, so two pilots on the same
+ *    weapon rank can fly completely different airframes.
  */
 export const WEAPONS = {
   stock: {
@@ -51,64 +53,55 @@ export const WEAPONS = {
 };
 
 export const RIG_TIERS = [
-  {
-    tier: 0,
-    key: 'STOCK',
-    label: 'Stock',
-    color: '#e2e8f0',
-    weapon: 'stock',
-    module: 'none',
-    moduleLabel: 'No rig module',
-    hull: 0,
-    lives: 0,
-  },
-  {
-    tier: 1,
-    key: 'REFINED',
-    label: 'Refined',
-    color: '#10b981',
-    weapon: 'bolters',
-    module: 'weave',
-    moduleLabel: 'Composite Weave · +200 hull',
-    hull: 200,
-    lives: 0,
-  },
-  {
-    tier: 2,
-    key: 'MILITARY',
-    label: 'Military',
-    color: '#06b6d4',
-    weapon: 'gatling',
-    module: 'capacitor',
-    moduleLabel: 'Capacitor Overclock · boost recharge −25 %',
-    hull: 200,
-    lives: 0,
-  },
-  {
-    tier: 3,
-    key: 'APEX',
-    label: 'Apex',
-    color: '#8b5cf6',
-    weapon: 'rail',
-    module: 'phase',
-    moduleLabel: 'Phase Inverter · shield caches heal +450',
-    hull: 200,
-    lives: 0,
-    cacheHeal: 450,
-  },
-  {
-    tier: 4,
-    key: 'ORBITAL',
-    label: 'Orbital',
-    color: '#f59e0b',
-    weapon: 'ionArray',
-    module: 'aegis',
-    moduleLabel: 'Aegis Rebirth · one extra life',
-    hull: 200,
-    lives: 1,
-    cacheHeal: 450,
-  },
+  { tier: 0, key: 'STOCK', label: 'Stock', color: '#e2e8f0', weapon: 'stock' },
+  { tier: 1, key: 'REFINED', label: 'Refined', color: '#10b981', weapon: 'bolters' },
+  { tier: 2, key: 'MILITARY', label: 'Military', color: '#06b6d4', weapon: 'gatling' },
+  { tier: 3, key: 'APEX', label: 'Apex', color: '#8b5cf6', weapon: 'rail' },
+  { tier: 4, key: 'ORBITAL', label: 'Orbital', color: '#f59e0b', weapon: 'ionArray' },
 ];
+
+export const MODULES = {
+  weave: {
+    id: 'weave',
+    label: 'Composite Weave',
+    short: 'Weave',
+    detail: '+200 hull',
+    color: '#10b981',
+  },
+  capacitor: {
+    id: 'capacitor',
+    label: 'Capacitor Overclock',
+    short: 'Capacitor',
+    detail: 'Boost recharge −25 %',
+    color: '#06b6d4',
+  },
+  phase: {
+    id: 'phase',
+    label: 'Phase Inverter',
+    short: 'Phase',
+    detail: 'Shield caches heal 450',
+    color: '#8b5cf6',
+  },
+  aegis: {
+    id: 'aegis',
+    label: 'Aegis Rebirth',
+    short: 'Aegis',
+    detail: 'One extra life',
+    color: '#f59e0b',
+  },
+};
+
+export const MODULE_ORDER = ['weave', 'capacitor', 'phase', 'aegis'];
+
+/** A pilot flies one gun plus at most this many modules. */
+export const MODULE_SLOTS = 2;
+
+/** Hull patch paid when a crate is a duplicate or a slot is already full. */
+export const DUPLICATE_MODULE_HULL = 150;
+
+export const SHIELD_HEAL = 300;
+export const PHASE_SHIELD_HEAL = 450;
+export const WEAVE_HULL = 200;
 
 // Display table kept in the same shape the loot field and HUD already consume.
 export const CACHE_TIERS = RIG_TIERS.map(({ tier, key, label, color }) => ({ tier, key, label, color }));
@@ -120,4 +113,25 @@ export function rigFor(tier) {
 
 export function weaponFor(tier) {
   return WEAPONS[rigFor(tier).weapon] ?? WEAPONS.stock;
+}
+
+export function moduleFor(id) {
+  return MODULES[String(id ?? '').toLowerCase()] ?? null;
+}
+
+export function normalizeModules(ids) {
+  if (!Array.isArray(ids)) return [];
+  const seen = new Set();
+  const list = [];
+  for (const id of ids) {
+    const module = moduleFor(id);
+    if (!module || seen.has(module.id) || list.length >= MODULE_SLOTS) continue;
+    seen.add(module.id);
+    list.push(module.id);
+  }
+  return list;
+}
+
+export function modulesLabel(ids, separator = ' + ') {
+  return normalizeModules(ids).map((id) => MODULES[id].short).join(separator) || 'No modules';
 }

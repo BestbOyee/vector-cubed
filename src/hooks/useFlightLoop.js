@@ -217,7 +217,11 @@ export function useFlightLoop({
               } else if (message.type === 'pickup') {
                 lootField?.markPicked(message.cacheId);
                 if (message.playerId === brSelfId) {
-                  if (Number.isFinite(message.rigTier)) combatManager.applyRigTier(message.rigTier, physics);
+                  if (Number.isFinite(message.rigTier)) combatManager.applyRigTier(message.rigTier);
+                  // Modules are the authoritative survivability half: the room
+                  // pays the hull, the extra life and the stronger repair, the
+                  // airframe only mirrors the boost discount and heal size.
+                  if (Array.isArray(message.modules)) combatManager.applyModules(message.modules, physics);
                   if (message.maxHealth > 0) combatManager.playerMaxHealth = message.maxHealth;
                 }
               } else if (message.type === 'supplyDrop') {
@@ -363,7 +367,8 @@ export function useFlightLoop({
           combatManager.playerHealth = combatManager.playerMaxHealth;
           combatManager.kills = 0;
           combatManager.score = 0;
-          combatManager.applyRigTier(0, physics);
+          combatManager.applyRigTier(0);
+          combatManager.applyModules([], physics);
           lastKills = 0;
           brElapsed = Math.max(0, (Date.now() - (brMatch?.startedAt ?? Date.now())) / 1000);
           setCampaignState(null);
@@ -484,7 +489,11 @@ export function useFlightLoop({
             hackProgress = Math.min(1, (now - hackStartedAt) / 1500);
             if (hackProgress >= 1) {
               relayTowers.markHacked(tower.id);
-              combatManager.applyRigTier(3, physics);
+              combatManager.applyRigTier(3);
+              // The mast carries a Phase Inverter. Normalising through the same
+              // slot rule the room uses keeps the local readout honest even when
+              // both module slots are already full.
+              combatManager.applyModules([...(combatManager.modules ?? []), 'phase'], physics);
               brClient?.send({ type: 'hack', towerId: tower.id });
               hackTowerId = null;
               hackStartedAt = 0;
@@ -500,11 +509,11 @@ export function useFlightLoop({
               lastCachePickupAt = now;
               lootField.markPicked(cache.id);
               combatManager.applyNaniteCache(cache.type, physics);
-              // The crate's rarity upgrades the rig. Applied locally for the same
-              // frame, then reconciled against the room's confirmed tier in the
-              // pickup broadcast (which also carries the authoritative hull).
-              combatManager.applyRigTier(cache.tier ?? 0, physics);
-              brClient?.sendPickup(cache.id, cache.type, cache.tier ?? 0);
+              // The crate's rarity upgrades the gun for the same frame; the
+              // module it carries is paid by the room's pickup broadcast, along
+              // with the authoritative hull and module list.
+              combatManager.applyRigTier(cache.tier ?? 0);
+              brClient?.sendPickup(cache.id, cache.type, cache.tier ?? 0, cache.module ?? null);
             }
           }
         }

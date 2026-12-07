@@ -151,8 +151,8 @@ export class BattleRoyaleClient {
     this.send({ type: 'selfHit', damage, source });
   }
 
-  sendPickup(cacheId, cacheType, tier = 0) {
-    this.send({ type: 'pickup', cacheId, cacheType, tier });
+  sendPickup(cacheId, cacheType, tier = 0, module = null) {
+    this.send({ type: 'pickup', cacheId, cacheType, tier, module });
   }
 
   get self() {
