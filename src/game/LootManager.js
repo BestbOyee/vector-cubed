@@ -112,7 +112,7 @@ export function createLootField(scene, {
     };
   }
 
-  const caches = makeLayout(arenaRadius, seed, count).map((entry) => {
+  function buildCache(entry) {
     const ground = Math.max(
       getHeightAt(entry.x, entry.z),
       getHeightAt(entry.x + 9, entry.z),
@@ -145,6 +145,8 @@ export function createLootField(scene, {
     beam.scale.y = beamHeight;
     cacheGroup.add(beam);
 
+    const scale = entry.scale ?? 1;
+    if (scale !== 1) cacheGroup.scale.setScalar(scale);
     group.add(cacheGroup);
     return {
       ...entry,
@@ -156,13 +158,34 @@ export function createLootField(scene, {
       halo,
       picked: false,
     };
-  });
+  }
+
+  const caches = makeLayout(arenaRadius, seed, count).map(buildCache);
 
   const picked = new Set();
 
   return {
     caches,
     group,
+    /**
+     * A supply drop is a cache that did not exist at match start. The room
+     * announces where it landed, every client builds the same crate locally and
+     * the relay still adjudicates the first claim of its id, so a drop costs one
+     * small packet instead of a second loot system.
+     */
+    spawnDrop({ id, type, x, z }) {
+      if (!id || picked.has(id)) return null;
+      const cache = buildCache({
+        id,
+        type,
+        x,
+        z,
+        phase: Math.random() * Math.PI * 2,
+        scale: 1.4,
+      });
+      caches.push(cache);
+      return cache;
+    },
     markPicked(cacheId) {
       if (!cacheId || picked.has(cacheId)) return false;
       picked.add(cacheId);

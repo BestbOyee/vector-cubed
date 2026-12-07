@@ -65,6 +65,7 @@ function PilotRow({ pilot, selfId }) {
         <div className="font-mono text-[8px] uppercase tracking-wider text-slate-500">
           {pilot.alive ? `${Math.round(pilot.health)} hull` : 'Eliminated'}
           {pilot.kills > 0 ? ` · ${pilot.kills} kills` : ''}
+          {pilot.wins > 0 ? ` · ${pilot.wins}W` : ''}
         </div>
       </div>
       {pilot.alive ? (
@@ -188,15 +189,16 @@ export default function BattleRoyaleLobby({
             </span>
           </div>
           <p className="mt-3 max-w-xl text-[12px] leading-relaxed text-slate-400">
-            Up to 32 pilots dive from a 320 m carrier hold into the ion ring. One
-            airframe, no respawns. The electromagnetic wall collapses in three phases
-            until only one pilot is still transmitting.
+            Up to 32 pilots dive from a 320 m carrier hold into the ion ring. The
+            electromagnetic wall collapses in three phases until only one pilot is
+            still transmitting. Rooms of two to four get a second drop — one extra
+            life — so the first kill does not end the round.
           </p>
           <div className="mt-4 grid grid-cols-3 gap-2">
             {[
               ['FORMAT', '32 pilots'],
-              ['RING', '4:30 collapse'],
-              ['LIVES', 'One'],
+              ['RING', '2:15–4:30'],
+              ['LIVES', '1–2'],
             ].map(([label, value]) => (
               <div key={label} className="rounded-lg border border-slate-800 bg-slate-950/50 px-2.5 py-2">
                 <div className="font-mono text-[7px] font-bold uppercase tracking-wider text-slate-600">

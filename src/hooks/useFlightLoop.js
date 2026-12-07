@@ -202,6 +202,24 @@ export function useFlightLoop({
                 }
               } else if (message.type === 'pickup') {
                 lootField?.markPicked(message.cacheId);
+              } else if (message.type === 'supplyDrop') {
+                // The room picked the spot inside the live ring; every client
+                // builds the same crate from that one packet.
+                lootField?.spawnDrop(message);
+              } else if (message.type === 'respawn') {
+                // Second drop in a small room: the host places the airframe, the
+                // local loop has to put the physics body back where the next
+                // snapshot will claim it is, or the first state packet would
+                // drag everyone's copy of this pilot across the map.
+                if (message.playerId === brSelfId) {
+                  brLocalEliminated = false;
+                  spectatorId = null;
+                  combatManager.revivePlayer(message);
+                  physics.position.set(message.x, message.y, message.z);
+                  physics.velocity.set(0, -24, 0);
+                  physics.rotation.set(-0.5, message.yaw ?? 0, 0);
+                  physics.throttle = 0;
+                }
               }
             })
           : null;

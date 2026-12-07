@@ -185,7 +185,11 @@ const PLAYER_SHIELD_SIZE = 3.2;
 // capped and reused, so a long session cannot grow the scene.
 const FRAGMENT_COUNT = 18;
 const FRAGMENT_PER_DEATH = 6;
-const FRAGMENT_LIFE = 4.0;
+const FRAGMENT_LIFE = 3.0;
+// A shard that has landed does not wait out its whole life on the ground: it
+// burns away where it fell. Six shards per kill at four seconds each left the
+// arena littered with resting debris after any dogfight.
+const FRAGMENT_DISSOLVE_TIME = 1.1;
 const SMOKE_PUFF_COUNT = 12;
 const SMOKE_PUFF_LIFE = 1.4;
 
@@ -983,6 +987,7 @@ export class CombatManager {
         active: false,
         rest: false,
         age: 0,
+        dissolve: 0,
         life: FRAGMENT_LIFE,
         baseScale: 1,
         velocity: new THREE.Vector3(),
@@ -1431,6 +1436,23 @@ export class CombatManager {
     this.allowPlayerRespawn = false;
     this.respawnTimer = 0;
     this.spawnExplosion(this._playerPosition ?? this.initialPlayerPosition);
+  }
+
+  /**
+   * Battle Royale second drop. The room authority has already picked the entry
+   * point and the hull left over, so this only clears the death state that the
+   * flight loop, the HUD and the spectator camera key off.
+   */
+  revivePlayer({ health } = {}) {
+    this.isPlayerDead = false;
+    this.respawnTimer = 0;
+    this.pendingDamage = [];
+    this.hazardDamageTimer = 0;
+    this.tempJamTimer = 0;
+    this.playerHealth = Math.max(
+      1,
+      Math.round(Number.isFinite(health) ? health : this.playerMaxHealth * 0.7)
+    );
   }
 
   /** EMP Blast: freeze every live hostile inside `radius` for `duration`. */
@@ -2387,6 +2409,7 @@ export class CombatManager {
       f.active = true;
       f.rest = false;
       f.age = 0;
+      f.dissolve = 0;
       f.life = FRAGMENT_LIFE;
       f.baseScale = 0.55 + Math.random() * 0.8;
       f.mesh.visible = true;
@@ -2459,11 +2482,18 @@ export class CombatManager {
         }
       }
 
-      const remaining = f.life - f.age;
-      if (remaining < 0.6) {
-        f.mesh.scale.setScalar(f.baseScale * Math.max(0.001, remaining / 0.6));
+      // Once it lands the shard disintegrates: it sinks into the terrain and
+      // shrinks out instead of lying there until the pool reclaims it.
+      if (f.rest) {
+        f.dissolve += delta;
+        f.mesh.position.y -= delta * 0.8;
+        f.mesh.rotation.x += f.spin.x * delta * 0.15;
       }
-      if (remaining <= 0) {
+      const remaining = f.life - f.age;
+      const burned = f.rest ? Math.max(0, 1 - f.dissolve / FRAGMENT_DISSOLVE_TIME) : 1;
+      const fading = remaining < 0.6 ? Math.max(0, remaining / 0.6) : 1;
+      f.mesh.scale.setScalar(Math.max(0.001, f.baseScale * burned * fading));
+      if (remaining <= 0 || (f.rest && f.dissolve >= FRAGMENT_DISSOLVE_TIME)) {
         f.active = false;
         f.mesh.visible = false;
       }
@@ -2525,7 +2555,7 @@ export class CombatManager {
       position: spawnPos,
       velocity: boltVel,
       isEnemy: true,
-      damage: Math.round(20 * this.difficulty * damageScale),
+      damage: Math.round(18 * this.difficulty * damageScale),
       life: 2.5,
       source: enemyPos.clone()
     });
@@ -3133,9 +3163,18 @@ export class CombatManager {
       const shotPoint = enemy.aiOpticsDamage > 0
         ? player.clone()
         : this._solveEnemyLead(enemy, player, playerPhysics.velocity);
-      const spread = archetype.spread
-        * (vulnerable ? 0.85 : 1)
-        * (enemy.aiOpticsDamage > 0 ? 2.4 : 1);
+      // Aim quality: a pilot who is manoeuvring is harder to lead, so a burst
+      // walks off target exactly when the player is flying well and lands true
+      // when they hold a straight line. The slip is metres at the target, scaled
+      // by the target's lateral speed, so a jink reads as a miss the pilot
+      // earned rather than a coin flip the AI lost.
+      const lateral = Math.hypot(playerPhysics.velocity.x, playerPhysics.velocity.z);
+      const manoeuvre = Math.min(1, lateral / 55);
+      const slip = (1.6 + manoeuvre * 6.4) * (0.55 + Math.random() * 0.9);
+      shotPoint.x += (Math.random() - 0.5) * slip;
+      shotPoint.y += (Math.random() - 0.5) * slip * 0.6;
+      shotPoint.z += (Math.random() - 0.5) * slip;
+      const spread = archetype.spread * (enemy.aiOpticsDamage > 0 ? 2.4 : 1);
       this._fireEnemyLaser(enemy.position, shotPoint, {
         spread,
         damageScale: archetype.damage,
@@ -3147,7 +3186,7 @@ export class CombatManager {
         const base = 2.1 + Math.random() * 1.3;
         enemy.fireCooldown = Math.max(
           0.8,
-          (base / this.difficulty) * archetype.cooldown * (vulnerable ? 0.7 : 1)
+          (base / this.difficulty) * archetype.cooldown * (vulnerable ? 0.85 : 1)
         );
       }
       return;
@@ -3155,8 +3194,12 @@ export class CombatManager {
 
     enemy.fireCooldown -= delta;
     if (enemy.fireCooldown > 0) return;
-    enemy.burstRemaining = archetype.burst + (vulnerable ? 1 : 0);
-    enemy.burstTimer = 0;
+    enemy.burstRemaining = archetype.burst;
+    // Reaction window: the squad has to hold its line on the target for a beat
+    // before the first bolt leaves, which is the time a pilot needs to break the
+    // shot. Without it a burst simply appeared from nowhere the instant two
+    // hostiles happened to be aligned.
+    enemy.burstTimer = 0.32 + Math.random() * 0.26;
   }
 
   // ------------------------------------------------------------

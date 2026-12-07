@@ -14,16 +14,52 @@ const DEFAULT_HULL = 1000;
 const MAX_HIT_DAMAGE = 120;
 const DROP_ALTITUDE = 320;
 const CACHE_TYPES = new Set(['shield', 'overclock', 'ammo']);
+// A room of two to four pilots is the normal classroom match, and there a first
+// kill would end the game and park everyone else on the spectator camera. Those
+// rooms get a second drop instead: one extra life, a short wait, and re-entry
+// inside the current ring at reduced hull. The collapse still guarantees an end,
+// so the extra life buys a fight, not a stalemate.
+const RESPAWN_MAX_PILOTS = 4;
+const RESPAWN_DELAY_MS = 8000;
+const RESPAWN_HULL_FACTOR = 0.7;
+const RESPAWN_LIVES = 2;
+// Supply drops are the reason to move somewhere specific: the shrinking ring
+// says "leave", a drop says "go there". Positions are drawn inside the live
+// ring at the moment of the drop, so the crate is always reachable.
+const SUPPLY_DROP_FRACTIONS = [0.25, 0.55, 0.8];
+const SUPPLY_DROP_TYPES = ['shield', 'overclock', 'ammo'];
 
-// Phase windows in seconds. Radius is a fraction of the arena's play radius;
-// the ring centre eases toward `finalX/finalZ` over the same timeline. The
-// collapse lands on 240 m / 120 m / 35 m for a 390 m arena at 4:30.
+// Phase windows in seconds for a full 32-pilot room. Radius is a fraction of the
+// arena's play radius; the ring centre eases toward `finalX/finalZ` over the same
+// timeline. The collapse lands on 240 m / 120 m / 35 m for a 390 m arena at 4:30.
 const ZONE_PHASES = [
   { key: 'STABLE', start: 0, end: 20, from: 1, to: 1, dps: 4 },
   { key: 'COLLAPSE I', start: 20, end: 120, from: 1, to: 0.6154, dps: 4 },
   { key: 'COLLAPSE II', start: 120, end: 210, from: 0.6154, to: 0.3077, dps: 9 },
   { key: 'FINAL VORTEX', start: 210, end: 270, from: 0.3077, to: 0.0897, dps: 15 },
 ];
+
+// The 4:30 timeline is paced for a full map. A classroom room of three pilots
+// would spend its first minute in empty sky, so the same shape is compressed
+// for small lobbies: a 1v1 resolves in about two minutes and the last ring still
+// arrives before anyone loses interest. Radius fractions are untouched, only the
+// clock changes, so the zone geometry is identical at every size.
+const ZONE_LENGTH_BY_PILOTS = [
+  { max: 4, factor: 0.5 },
+  { max: 8, factor: 0.7 },
+  { max: 16, factor: 0.85 },
+  { max: Infinity, factor: 1 },
+];
+
+function zonePhasesFor(pilotCount) {
+  const factor = ZONE_LENGTH_BY_PILOTS.find((entry) => pilotCount <= entry.max)?.factor ?? 1;
+  if (factor === 1) return ZONE_PHASES;
+  return ZONE_PHASES.map((phase) => ({
+    ...phase,
+    start: Math.round(phase.start * factor),
+    end: Math.round(phase.end * factor),
+  }));
+}
 
 function cleanText(value, max = 16) {
   if (typeof value !== 'string') return '';
@@ -52,9 +88,10 @@ export function makeRoomCode(taken = () => false) {
 }
 
 function zoneAt(room, now = Date.now()) {
+  const phases = room.zonePhases ?? ZONE_PHASES;
   const elapsed = Math.max(0, (now - room.startedAt) / 1000);
-  let phase = ZONE_PHASES[ZONE_PHASES.length - 1];
-  for (const candidate of ZONE_PHASES) {
+  let phase = phases[phases.length - 1];
+  for (const candidate of phases) {
     if (elapsed < candidate.end) {
       phase = candidate;
       break;
@@ -63,8 +100,8 @@ function zoneAt(room, now = Date.now()) {
   const span = Math.max(0.001, phase.end - phase.start);
   const progress = Math.min(1, Math.max(0, (elapsed - phase.start) / span));
   const radiusFactor = phase.from + (phase.to - phase.from) * progress;
-  const centerProgress = Math.min(1, Math.max(0, elapsed / ZONE_PHASES[ZONE_PHASES.length - 1].end));
-  const finalRadius = room.arenaRadius * ZONE_PHASES[ZONE_PHASES.length - 1].to;
+  const centerProgress = Math.min(1, Math.max(0, elapsed / phases[phases.length - 1].end));
+  const finalRadius = room.arenaRadius * phases[phases.length - 1].to;
   return {
     radius: Math.max(finalRadius, room.arenaRadius * radiusFactor),
     cx: room.finalX * centerProgress,
@@ -105,6 +142,11 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       health: Math.max(0, Math.round(player.health)),
       maxHealth: player.maxHealth,
       kills: player.kills,
+      wins: player.wins,
+      lives: player.lives,
+      respawnIn: player.alive || !player.respawnAt
+        ? 0
+        : Math.max(0, Math.ceil((player.respawnAt - Date.now()) / 1000)),
       isHost: player.id === player.room.hostId,
     };
   }
@@ -147,14 +189,27 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     return [...room.players.values()].filter((player) => player.alive);
   }
 
+  /** Pilots whose second drop is still in the air — they are still in the match. */
+  function awaitingRespawn(room) {
+    let count = 0;
+    for (const player of room.players.values()) {
+      if (!player.alive && player.respawnAt && !player.gone) count += 1;
+    }
+    return count;
+  }
+
   function finishMatch(room, at) {
     if (room.state !== 'playing') return;
     const survivors = livePlayers(room);
-    // A kill is not a match end while two or more pilots are still transmitting.
-    if (survivors.length > 1) return;
+    // A kill is not a match end while two or more pilots are still transmitting,
+    // and a pilot waiting on their second drop has not left the match yet: with
+    // one survivor and one pending re-entry the round must keep going.
+    if (survivors.length + awaitingRespawn(room) > 1) return;
+    if (survivors.length === 0 && awaitingRespawn(room) > 0) return;
     room.state = 'ended';
     room.endedAt = at;
     const winner = survivors[0] ?? null;
+    if (winner) winner.wins += 1;
     const standings = [...room.players.values()]
       .sort((a, b) => (Number(b.alive) - Number(a.alive)) || (b.kills - a.kills))
       .map(publicPlayer);
@@ -174,6 +229,8 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       player.alive = true;
       player.health = player.maxHealth;
       player.kills = 0;
+      player.lives = 1;
+      player.respawnAt = 0;
     }
     broadcast(room, { type: 'lobby', room: publicRoom(room) });
   }
@@ -186,6 +243,12 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     const killer = attackerId ? room.players.get(attackerId) : null;
     if (killer && killer !== victim && killer.alive) killer.kills += 1;
 
+    const secondChance = room.respawns && victim.lives > 1 && !victim.gone;
+    if (secondChance) {
+      victim.lives -= 1;
+      victim.respawnAt = at + RESPAWN_DELAY_MS;
+    }
+
     broadcast(room, {
       type: 'eliminated',
       victimId: victim.id,
@@ -194,9 +257,53 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       killerCallsign: killer && killer !== victim ? killer.callsign : null,
       weapon,
       remaining: livePlayers(room).length,
+      respawnIn: secondChance ? RESPAWN_DELAY_MS / 1000 : 0,
+      livesLeft: victim.lives,
       elapsed: Math.max(0, (at - room.startedAt) / 1000),
     });
 
+    finishMatch(room, at);
+  }
+
+  /** Second drop: back into the air inside the live ring, at reduced hull. */
+  function respawnPlayer(room, player, at) {
+    const zone = zoneAt(room, at);
+    const angle = Math.random() * Math.PI * 2;
+    const distance = Math.random() * zone.radius * 0.5;
+    const x = zone.cx + Math.cos(angle) * distance;
+    const z = zone.cz + Math.sin(angle) * distance;
+    player.alive = true;
+    player.health = Math.max(1, Math.round(player.maxHealth * RESPAWN_HULL_FACTOR));
+    player.respawnAt = 0;
+    player.x = x;
+    player.y = DROP_ALTITUDE;
+    player.z = z;
+    player.yaw = Math.atan2(-x, -z);
+    player.pitch = -0.5;
+    player.roll = 0;
+    player.vx = 0;
+    player.vy = -24;
+    player.vz = 0;
+    player.spawn = { x, y: player.y, z, yaw: player.yaw };
+    player.lastStateAt = at;
+
+    broadcast(room, {
+      type: 'respawn',
+      playerId: player.id,
+      callsign: player.callsign,
+      x,
+      y: player.y,
+      z,
+      yaw: player.yaw,
+      health: player.health,
+      maxHealth: player.maxHealth,
+      lives: player.lives,
+      remaining: livePlayers(room).length,
+      elapsed: Math.max(0, (at - room.startedAt) / 1000),
+    });
+
+    // Everyone else may already be permanently out, in which case this pilot has
+    // just won by being the last one still coming back.
     finishMatch(room, at);
   }
 
@@ -241,6 +348,10 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       health: hull,
       alive: false,
       kills: 0,
+      wins: 0,
+      lives: 1,
+      respawnAt: 0,
+      gone: false,
       x: 0,
       y: DROP_ALTITUDE,
       z: 0,
@@ -267,6 +378,18 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     room.lastZoneAt = at;
     room.lastSnapshotAt = at;
     const roster = [...room.players.values()];
+    room.respawns = roster.length <= RESPAWN_MAX_PILOTS;
+    room.zonePhases = zonePhasesFor(roster.length);
+    const dropCount = roster.length <= 4 ? 2 : SUPPLY_DROP_FRACTIONS.length;
+    const matchLength = room.zonePhases[room.zonePhases.length - 1].end;
+    room.drops = SUPPLY_DROP_FRACTIONS.slice(0, dropCount).map((fraction, index) => ({
+      id: `drop-${room.matchId}-${index}`,
+      at: Math.round(matchLength * fraction),
+      kind: SUPPLY_DROP_TYPES[index % SUPPLY_DROP_TYPES.length],
+      announced: false,
+      x: 0,
+      z: 0,
+    }));
     const startRadius = room.arenaRadius * 0.9;
     const spawnRadius = Math.min(220, startRadius * 0.46);
     const baseAngle = Math.random() * Math.PI * 2;
@@ -288,6 +411,9 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       player.health = player.maxHealth;
       player.alive = true;
       player.kills = 0;
+      player.lives = room.respawns ? RESPAWN_LIVES : 1;
+      player.respawnAt = 0;
+      player.gone = false;
       player.spawn = { x, y: player.y, z, yaw };
       player.lastStateAt = at;
     });
@@ -327,6 +453,9 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       pickedCaches: new Set(),
       lastZoneAt: 0,
       lastSnapshotAt: 0,
+      respawns: false,
+      zonePhases: ZONE_PHASES,
+      drops: [],
     };
     rooms.set(code, room);
     return joinExistingRoom(connection, payload, room);
@@ -384,7 +513,17 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     }
 
     if (room.state === 'playing') {
-      if (player.alive) eliminate(room, player, null, 'DISCONNECT', now());
+      // A pilot who left the room keeps no life to come back to. If they were
+      // already waiting on a second drop, their seat is now permanently empty,
+      // so the round has to be resolved here — nothing else will.
+      player.gone = true;
+      const at = now();
+      if (player.alive) {
+        eliminate(room, player, null, 'DISCONNECT', at);
+      } else {
+        player.respawnAt = 0;
+        finishMatch(room, at);
+      }
     } else if (room.state === 'lobby') {
       broadcast(room, { type: 'lobby', room: publicRoom(room) });
     }
@@ -516,6 +655,33 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       if (at - room.lastZoneAt >= ZONE_TICK_MS) {
         room.lastZoneAt = at;
         applyZoneDamage(room, at);
+      }
+      if (room.state !== 'playing') continue;
+      for (const player of room.players.values()) {
+        if (player.alive || !player.respawnAt || player.gone) continue;
+        if (at >= player.respawnAt) respawnPlayer(room, player, at);
+      }
+      if (room.state !== 'playing') continue;
+      const elapsed = (at - room.startedAt) / 1000;
+      for (const drop of room.drops) {
+        if (drop.announced || elapsed < drop.at) continue;
+        const zone = zoneAt(room, at);
+        const angle = Math.random() * Math.PI * 2;
+        // sqrt keeps the point uniformly spread over the disc instead of
+        // clustering on the centre.
+        const distance = Math.sqrt(Math.random()) * zone.radius * 0.7;
+        drop.announced = true;
+        drop.x = zone.cx + Math.cos(angle) * distance;
+        drop.z = zone.cz + Math.sin(angle) * distance;
+        broadcast(room, {
+          type: 'supplyDrop',
+          id: drop.id,
+          kind: drop.kind,
+          x: drop.x,
+          z: drop.z,
+          remaining: livePlayers(room).length,
+          elapsed,
+        });
       }
       if (at - room.lastSnapshotAt >= snapshotInterval(room)) {
         room.lastSnapshotAt = at;

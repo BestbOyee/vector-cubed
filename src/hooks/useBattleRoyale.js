@@ -19,6 +19,8 @@ const EMPTY_LIVE = {
   nextChangeIn: 0,
   elapsed: 0,
   localAlive: true,
+  respawnIn: 0,
+  lives: 0,
 };
 
 /**
@@ -40,6 +42,7 @@ export function useBattleRoyale() {
   const [localEliminated, setLocalEliminated] = useState(false);
   const [matchEnd, setMatchEnd] = useState(null);
   const [notice, setNotice] = useState(null);
+  const [supplyDrop, setSupplyDrop] = useState(null);
   const lastLiveAt = useRef(0);
   const noticeSeq = useRef(0);
 
@@ -66,6 +69,7 @@ export function useBattleRoyale() {
         setMatchEnd(null);
         setFeed([]);
         setNotice(null);
+        setSupplyDrop(null);
         setError(null);
       } else if (message.type === 'snapshot') {
         const now = performance.now();
@@ -86,6 +90,8 @@ export function useBattleRoyale() {
           nextChangeIn: message.zone.nextChangeIn,
           elapsed: message.elapsed,
           localAlive: Boolean(self?.alive),
+          respawnIn: self?.respawnIn ?? 0,
+          lives: self?.lives ?? 0,
         });
       } else if (message.type === 'pickup') {
         const id = ++noticeSeq.current;
@@ -104,6 +110,8 @@ export function useBattleRoyale() {
         setTimeout(() => {
           setNotice((previous) => (previous?.id === id ? null : previous));
         }, 3500);
+        // Claiming the crate is what the banner was pointing at; drop it now.
+        setSupplyDrop((previous) => (previous?.id === message.cacheId ? null : previous));
       } else if (message.type === 'eliminated') {
         if (message.victimId === client.selfId) setLocalEliminated(true);
         pushFeed({
@@ -115,6 +123,51 @@ export function useBattleRoyale() {
           selfDeath: message.victimId === client.selfId,
         });
         setLive((previous) => ({ ...previous, alive: message.remaining }));
+      } else if (message.type === 'supplyDrop') {
+        const entry = {
+          id: message.id,
+          kind: message.kind,
+          label: cacheLabel(message.kind),
+          x: message.x,
+          z: message.z,
+        };
+        setSupplyDrop(entry);
+        pushFeed({
+          id: `drop-${message.id}`,
+          killer: 'CARRIER',
+          victim: `${cacheLabel(message.kind).toUpperCase()} DROP`,
+          weapon: 'SUPPLY',
+          selfKill: false,
+          selfDeath: false,
+        });
+        setTimeout(() => {
+          setSupplyDrop((previous) => (previous?.id === entry.id ? null : previous));
+        }, 8000);
+      } else if (message.type === 'respawn') {
+        if (message.playerId === client.selfId) {
+          setLocalEliminated(false);
+          const id = ++noticeSeq.current;
+          setNotice({
+            id,
+            label: 'SECOND DROP',
+            detail: `Re-entering the ring · ${Math.round(message.health)}/${message.maxHealth} hull`,
+            callsign: message.callsign,
+            self: true,
+            cacheType: 'respawn',
+          });
+          setTimeout(() => {
+            setNotice((previous) => (previous?.id === id ? null : previous));
+          }, 3500);
+        } else {
+          pushFeed({
+            id: `respawn-${message.playerId}-${Date.now()}`,
+            killer: 'DROPSHIP',
+            victim: message.callsign,
+            weapon: 'RE-ENTRY',
+            selfKill: false,
+            selfDeath: false,
+          });
+        }
       } else if (message.type === 'matchEnd') {
         setMatchEnd(message);
         setRoom(message.room);
@@ -169,6 +222,7 @@ export function useBattleRoyale() {
     setMatchEnd(null);
     setFeed([]);
     setNotice(null);
+    setSupplyDrop(null);
     setLocalEliminated(false);
     setStatus((previous) => (previous === 'ended' ? 'lobby' : previous));
   }, []);
@@ -186,6 +240,7 @@ export function useBattleRoyale() {
     setLocalEliminated(false);
     setMatchEnd(null);
     setNotice(null);
+    setSupplyDrop(null);
     setError(null);
   }, []);
 
@@ -201,6 +256,7 @@ export function useBattleRoyale() {
     localEliminated,
     matchEnd,
     notice,
+    supplyDrop,
     isHost: Boolean(room && selfId === room.hostId),
     createRoom,
     joinRoom,

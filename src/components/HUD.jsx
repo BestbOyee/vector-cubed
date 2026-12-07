@@ -402,6 +402,15 @@ export default function HUD({
         </div>
       )}
 
+      {brActive && battleRoyale?.supplyDrop && (
+        <div className="pointer-events-none fixed left-1/2 top-24 z-30 -translate-x-1/2 rounded-lg border border-amber-400/40 bg-slate-950/85 px-4 py-2 text-center font-mono uppercase tracking-[0.14em] shadow-[0_0_24px_rgba(251,191,36,0.15)] backdrop-blur-sm">
+          <div className="text-[9px] font-black text-amber-300">Supply drop inbound</div>
+          <div className="mt-0.5 text-[8px] text-slate-400">
+            {battleRoyale.supplyDrop.label} · follow the amber column inside the ring
+          </div>
+        </div>
+      )}
+
       {brActive && battleRoyale?.feed?.length > 0 && (
         <div className="pointer-events-none fixed bottom-4 left-4 z-20 w-[min(310px,42vw)] space-y-1">
           {battleRoyale.feed.map((entry) => (
@@ -435,9 +444,15 @@ export default function HUD({
             <div className="font-mono text-base font-black uppercase tracking-[0.22em] text-red-400">
               Airframe Destroyed
             </div>
-            <div className="mt-1 font-mono text-[9px] uppercase tracking-[0.18em] text-slate-400">
-              Spectating {telemetry.spectator?.callsign ?? 'surviving pilot'}
-            </div>
+            {brLive?.respawnIn > 0 ? (
+              <div className="mt-1 font-mono text-[9px] uppercase tracking-[0.18em] text-cyan-300">
+                Second drop in {brLive.respawnIn}s · {brLive.lives > 1 ? `${brLive.lives} lives` : 'last life'}
+              </div>
+            ) : (
+              <div className="mt-1 font-mono text-[9px] uppercase tracking-[0.18em] text-slate-400">
+                Spectating {telemetry.spectator?.callsign ?? 'surviving pilot'}
+              </div>
+            )}
             <div className="my-3 grid grid-cols-2 gap-3 border-y border-slate-800/80 py-2">
               <div>
                 <div className="hud-label">Pilots Alive</div>
@@ -453,7 +468,9 @@ export default function HUD({
               </div>
             </div>
             <div className="font-mono text-[8px] uppercase tracking-[0.18em] text-slate-500">
-              <b className="text-slate-300">← / →</b> cycle pilots · match continues until one remains
+              {brLive?.respawnIn > 0
+                ? 're-entry is free — fly the dive, hull comes back at 70%'
+                : '← / → cycle pilots · match continues until one remains'}
             </div>
           </div>
         </div>

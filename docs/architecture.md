@@ -147,7 +147,7 @@ stylesheet (13.5 kB gzip; the exact size moves with what Tailwind scans).
 | Flight assists | ✅ | STAB/ACRO on `G` (auto-level default, ACRO holds attitude). Altitude hold was removed 2026-12-06: it fought the stick and duplicated a throttle skill |
 | Game loop | ✅ | Five-level campaign per arena (2–3 waves of 3–5, extraction at the (0,0) beacon, Dreadnought finale), endless survival, three-hull runs |
 | Campaign route | ✅ | Home renders the ten operations in chapter order (not `MAPS` order) across three acts. Each arena after Verdant requires the previous operation at 5/5; DEV and a save that already has progress on that arena bypass the gate. Locked nodes are disabled and the shell rejects locked selections |
-| Sky Collapse (Battle Royale) | ✅ Browser-hosted rooms | Up to 32 pilots join by five-character room code, dive from 320 m, one life, a 4:30 shrinking ion ring, 18 seeded nanite caches (shield/overclock/ammo), PvP laser/secondary damage, kill feed, spectator orbit with pilot cycling and last-standing payout. The host's browser owns room/clock/ring/health/cache claims and relays over a public MQTT broker on `wss` 443 (or an optional same-origin Cloudflare Worker, `server/cloudflare/`), so school Chromebooks join; clients own flight and projectile detection. The room survives the match, and the host can relaunch it |
+| Sky Collapse (Battle Royale) | ✅ Browser-hosted rooms | Up to 32 pilots join by five-character room code, dive from 320 m, one or two lives (rooms of four or fewer grant a second drop), a shrinking ion ring paced to the lobby size, 18 seeded nanite caches plus timed supply drops (shield/overclock/ammo), PvP laser/secondary damage, kill feed, spectator orbit with pilot cycling and last-standing payout. The host's browser owns room/clock/ring/health/cache claims and relays over a public MQTT broker on `wss` 443 (or an optional same-origin Cloudflare Worker, `server/cloudflare/`), so school Chromebooks join; clients own flight and projectile detection. The room survives the match, and the host can relaunch it |
 | Narrative | ✅ Complete | Cast, chapter dossiers, dialogue scripts, the priority-FIFO `TransmissionQueue` and a per-mission `NarrativeDirector`; the radio strip and synthesized squelch are live, mission triggers (launch, wave clear, boss spawn/enrage/defeat, extraction) and reactive barks fire, and the level-5 plate names the arena's Dreadnought. Campaign launches open a pre-mission dossier with DEPLOY/ABORT, and the INTEL tab shows operation debriefs, personnel files and intercepts unlocked by persisted arena clears |
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
 | Accounts & sync | ✅ Optional | Username/password JWT auth on a companion Express/SQLite server; local-first profile, guest backup, 5 s debounced cloud saves plus run-end/beforeunload flushes; a local-only `DEV` / `DEV` test account bypasses the server entirely |
@@ -1239,6 +1239,26 @@ and broadcasts the claim; `applyNaniteCache` applies shield `+300`, an immediate
 full magazine plus two secondary rounds. A cache is hidden locally on claim and removed for every
 other pilot by the broadcast. This is a casual trust model: the client detects contact, the room
 authority owns the one-shot claim and shield result.
+
+**Second drops.** A first kill used to end a two-pilot room and park the loser on the spectator
+camera. When a match starts with four or fewer pilots, every pilot gets `RESPAWN_LIVES` (two). An
+elimination spends one, announces `respawnIn: 8`, and skips `finishMatch` — a pending second drop
+still counts as being in the match. Eight seconds later the room revives the pilot 70 % hull, 320 m
+up, inside the live ring (`Math.sqrt(random) * radius * 0.7` keeps the entry point evenly spread), and
+broadcasts `respawn`; the flight loop clears `isPlayerDead` via `CombatManager.revivePlayer` and snaps
+the physics body to the announced point so the next state packet does not drag everyone's copy of that
+pilot across the map. Leaving the room sets `gone`, so a forfeit is never re-dropped. A 20-pilot room
+keeps the single life.
+
+**Zone pacing.** `ZONE_PHASES` is the 32-pilot timeline; `zonePhasesFor(pilotCount)` scales every
+window by 0.5 (≤4 pilots), 0.7 (≤8), 0.85 (≤16) or 1.0, leaving the radius fractions untouched. A duel
+therefore resolves in 2:15 with the final vortex at 35 m, while a full room still takes 4:30.
+
+**Supply drops.** At 25 %, 55 % and 80 % of the match (two drops for rooms of four or fewer) the room
+announces `supplyDrop` with a position drawn inside the live ring. Every client builds that crate
+locally with `LootManager.spawnDrop` — same geometry pool as a seeded cache, scaled 1.4× — and the
+claim is the existing `pickup` message, so a drop costs one small packet rather than a second loot
+system. The HUD shows an amber banner until it is claimed or 8 s pass; the feed logs the deployment.
 
 **Client.** `BattleRoyaleClient` keeps one relay session across the home→session transition;
 `useBattleRoyale` subscribes for lobby/room/zone/feed/result state. `useWorld` builds `RingZone` and
