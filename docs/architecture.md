@@ -1182,8 +1182,15 @@ relay: a network that allows only the third opens a room in 6–7 s instead of 2
 
 Because a managed Chromebook has no devtools, `src/network/relayCheck.js` answers "can this device
 reach a relay at all?" from the lobby: it opens each broker, subscribes a private `vc3probe/…` topic,
-publishes one message and reports the round trip, or `blocked`/`no answer`. That distinguishes a
-filtered network from a wrong room code. A school Chromebook reported 1 of 3 reachable (only
+publishes one message and reports the round trip, or the failure detail: the WebSocket close code or
+`send failed`, plus whether a plain HTTPS request to the same host answered at all. That is what tells
+a filtered network (nothing answers) apart from a browser, extension or firewall refusing the
+WebSocket upgrade (HTTPS answers, socket closes) — the distinction that matters when one device in a
+house fails 0/5 while another passes. A MacBook reporting 0/5 was traced this way on 2026-12-07:
+all five brokers answered from the same machine over `wss`, so the block was local to that browser.
+`MqttRelay` therefore negotiates the `mqtt` subprotocol but retries once without it on a fast
+rejection, defers the CONNECT packet a tick instead of sending inside `onopen`, and retries a failed
+write — Safari closes the socket when a write races the open, which fails every broker identically. A school Chromebook reported 1 of 3 reachable (only
 `test.mosquitto.org:8081`, with Shiftr and HiveMQ blocked), which is why the list now carries two
 independent relays on port 443. Probed on 2026-12-07 with two clients and 98 messages at 12.5 Hz:
 coreflux 98/98 at ~245 ms, Mosquitto 98/98, connectmq 88/98; EMQX 8084 dropped half, `tyckr.io`

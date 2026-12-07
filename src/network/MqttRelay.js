@@ -88,6 +88,11 @@ export class MqttRelay {
     this.attempt = 0;
     this.wanted = false;
     this.ready = false;
+    // Subprotocol actually negotiated. Safari fails the whole socket when the
+    // broker answers a requested subprotocol with a different one, where Chrome
+    // shrugs and carries on, so the first connect may fall back to none.
+    this.subprotocol = 'mqtt';
+    this.lastError = '';
   }
 
   /** Resolve once CONNACK succeeds; rejects when the broker cannot be reached. */
@@ -95,6 +100,7 @@ export class MqttRelay {
     this.wanted = true;
     return new Promise((resolve, reject) => {
       let settled = false;
+      const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
       const finish = (fn, value) => {
         if (settled) return;
         settled = true;
@@ -105,20 +111,37 @@ export class MqttRelay {
         this._destroySocket();
         finish(reject, new Error('CONNECT_TIMEOUT'));
       }, timeoutMs);
-      this._open().then(
-        () => finish(resolve),
-        (error) => finish(reject, error)
-      );
+      const attempt = (subprotocol) => {
+        this._open(subprotocol).then(
+          () => {
+            this.subprotocol = subprotocol;
+            finish(resolve);
+          },
+          (error) => {
+            const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+            // A fast rejection is a refused handshake, not a blocked network: try
+            // once without asking for a subprotocol before giving up.
+            if (!settled && subprotocol && now - started < 2500) {
+              this._destroySocket();
+              attempt(null);
+              return;
+            }
+            finish(reject, error);
+          }
+        );
+      };
+      attempt(this.subprotocol);
     });
   }
 
-  _open() {
+  _open(subprotocol = 'mqtt') {
     return new Promise((resolve, reject) => {
       let socket;
       try {
-        socket = new WebSocket(this.url, 'mqtt');
-      } catch {
-        reject(new Error('CONNECT_FAILED'));
+        socket = subprotocol ? new WebSocket(this.url, subprotocol) : new WebSocket(this.url);
+      } catch (error) {
+        this.lastError = error?.message ?? 'constructor threw';
+        reject(new Error(`CONNECT_FAILED ${this.lastError}`));
         return;
       }
       socket.binaryType = 'arraybuffer';
@@ -132,7 +155,21 @@ export class MqttRelay {
       };
 
       socket.onopen = () => {
-        socket.send(this._connectPacket());
+        // Safari can still report OPEN while the underlying stream is not ready
+        // to write, and throwing inside `onopen` kills the socket without a
+        // CONNACK. Defer the CONNECT packet a tick and retry it on failure; every
+        // broker fails identically when this path throws.
+        const packet = this._connectPacket();
+        const flush = (retries) => {
+          if (this.socket !== socket) return;
+          try {
+            socket.send(packet);
+          } catch (error) {
+            this.lastError = error?.message ?? 'send failed';
+            if (retries > 0) setTimeout(() => flush(retries - 1), 60);
+          }
+        };
+        setTimeout(() => flush(3), 0);
       };
       socket.onmessage = (event) => {
         const data = event.data;
@@ -157,13 +194,15 @@ export class MqttRelay {
         });
       };
       socket.onerror = () => {
-        finish(reject, new Error('CONNECT_FAILED'));
+        this.lastError = this.lastError || 'socket error';
+        finish(reject, new Error(`CONNECT_FAILED ${this.lastError}`));
       };
-      socket.onclose = () => {
+      socket.onclose = (event) => {
         clearInterval(this.pingTimer);
         this.pingTimer = null;
         this.ready = false;
-        finish(reject, new Error('CONNECT_FAILED'));
+        this.lastError = `closed ${event?.code ?? 0}${event?.reason ? ` ${event.reason}` : ''}`;
+        finish(reject, new Error(`CONNECT_FAILED ${this.lastError}`));
         if (!this.wanted) return;
         this._scheduleReconnect();
       };
@@ -194,11 +233,14 @@ export class MqttRelay {
   }
 
   _send(packet) {
-    if (this.socket && this.socket.readyState === 1) {
+    if (!this.socket || this.socket.readyState !== 1) return false;
+    try {
       this.socket.send(packet);
       return true;
+    } catch (error) {
+      this.lastError = error?.message ?? 'send failed';
+      return false;
     }
-    return false;
   }
 
   _append(chunk) {
@@ -284,7 +326,7 @@ export class MqttRelay {
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       if (!this.wanted) return;
-      this._open().then(
+      this._open(this.subprotocol).then(
         () => {
           for (const topic of this.topics.keys()) this.subscribe(topic);
         },

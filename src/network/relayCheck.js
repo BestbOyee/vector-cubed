@@ -28,6 +28,32 @@ export function relayLabel(target) {
   }
 }
 
+/**
+ * Does this device reach the broker's host over plain HTTPS at all? Separating
+ * that from the WebSocket upgrade is what tells a blocked network apart from a
+ * browser or extension refusing the socket (Safari is stricter than Chrome).
+ * A WS-only port may close a bare GET, so "no answer" means inconclusive, not
+ * unreachable.
+ */
+async function webReach(target, timeoutMs = 2500) {
+  let origin;
+  try {
+    origin = new URL(target.url).origin;
+  } catch {
+    return 'unknown';
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    await fetch(`${origin}/`, { mode: 'no-cors', cache: 'no-store', signal: controller.signal });
+    return 'answered';
+  } catch {
+    return 'no answer';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function probeRelay(target, { timeoutMs = PROBE_TIMEOUT_MS } = {}) {
   const relay = new MqttRelay({
     url: target.url,
@@ -48,11 +74,14 @@ export async function probeRelay(target, { timeoutMs = PROBE_TIMEOUT_MS } = {}) 
     await relay.connect(timeoutMs);
   } catch (error) {
     relay.close();
+    const message = String(error?.message ?? '');
+    const web = await webReach(target);
     return {
       id: target.url,
       label,
       ok: false,
-      reason: error?.message === 'CONNECT_TIMEOUT' ? 'no answer' : 'blocked',
+      reason: message === 'CONNECT_TIMEOUT' ? 'socket timeout' : message.replace(/^CONNECT_FAILED\s*/, '') || 'socket rejected',
+      web,
     };
   }
   const connectMs = Math.round(performance.now() - started);
@@ -71,6 +100,7 @@ export async function probeRelay(target, { timeoutMs = PROBE_TIMEOUT_MS } = {}) 
     label,
     ok: true,
     connectMs,
+    protocol: relay.subprotocol ?? 'mqtt',
     rtt: echoedAt ? Math.round(echoedAt - publishedAt) : null,
   };
 }

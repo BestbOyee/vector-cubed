@@ -426,16 +426,17 @@ export default function HUD({
         <div
           className="pointer-events-none fixed inset-0 z-10"
           style={{
-            opacity: Math.min(0.5, Math.max(0, (Number(telemetry.altitude) - 120) / 330) * 0.5),
+            opacity: Math.min(0.75, Math.max(0, (Number(telemetry.altitude) - 120) / 330) * 0.75),
+            // Plain gradient on purpose: screen blending sat under the canvas and
+            // never showed, so the re-entry glow has to paint over it.
             background:
-              'radial-gradient(ellipse at 50% 50%, rgba(0,0,0,0) 36%, rgba(249,115,22,0.28) 66%, rgba(239,68,68,0.55) 100%)',
-            mixBlendMode: 'screen',
+              'radial-gradient(ellipse at 50% 50%, rgba(249,115,22,0) 32%, rgba(249,115,22,0.35) 64%, rgba(239,68,68,0.62) 100%)',
           }}
         />
       )}
 
       {brActive && !brEliminated && Number(telemetry.altitude) > 300 && (brLive?.elapsed ?? 0) < 20 && (
-        <div className="pointer-events-none fixed left-1/2 top-[196px] z-20 -translate-x-1/2 font-mono text-[8px] font-black uppercase tracking-[0.22em] text-cyan-300/90">
+        <div className="pointer-events-none fixed left-1/2 top-[196px] z-20 -translate-x-1/2 rounded-md border border-cyan-400/30 bg-slate-950/70 px-3 py-1 text-center font-mono text-[9px] font-black uppercase tracking-[0.2em] text-cyan-200 shadow-[0_0_18px_rgba(2,6,23,0.6)]">
           Orbital insertion · {Math.round(Number(telemetry.altitude))} m · airbrake to flare
         </div>
       )}

@@ -35,7 +35,10 @@ function errorCopy(code) {
   return ERROR_COPY[code] ?? String(code).replaceAll('_', ' ');
 }
 
-function PilotRow({ pilot, selfId }) {
+function PilotRow({ pilot, selfId, live = false }) {
+  // In the lobby nobody has launched, so `alive` is false for every seat. Only
+  // treat that as eliminated once a match is actually running.
+  const ready = pilot.alive || !live;
   return (
     <div
       className={`flex items-center gap-2 rounded-lg border px-3 py-2 ${
@@ -46,7 +49,7 @@ function PilotRow({ pilot, selfId }) {
     >
       <span
         className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md border font-mono text-[10px] font-black ${
-          pilot.alive ? 'border-cyan-500/30 bg-cyan-500/10 text-cyan-300' : 'border-slate-800 text-slate-600'
+          ready ? 'border-cyan-500/30 bg-cyan-500/10 text-cyan-300' : 'border-slate-800 text-slate-600'
         }`}
       >
         {String(pilot.id).padStart(2, '0')}
@@ -69,12 +72,12 @@ function PilotRow({ pilot, selfId }) {
           )}
         </div>
         <div className="font-mono text-[8px] uppercase tracking-wider text-slate-500">
-          {pilot.alive ? `${Math.round(pilot.health)} hull` : 'Eliminated'}
+          {live && !pilot.alive ? 'Eliminated' : `${Math.round(pilot.health)} hull`}
           {pilot.kills > 0 ? ` · ${pilot.kills} kills` : ''}
           {pilot.wins > 0 ? ` · ${pilot.wins}W` : ''}
         </div>
       </div>
-      {pilot.alive ? (
+      {ready ? (
         <Radio className="h-3.5 w-3.5 text-emerald-400" />
       ) : (
         <span className="h-1.5 w-1.5 rounded-full bg-slate-700" />
@@ -292,14 +295,14 @@ export default function BattleRoyaleLobby({
                         ? result.rtt != null
                           ? `reachable · ${result.rtt} ms`
                           : 'connected, no echo'
-                        : `blocked · ${result.reason}`}
+                        : `failed · ${result.reason}${result.web ? ` · web ${result.web}` : ''}`}
                     </span>
                   </div>
                 ))}
                 <p className="pt-0.5 font-mono text-[8px] uppercase tracking-wider text-slate-600">
                   {reachable > 0
                     ? `${reachable}/${relayProbe.length} relays reachable — rooms work from this device`
-                    : 'No relay answers. This network blocks the room relay: nothing to install fixes that.'}
+                    : 'No relay answers. If another browser on this device passes, an extension, private relay or firewall is refusing cross-origin WebSockets; otherwise the network blocks the ports.'}
                 </p>
               </div>
             ) : (
@@ -415,7 +418,12 @@ export default function BattleRoyaleLobby({
               </div>
               <div className="max-h-52 space-y-1.5 overflow-y-auto pr-1">
                 {pilots.map((pilot) => (
-                  <PilotRow key={pilot.id} pilot={pilot} selfId={battleRoyale.selfId} />
+                  <PilotRow
+                    key={pilot.id}
+                    pilot={pilot}
+                    selfId={battleRoyale.selfId}
+                    live={room?.state === 'playing'}
+                  />
                 ))}
               </div>
             </div>

@@ -684,6 +684,14 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       a two-trigger Aegis director (damage stagnation or every survivor beyond 72 % radius) drops two
       hunter-killers. Salvage is itemised, a clean win awards the STRATOSPHERIC GHOST title, unsliced
       masts are radar pips, camping hulls pulse on radar, and AI fill to eight is a lobby toggle.
+- [x] Playtest fixes (2026-12-07): staged supply drops and vulture wreckage are announced as `kind`,
+      which `spawnDrop` read as `type` — the crate built with no material set and threw mid-flight, so
+      every drop crashed the frame; it now accepts either and rejects unknown crates. Lobby rows are
+      `Ready`/hull instead of `Eliminated` before launch (nobody is alive in the lobby state). The
+      relay probe reports the real failure (close code or `send failed`, plus whether plain HTTPS to
+      the host answered) instead of a generic `blocked`, and `MqttRelay` retries without the `mqtt`
+      subprotocol on a fast rejection, defers CONNECT out of `onopen`, and retries a failed write —
+      Safari closes the socket when a write races the open and every broker fails identically.
 - [x] Story-ordered campaign timeline on Launch: chapter order (Verdant → Canyon → Dust → Flooded →
       Jungle → Arctic → Volcanic → Storm → Cyber → Orbital), act dividers, threat/progress pips. Each
       later arena requires the previous operation at 5/5; DEV and existing own progress bypass the gate.

@@ -192,11 +192,15 @@ export function createLootField(scene, {
      * the relay still adjudicates the first claim of its id, so a drop costs one
      * small packet instead of a second loot system.
      */
-    spawnDrop({ id, type, tier, module, x, y, z }) {
-      if (!id || picked.has(id)) return null;
+    spawnDrop({ id, type, kind, tier, module, x, y, z }) {
+      // The room announces staged drops and vulture wreckage as `kind`; older
+      // callers used `type`. Unknown crates return null instead of building a
+      // mesh with no material set (that threw mid-flight and killed the loop).
+      const cacheType = type ?? kind;
+      if (!id || picked.has(id) || !CACHE_TYPES[cacheType]) return null;
       const cache = buildCache({
         id,
-        type,
+        type: cacheType,
         x,
         y,
         z,
