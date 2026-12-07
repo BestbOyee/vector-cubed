@@ -17,7 +17,7 @@ flight model owns everything that moves.
 
 Stack: **React 18.3 · Three.js 0.186 · Vite 5.4 · Tailwind CSS 4** (via `@tailwindcss/vite`) ·
 lucide-react icons. Plain JavaScript, JSX, no TypeScript, no test runner, no linter config.
-Production bundle is a single ~1,475 kB chunk (408 kB gzip) plus an ~83 kB
+Production bundle is a single ~1,495 kB chunk (416 kB gzip) plus an ~83 kB
 stylesheet (13.5 kB gzip; the exact size moves with what Tailwind scans).
 
 ---
@@ -62,7 +62,8 @@ stylesheet (13.5 kB gzip; the exact size moves with what Tailwind scans).
 │   │   └── LevelResultScreen.jsx # debrief: outcome, time, kills, payout, next/retry/command
 │   ├── network/
 │   │   ├── BattleRoyaleClient.js # session state, 20 Hz transforms, room events
-│   │   └── PeerRoyale.js        # host/guest WebRTC transport, host runs the room engine
+│   │   ├── RelayRoyale.js       # host/guest room transport over a public MQTT broker
+│   │   └── MqttRelay.js         # 200-line MQTT 3.1.1-over-WebSocket client (QoS 0, reconnect)
 │   ├── services/
 │   │   └── auth.js              # JWT session, cloud profile pull/push, debounced sync
 │   ├── game/
@@ -70,6 +71,7 @@ stylesheet (13.5 kB gzip; the exact size moves with what Tailwind scans).
 │   │   ├── profileDefaults.js   # shared starter profile for browser and server
 │   │   ├── devMode.js           # local-only DEV/DEV marker + all-content test profile
 │   │   ├── settings.js          # persisted settings, presets, key binding model
+│   │   ├── quality.js           # device-detected preset + adaptive resolution governor
 │   │   ├── upgrades.js          # garage module data/costs, applyUpgrades, paint jobs
 │   │   ├── secondaryWeapons.js  # MICRO/EMP/FLAK gameplay stats + garage display copy
 │   │   ├── AbilityManager.js    # per-airframe special ability on F
@@ -143,12 +145,12 @@ stylesheet (13.5 kB gzip; the exact size moves with what Tailwind scans).
 | Flight assists | ✅ | STAB/ACRO on `G` (auto-level default, ACRO holds attitude). Altitude hold was removed 2026-12-06: it fought the stick and duplicated a throttle skill |
 | Game loop | ✅ | Five-level campaign per arena (2–3 waves of 3–5, extraction at the (0,0) beacon, Dreadnought finale), endless survival, three-hull runs |
 | Campaign route | ✅ | Home renders the ten operations in chapter order (not `MAPS` order) across three acts. Each arena after Verdant requires the previous operation at 5/5; DEV and a save that already has progress on that arena bypass the gate. Locked nodes are disabled and the shell rejects locked selections |
-| Sky Collapse (Battle Royale) | ✅ Room relay | Up to 32 pilots join by five-character room code, dive from 320 m, one life, a 4:30 shrinking ion ring, 18 seeded nanite caches (shield/overclock/ammo), PvP laser/secondary damage, kill feed, spectator orbit with pilot cycling and last-standing payout. Server owns room/clock/ring/health/cache claims; clients own flight and projectile detection |
+| Sky Collapse (Battle Royale) | ✅ Browser-hosted rooms | Up to 32 pilots join by five-character room code, dive from 320 m, one life, a 4:30 shrinking ion ring, 18 seeded nanite caches (shield/overclock/ammo), PvP laser/secondary damage, kill feed, spectator orbit with pilot cycling and last-standing payout. The host's browser owns room/clock/ring/health/cache claims and relays over a public MQTT broker on `wss` 443, so school Chromebooks join; clients own flight and projectile detection. The room survives the match, and the host can relaunch it |
 | Narrative | ✅ Complete | Cast, chapter dossiers, dialogue scripts, the priority-FIFO `TransmissionQueue` and a per-mission `NarrativeDirector`; the radio strip and synthesized squelch are live, mission triggers (launch, wave clear, boss spawn/enrage/defeat, extraction) and reactive barks fire, and the level-5 plate names the arena's Dreadnought. Campaign launches open a pre-mission dossier with DEPLOY/ABORT, and the INTEL tab shows operation debriefs, personnel files and intercepts unlocked by persisted arena clears |
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
 | Accounts & sync | ✅ Optional | Username/password JWT auth on a companion Express/SQLite server; local-first profile, guest backup, 5 s debounced cloud saves plus run-end/beforeunload flushes; a local-only `DEV` / `DEV` test account bypasses the server entirely |
 | Home menu | ✅ | Full-viewport shell (no `max-w-5xl` cap) with responsive 4/6/8 padding, seven tabs, story-ordered campaign timeline, Royale lobby and a garage that previews the equipped airframe's own two secondary hardpoints; a local DEV tools panel covers invulnerability, time scale, wave/boss control and coin top-up |
-| Settings | ✅ | Persisted controls, graphics presets and post toggles, camera/FOV, HUD scale/opacity, aim assist/radar/pipper, live 5-bus audio mixer with focus mute, profile export/import and diagnostics; gamepad and HUD color themes are deferred |
+| Settings | ✅ | Persisted controls, device-detected Auto quality plus Low/Medium/High/Ultra presets and post toggles, adaptive render resolution, camera/FOV, HUD scale/opacity, aim assist/radar/pipper, live 5-bus audio mixer with focus mute, profile export/import and diagnostics; gamepad and HUD color themes are deferred |
 
 **Playable today:** all ten arenas — verdant is the default. Every map fights a squad of 4 hostiles
 that spawn on a ring around the player and hunt by sight from 200 m out. All ten heightfields are procedurally textured and every map has a sky with
@@ -1051,12 +1053,27 @@ Controls, Graphics, Camera, Audio, HUD & Access and Data.
   rebind capture uses capture-phase `stopImmediatePropagation` so binding Space/Shift cannot fire a
   weapon or boost. Backspace clears, Escape cancels, and duplicate keys are removed from the other
   action. Mouse 1/2 remain primary/secondary; gamepad input is not wired.
-- **Graphics**: Low/Medium/High/Ultra presets, 0.75x/1x/1.25x/Native render scale, shadow preset,
-  GTAO off/half/full, bloom, motion smear, grain, fringing, speed lines, vignette, clutter density,
-  weather draw count and an FPS render cap. `useWorld.applySettings` mutates the live renderer/passes
-  so sliders do not rebuild the scene; only the shadow preset rebuilds because CSM cascade count is
-  fixed at construction. The FPS cap skips renders, not physics, and the diagnostics FPS reflects
-  rendered frames.
+- **Graphics**: Auto/Low/Medium/High/Ultra presets, 0.75x/1x/1.25x/Native render scale, shadow
+  preset, GTAO off/half/full, bloom, motion smear, grain, fringing, speed lines, vignette, clutter
+  density, weather draw count and an FPS render cap. `useWorld.applySettings` mutates the live
+  renderer/passes so sliders do not rebuild the scene; only the shadow preset and the MSAA sample
+  count rebuild, because CSM cascade count is fixed at construction. The FPS cap skips renders, not
+  physics, and the diagnostics FPS reflects rendered frames.
+- **Auto quality** (`src/game/quality.js`, 2026-12-07): the default budget is detected from the
+  machine — `WEBGL_debug_renderer_info` (software/Mali/Adreno/UHD → low, RTX/Radeon RX/Apple M →
+  high), core count, `deviceMemory` and a ChromeOS floor. A save from before this existed is
+  re-matched once on load unless the player picked `ultra`, `custom`, or a preset by hand, which sets
+  `autoQuality: false` and is then never overridden. Choosing **Auto** re-arms it. Runtime adaptation
+  is resolution only: `createAdaptiveResolution` samples the render interval (unrelated hitches over
+  800 ms are ignored, the first 1.5 s is warm-up so shader compilation cannot pin a fast laptop), and
+  steps the pixel ratio down 0.08 after 800 ms of late frames and up 0.05 after 900 ms of headroom,
+  between 0.5 and the preset's own render scale. A machine that holds its frame budget therefore
+  never renders below the requested resolution. The governor calls `composer.setPixelRatio` as well
+  as `renderer.setPixelRatio` — the old render-scale setting changed only the canvas, so the offscreen
+  HDR targets stayed full size and 0.75x saved almost nothing. GTAO buffers ride the same ratio, and
+  the canvas no longer requests its own MSAA (the composer target supplies it: 2 samples on low,
+  4 otherwise); the renderer also asks for `powerPreference: 'high-performance'` so a dual-GPU laptop
+  uses the discrete chip.
 - **Camera**: base FOV, speed-FOV toggle, bank clamp, shake scale and chase distance/height. The
   flight loop reads these through `settingsRef` each frame, so they apply live and never restart a
   run.
@@ -1069,6 +1086,16 @@ Controls, Graphics, Camera, Audio, HUD & Access and Data.
   browser and applies live during a mission.
 - **Data**: export the profile as clipboard JSON (download fallback), import a JSON file through
   `normalizeProfile`, and wipe a career only after typing `RESET`. Settings survive a career wipe.
+
+Verified 2026-12-07 (auto quality): under headless SwiftShader the load detected `low`
+(render 0.75, shadows off, AO off, bloom off) with `autoQuality: true`, and the canvas ratio walked
+0.75 → 0.67 → 0.59 → 0.51 → 0.5 while the mission ran, then held the floor. The same mission on the
+forced High preset measured 1.2–1.9 fps against 5.4–7.9 fps on Auto, i.e. 2.8–6.6× depending on how
+far the governor had settled; those absolute numbers are a software rasteriser, not a Chromebook.
+Settings checks: the Auto chip showed the detected budget, Low/High cleared `autoQuality`, Auto
+re-armed it, an explicit High survived a reload untouched, and the console stayed clean. A governor
+harness also covered: 60 fps-style frames never move the scale, constant 33 ms frames step it to the
+floor, headroom restores it to the ceiling, and a deliberate 30 fps cap is not treated as slow.
 
 Verified 2026-12-06 (settings): the low preset persisted render scale 0.75, shadows off and bloom off;
 changing bloom marked the preset Custom; FOV 80 and HUD scale 1.2 persisted. Rebuilding throttle-up
@@ -1135,13 +1162,33 @@ restored DEV; logout cleared the marker and returned to the 0-coin guest save. N
 codes (32 pilots max), the match clock, spawn ring, ion-ring phase/radius, zone damage, health,
 eliminations and cache claims — over an abstract connection (`send(message)`, `ready`). It never
 simulates flight. The pilot who presses **Create room** runs that engine in their browser
-(`src/network/PeerRoyale.js`) and every other pilot connects to them over a WebRTC data channel;
-PeerJS's public broker only swaps connection offers, and the host's own player loops through the
-same engine so there is one code path. Nothing has to be installed, started or deployed: static
-`dist/` hosting is enough, and the room lives as long as the host's tab. Clients send `state` at
-20 Hz; the host broadcasts a 15 Hz snapshot with every pilot's transform/health/kills plus the zone.
+(`src/network/RelayRoyale.js`), and the host's own player loops through the same engine so there is
+one code path. Every other pilot reaches them through a public MQTT broker over `wss` on port 443:
+guests publish to `vc3royale/v2/<CODE>/in`, the host answers on `.../out`, and `src/network/MqttRelay.js`
+is a dependency-free MQTT 3.1.1 client (CONNECT/SUBSCRIBE/PUBLISH QoS 0, PINGREQ, reconnect with the
+same client id). Brokers, in order: Shiftr's public instance on 443 (`public`/`public`), HiveMQ 8884,
+the Mosquitto test server 8081; `VITE_ROYALE_BROKER` prepends one of your own.
+
+This replaced WebRTC on 2026-12-07. A data-channel room needs direct peer routes, which school
+networks block between student devices, or TURN, whose free public credentials were shut down in
+October 2026 — so managed Chromebooks could create a room but never finish a join. One TLS WebSocket
+on 443 looks like an ordinary HTTPS request to a filter, proxy or NAT and passes where ICE cannot.
+The cost is latency: about 114 ms per relayed hop against a direct data channel.
+
+Nothing has to be installed, started or deployed: static `dist/` hosting is enough, and the room
+lives as long as the host's tab. Clients send `state` at 20 Hz; the host broadcasts a 15 Hz snapshot
+with every pilot's transform/health/kills plus the zone (10–12.5 Hz once a room passes 8 pilots, since
+every guest receives that one shared packet). Room-wide updates carry `scope: 'room'`, so the host
+publishes each one once per tick instead of once per guest. Liveness is a 4 s guest ping and a 16 s
+silence timeout on both sides: a closed tab is removed from the roster and eliminated mid-match.
 The host sends `start`; every client receives the same `matchStart` roster and spawn packet. Guest
 connections are marked `allowCreate: false`, so only the host's own button opens a room.
+
+**Rematch.** Ending a match does not disband the room: the engine broadcasts `matchEnd`, then resets
+the roster to a clean lobby (alive, full hull, zero kills) and keeps every pilot seated. The debrief's
+**Back to the room** button returns the pilot to the lobby still linked, so the host's Launch button
+starts the next drop for the same code and every client is pulled in by its new `matchStart` — no
+re-join, no new code.
 
 Zone phases: stable for 20 s, collapse I to 240 m at 120 s, collapse II to 120 m at 210 s and the
 final 35 m vortex at 270 s (values are fractions of a 390 m arena, so smaller arenas scale down). The
@@ -1159,7 +1206,7 @@ full magazine plus two secondary rounds. A cache is hidden locally on claim and 
 other pilot by the broadcast. This is a casual trust model: the client detects contact, the room
 authority owns the one-shot claim and shield result.
 
-**Client.** `BattleRoyaleClient` keeps one peer session across the home→session transition;
+**Client.** `BattleRoyaleClient` keeps one relay session across the home→session transition;
 `useBattleRoyale` subscribes for lobby/room/zone/feed/result state. `useWorld` builds `RingZone` and
 one low-LOD proxy per opponent before `applyCsmToScene`; `CombatManager` accepts those proxies as
 remote targets, so the existing sticky lock, lead solver, bolts, missiles, flak and radar work

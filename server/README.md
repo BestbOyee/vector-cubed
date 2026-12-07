@@ -1,7 +1,7 @@
 # Vector³ companion server
 
-Optional username/password accounts and cloud profile saves. Rooms do **not** use it: Sky Collapse is
-peer-to-peer, so a plain static host is enough for multiplayer.
+Optional username/password accounts and cloud profile saves. Rooms do **not** use it: Sky Collapse
+relays through a public MQTT broker, so a plain static host is enough for multiplayer.
 
 ```bash
 npm run server       # accounts + serves dist/ on 8787
@@ -16,12 +16,23 @@ while you work. Without it the game still boots, saves locally and hosts rooms.
 1. Publish `dist/` anywhere static (or run `npm run dev` locally).
 2. One pilot opens the **Royale** tab and presses **Create room**. Their browser becomes the room
    authority and shows a five-character code.
-3. Friends open the same page on their own device, type the code and press **Join**. Browsers connect
-   directly over WebRTC; PeerJS's public broker is only used to exchange the connection offers.
+3. Friends open the same page on their own device, type the code and press **Join**. Traffic is relayed
+   over one secure WebSocket on port 443, so a network that allows ordinary HTTPS — including school
+   Chromebooks — can join.
 
-The host's tab must stay open for the room to exist, and a closed tab ends the match. Strict school
-or office firewalls can block WebRTC, in which case a join fails with a connection error rather than
-a room error.
+The host's tab must stay open for the room to exist, and a closed tab ends the match. A room survives
+the end of a match: everyone stays linked and the host can press Launch again for another drop.
+
+### Relays
+
+`wss://public.cloud.shiftr.io:443/mqtt` is used first (shared credentials `public` / `public`, nothing
+to sign up for), then HiveMQ on 8884 and the Mosquitto test server on 8081. They are public test
+brokers: topics are readable by anyone who knows the room code and there is no uptime guarantee. To
+use your own broker, set `VITE_ROYALE_BROKER=wss://host:port/mqtt` at build time.
+
+WebRTC was the previous transport and no longer is: school networks block the direct peer routes a
+data channel needs, and the free public TURN credentials that could have relayed it were shut down in
+October 2026, so a managed Chromebook could create a room but never complete a join.
 
 ## Playing on separate devices (LAN)
 

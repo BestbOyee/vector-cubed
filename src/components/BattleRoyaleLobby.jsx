@@ -13,17 +13,17 @@ import {
 } from 'lucide-react';
 
 const ERROR_COPY = {
-  CONNECT_FAILED: 'Could not reach the room service. Check this device is online, then try again.',
-  CONNECT_TIMEOUT: 'The room service did not answer. Check the network, then try again.',
-  CONNECTION_LOST: 'The host link dropped. Press Create room to host a fresh room.',
+  CONNECT_FAILED: 'Could not reach the room relay. Check this device is online, then try again.',
+  CONNECT_TIMEOUT: 'The room relay did not answer. Check the network, then try again.',
+  CONNECTION_LOST: 'The link to the room dropped. Press Create room to host a fresh room, or join the code again.',
   ROOM_NOT_FOUND: 'No pilot is hosting that code. Check the five characters, and ask the host to keep the game open.',
   ROOM_FULL: 'That room already has 32 pilots.',
   MATCH_IN_PROGRESS: 'That match has already started.',
   HOST_ONLY: 'Only the room host can launch.',
   JOIN_FIRST: 'Join a room first.',
-  INVALID_MESSAGE: 'The relay rejected a malformed packet.',
-  UNKNOWN_MESSAGE: 'The relay did not recognise that request.',
-  SERVER_ERROR: 'Relay error. Try again.',
+  INVALID_MESSAGE: 'The room rejected a malformed packet.',
+  UNKNOWN_MESSAGE: 'The room did not recognise that request.',
+  SERVER_ERROR: 'Room relay error. Try again.',
 };
 
 function errorCopy(code) {
@@ -277,10 +277,14 @@ export default function BattleRoyaleLobby({
                 <span className="font-mono text-[9px] font-black text-cyan-400">03</span>
                 <span>The host launches when everyone is in. All pilots spawn at altitude and dive into the ring.</span>
               </li>
+              <li className="flex gap-2">
+                <span className="font-mono text-[9px] font-black text-cyan-400">04</span>
+                <span>The room stays together after the match ends — the host can launch another drop for the same code straight away.</span>
+              </li>
             </ol>
             <div className="mt-4 flex items-start gap-2 rounded-lg border border-amber-400/20 bg-amber-400/5 px-3 py-2 font-mono text-[8px] uppercase leading-relaxed tracking-wider text-amber-200/80">
               <Users className="mt-0.5 h-3 w-3 shrink-0" />
-              No server to start: the host's browser runs the room and the code is the only invite. Pilots connect directly, so strict school or office firewalls can block a join.
+              No server to start: the host's browser runs the room and the code is the only invite. Traffic is relayed over HTTPS on port 443, so school Chromebooks and locked-down networks can join.
             </div>
           </div>
         ) : (

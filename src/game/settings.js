@@ -1,3 +1,5 @@
+import { detectQualityPreset } from './quality';
+
 /**
  * Player settings are pure data, persisted separately from the career profile.
  *
@@ -71,6 +73,9 @@ const KEY_LABELS = {
 
 export const DEFAULT_SETTINGS = {
   graphicsPreset: 'high',
+  // Auto quality picks the preset from the device on load and lets the render
+  // scale breathe at runtime. Choosing a preset by hand clears it.
+  autoQuality: true,
   renderScale: '1',
   shadows: 'high',
   ao: 'half',
@@ -177,10 +182,16 @@ const PRESET_VALUES = {
   },
 };
 
+const KNOWN_PRESETS = new Set(['low', 'medium', 'high', 'ultra', 'custom']);
+
 export function normalizeSettings(raw) {
   const source = raw && typeof raw === 'object' ? raw : {};
   const settings = { ...DEFAULT_SETTINGS, ...source };
   settings.bindings = { ...DEFAULT_BINDINGS, ...(source.bindings || {}) };
+  settings.autoQuality = source.autoQuality !== false;
+  if (!KNOWN_PRESETS.has(settings.graphicsPreset)) {
+    settings.graphicsPreset = DEFAULT_SETTINGS.graphicsPreset;
+  }
   settings.fov = Math.min(100, Math.max(60, Number(settings.fov) || DEFAULT_SETTINGS.fov));
   settings.cameraBank = Math.min(10, Math.max(0, Number(settings.cameraBank) || 0));
   settings.cameraShake = Math.min(1, Math.max(0, Number(settings.cameraShake)));
@@ -195,9 +206,20 @@ export function normalizeSettings(raw) {
 export function loadSettings() {
   try {
     const raw = window.localStorage.getItem(SETTINGS_KEY);
-    return normalizeSettings(raw ? JSON.parse(raw) : null);
+    if (!raw) return applyGraphicsPreset(normalizeSettings(null), 'auto');
+    const stored = normalizeSettings(JSON.parse(raw));
+    // Auto quality is the default, so a save made before this existed (or on a
+    // different machine) is re-matched to the device once. A manual preset,
+    // custom profile or Ultra choice is left exactly as it was.
+    if (stored.autoQuality && stored.graphicsPreset !== 'custom' && stored.graphicsPreset !== 'ultra') {
+      const detected = detectQualityPreset();
+      if (detected !== stored.graphicsPreset) {
+        return withGraphicsPreset(stored, detected, { auto: true });
+      }
+    }
+    return stored;
   } catch {
-    return normalizeSettings(null);
+    return applyGraphicsPreset(normalizeSettings(null), 'auto');
   }
 }
 
@@ -209,10 +231,22 @@ export function saveSettings(settings) {
   }
 }
 
-export function applyGraphicsPreset(settings, preset) {
+export function withGraphicsPreset(settings, preset, { auto = false } = {}) {
   const values = PRESET_VALUES[preset];
   if (!values) return settings;
-  return normalizeSettings({ ...settings, ...values, graphicsPreset: preset });
+  return normalizeSettings({
+    ...settings,
+    ...values,
+    graphicsPreset: preset,
+    autoQuality: auto,
+  });
+}
+
+export function applyGraphicsPreset(settings, preset) {
+  // 'auto' is a button, not a bucket: it resolves to the device's own preset
+  // and re-arms detection for the next load.
+  if (preset === 'auto') return withGraphicsPreset(settings, detectQualityPreset(), { auto: true });
+  return withGraphicsPreset(settings, preset);
 }
 
 export function formatBinding(code) {

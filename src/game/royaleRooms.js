@@ -3,8 +3,8 @@
  *
  * The pilot who creates a room runs this module in their browser: they own
  * membership, the match clock, the ion-ring timeline, health, cache claims and
- * eliminations. It never simulates flight and knows nothing about WebRTC or
- * PeerJS — a connection is anything with `send(message)` and `ready`.
+ * eliminations. It never simulates flight and knows nothing about the broker or
+ * WebSocket — a connection is anything with `send(message)` and `ready`.
  */
 const MAX_PILOTS = 32;
 const SNAPSHOT_MS = 1000 / 15;
@@ -88,8 +88,12 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     connection?.send(message);
   };
 
+  // Room-wide updates are one shared packet: the relay transport publishes that
+  // object once per tick instead of once per pilot. Per-pilot answers
+  // (`roomJoined`, `matchStart`, `error`) go through `send` and stay unmarked.
   const broadcast = (room, message) => {
-    for (const player of room.players.values()) send(player.connection, message);
+    const packet = { ...message, scope: 'room' };
+    for (const player of room.players.values()) send(player.connection, packet);
   };
 
   function publicPlayer(player) {
@@ -161,6 +165,17 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       elapsed: Math.max(0, (at - room.startedAt) / 1000),
       room: publicRoom(room),
     });
+
+    // The room outlives the match. Every pilot keeps their seat, the roster is
+    // reset to a clean lobby and the host's Launch button starts the next drop
+    // for the same code, so nobody has to re-join between games.
+    room.state = 'lobby';
+    for (const player of room.players.values()) {
+      player.alive = true;
+      player.health = player.maxHealth;
+      player.kills = 0;
+    }
+    broadcast(room, { type: 'lobby', room: publicRoom(room) });
   }
 
   function eliminate(room, victim, attackerId = null, weapon = 'ION RING', at = now()) {
@@ -484,6 +499,16 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     }
   }
 
+  // 15 Hz is the target, but a full 32-pilot roster is ~7 kB per snapshot and
+  // every guest receives that through one shared relay topic, so big rooms step
+  // down instead of tripping a public broker's rate limit.
+  function snapshotInterval(room) {
+    const pilots = room.players.size;
+    if (pilots > 16) return 100;
+    if (pilots > 8) return 80;
+    return SNAPSHOT_MS;
+  }
+
   /** Drive the clock: zone damage every 500 ms, snapshots at 15 Hz. */
   function tick(at = now()) {
     for (const room of rooms.values()) {
@@ -492,7 +517,7 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
         room.lastZoneAt = at;
         applyZoneDamage(room, at);
       }
-      if (at - room.lastSnapshotAt >= SNAPSHOT_MS) {
+      if (at - room.lastSnapshotAt >= snapshotInterval(room)) {
         room.lastSnapshotAt = at;
         broadcast(room, roomSnapshot(room, at));
       }

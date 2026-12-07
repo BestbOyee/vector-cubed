@@ -22,6 +22,7 @@ import {
 import { generateCarbonWeave, generateRotorBlurTexture } from '../utils/proceduralTextures';
 import { createGroundClutter } from '../utils/clutter';
 import { bindingActionForCode, resolveRenderScale } from '../game/settings';
+import { createAdaptiveResolution } from '../game/quality';
 import { createRotorDownwash } from '../utils/downwash';
 import { createBoostTrail } from '../utils/boostTrail';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
@@ -425,7 +426,13 @@ export function useWorld({
     scene.add(skyDome.mesh);
 
     const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
-    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    // Anti-aliasing comes from the composer's multisampled HDR target, so the
+    // canvas request only reserved memory. `high-performance` asks a dual-GPU
+    // laptop for the discrete chip instead of quietly taking the integrated one.
+    const renderer = new THREE.WebGLRenderer({
+      antialias: false,
+      powerPreference: 'high-performance',
+    });
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -454,10 +461,13 @@ export function useWorld({
     // than from a depth attachment on the composer target (a multisampled
     // target cannot expose one, and attaching it to a composer buffer makes the
     // blur pass sample the buffer it is writing into).
+    // MSAA on the HDR target is what actually smooths edges; the low budget
+    // halves it, which matters on the integrated GPUs that run it at 0.75x.
+    const msaa = settings?.graphicsPreset === 'low' ? 2 : 4;
     const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(
       window.innerWidth,
       window.innerHeight,
-      { type: THREE.HalfFloatType, samples: 4 }
+      { type: THREE.HalfFloatType, samples: msaa }
     ));
     composer.addPass(new RenderPass(scene, camera));
     // Ground-truth AO multiplies crevices, prop/tree roots and rock seams into
@@ -466,9 +476,12 @@ export function useWorld({
     // scale rather than the addon's 0.25 default.
     let aoScale = settings?.ao === 'full' ? 1 : AO_SCALE;
     let appliedAoMode = null;
+    // AO rides the same pixel ratio as the frame, so the adaptive governor's
+    // savings reach the G-buffer pass too instead of leaving it at full size.
+    let pixelRatio = 1;
     const aoSize = (scale = aoScale) => [
-      Math.max(1, Math.round(window.innerWidth * scale)),
-      Math.max(1, Math.round(window.innerHeight * scale)),
+      Math.max(1, Math.round(window.innerWidth * pixelRatio * scale)),
+      Math.max(1, Math.round(window.innerHeight * pixelRatio * scale)),
     ];
     const gtaoPass = new GTAOPass(scene, camera, ...aoSize(), undefined, {
       radius: 1.8,
@@ -504,6 +517,31 @@ export function useWorld({
     gtaoPass.setSize(...aoSize());
     gradePass.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
     visionPass.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
+
+    // Fill-rate governor. It may only move *below* the preset's render scale,
+    // so a laptop that keeps its frame budget never renders fewer pixels than
+    // the player asked for. `setPixelRatio` on the composer is the part the
+    // old render-scale setting was missing: the offscreen targets kept their
+    // original size, so 0.75x saved almost nothing.
+    let basePixelRatio = resolveRenderScale(settings?.renderScale ?? '1');
+    const applyPixelRatio = (ratio) => {
+      const next = Math.min(2, Math.max(0.5, ratio));
+      pixelRatio = next;
+      if (Math.abs(renderer.getPixelRatio() - next) > 0.001) {
+        renderer.setPixelRatio(next);
+        composer.setPixelRatio(next);
+        // composer.setSize re-sizes every pass, AO included, so put the AO
+        // buffers back on their own (smaller) grid afterwards.
+        gtaoPass.setSize(...aoSize());
+      }
+    };
+    const adaptiveResolution = createAdaptiveResolution({
+      apply: applyPixelRatio,
+      min: Math.min(0.5, basePixelRatio),
+      max: basePixelRatio,
+      fpsTarget: settings?.fpsTarget ?? 0,
+    });
+    adaptiveResolution.reset(basePixelRatio);
 
     // 2. Lighting — per-map sun direction/intensity, sky/ground bounce and exposure.
     const hemisphereLight = new THREE.HemisphereLight(
@@ -1228,23 +1266,31 @@ export function useWorld({
     window.addEventListener('contextmenu', handleContextMenu);
 
     // Settings are applied live through this function so changing a toggle or
-    // slider never rebuilds the scene. Only the shadow preset is also part of
-    // the build dependency (cascade count is fixed at CSM construction).
+    // slider never rebuilds the scene. Only the shadow preset and the MSAA
+    // sample count also sit in the build dependencies: cascade count is fixed at
+    // CSM construction and the composer target's samples are fixed at creation.
     const applySettings = (next) => {
       const s = next || settingsRef.current;
-      const pixelRatio = resolveRenderScale(s.renderScale);
-      if (Math.abs(renderer.getPixelRatio() - pixelRatio) > 0.001) {
-        renderer.setPixelRatio(pixelRatio);
-        composer.setSize(window.innerWidth, window.innerHeight);
-      }
-
       const nextAoScale = s.ao === 'full' ? 1 : AO_SCALE;
       gtaoPass.enabled = s.ao !== 'off';
+      aoScale = nextAoScale;
       if (gtaoPass.enabled && appliedAoMode !== s.ao) {
         gtaoPass.setSize(...aoSize(nextAoScale));
         appliedAoMode = s.ao;
       }
-      aoScale = nextAoScale;
+
+      // Render scale is the ceiling the governor may reach, never a floor it
+      // must beat. Changing it by hand restarts adaptation from the new value.
+      const requestedScale = resolveRenderScale(s.renderScale);
+      const changedByHand = Math.abs(requestedScale - basePixelRatio) > 0.001;
+      basePixelRatio = requestedScale;
+      adaptiveResolution.setBounds({
+        min: Math.min(0.5, requestedScale),
+        max: requestedScale,
+        fpsTarget: s.fpsTarget,
+      });
+      if (changedByHand) adaptiveResolution.reset(requestedScale);
+      applyPixelRatio(adaptiveResolution.scale);
 
       bloomPass.enabled = s.bloom !== false;
       motionBlurPass.enabled = s.motionBlur !== false;
@@ -1287,7 +1333,7 @@ export function useWorld({
       scene, camera, renderer, composer,
       gtaoPass, motionBlurPass, bloomPass, outputPass, gradePass, visionPass,
       aoSize, skyDome, environment, csm, baseExposure,
-      applySettings,
+      applySettings, adaptiveResolution,
       activeMapModule, activeMapBuilt, hazardZones,
       groundGetHeightAt, particleField, cloudLayer, valleyMist, clutter, downwash,
       physics, combatManager, environmentManager, abilityManager, audio,
@@ -1386,7 +1432,7 @@ export function useWorld({
       renderer.domElement.remove();
       setWorld(null);
     };
-  }, [airframe, skin, selectedDrone, selectedMap, settings?.shadows, devRef, setVisionMode, onToggleCamera, run?.mode, brClient]);
+  }, [airframe, skin, selectedDrone, selectedMap, settings?.shadows, settings?.graphicsPreset, devRef, setVisionMode, onToggleCamera, run?.mode, brClient]);
 
   // Apply runtime settings after the world exists and whenever a toggle/slider
   // changes. The build effect above deliberately ignores the rest of `settings`

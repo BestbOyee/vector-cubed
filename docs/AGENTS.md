@@ -658,9 +658,20 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
 ### Sky Collapse & campaign timeline — ✅ completed 2026-12-06
 - [x] Room-code Battle Royale, serverless: `src/game/royaleRooms.js` is the room engine (five-character
       codes, 2–32 pilots, clock/ring/health/eliminations/cache claims) and the pilot who creates a
-      room runs it in their browser (`src/network/PeerRoyale.js`, PeerJS signalling + WebRTC data
-      channels). 20 Hz client transforms, 15 Hz host snapshots. No relay process, port or deployment:
-      a static `dist/` is enough. The host's tab must stay open; guests are marked `allowCreate: false`
+      room runs it in their browser. 20 Hz client transforms, 15 Hz host snapshots. No relay process,
+      port or deployment: a static `dist/` is enough. The host's tab must stay open; guests are marked
+      `allowCreate: false`
+- [x] School-Chromebook rooms (2026-12-07): WebRTC could not connect between managed school devices
+      (peer routes blocked, free public TURN credentials shut down in October 2026), so the transport
+      is now a public MQTT broker over `wss` on port 443 — `src/network/MqttRelay.js` (a dependency-free
+      MQTT 3.1.1 client) plus `src/network/RelayRoyale.js`, replacing `PeerRoyale.js` and the `peerjs`
+      dependency. Brokers: Shiftr public instance on 443 (`public`/`public`), then HiveMQ 8884 and the
+      Mosquitto test server 8081; `VITE_ROYALE_BROKER` prepends a private one. Room-wide packets carry
+      `scope: 'room'` and are published once per tick; snapshots step to 10–12.5 Hz above 8 pilots.
+      Measured: 100 % delivery at 15 Hz / 1.7 kB, ~114 ms per relayed hop
+- [x] Rematch (2026-12-07): `matchEnd` is followed by a roster reset to `lobby` with every pilot still
+      seated, and the debrief's **Back to the room** button returns to the lobby still linked. The host's
+      Launch starts the next drop on the same code; guests are pulled in by the new `matchStart`
 - [x] Sky Collapse run: 320 m carrier insertion, one life, 4:30 three-phase ion ring (240/120/35 m
       for a 390 m arena; 4/9/15 % hull/s zone damage), 18 procedural nanite caches (shield, overclock,
       ammo), remote low-LOD pilot proxies, radar/target lock/PvP lasers and secondaries, kill feed,
@@ -687,6 +698,17 @@ cleanly. Timeline checks unlocked Canyon after `campaign.verdant = 5` and Dust a
 Not covered: 32-pilot load/spatial snapshot budget, WAN/NAT traversal, reconnect-after-refresh,
 weapon-specific railgun pods or salvage orbs.
 
+Relay/rematch pass 2026-12-07: a two-peer harness over the live Shiftr broker passed 15/15 checks —
+join, agreed `matchStart`, host saw a guest transform, `matchEnd`, room back to `lobby` with both
+pilots seated, and a second `matchStart` with a new id and no re-join. In headless Chrome (static
+`dist/` on 8123, Node guest through the broker) the same page created `GFBM3`, showed `2/32 LINKED`,
+launched, reached `ALIVE 2/2`, showed the debrief after the guest self-destructed, **Back to the room**
+returned to the lobby with the code and both pilots, and Launch pulled the guest into match 2. Broker
+rate probe: Shiftr 60/60 at 15 Hz, HiveMQ 125/125, Mosquitto 125/125, EMQX only 70/125 (dropped from
+the list). `mqtt.eclipseprojects.io` (the only documented 443 sandbox) is unreachable. Build passes
+at 1,491 kB (414 kB gzip). Not covered: a real school-network Chromebook, TLS-inspecting filters,
+32-pilot relay load.
+
 ### Next steps (start here)
 1. **Sky Collapse polish (M).** Add host-side projectile validation, reconnect/room rejoin and
    distance-banded snapshots before calling the mode competitive; then load-test a full 32-pilot room.
@@ -712,7 +734,19 @@ weapon-specific railgun pods or salvage orbs.
 - [ ] Instance culling/LOD before dense maps land — investigated 2026-12-06: 200 m chunks cut
       triangles 8–21 % but raised draw calls 1.4–2.6× through CSM/GTAO, so merged meshes stay until
       a shadow-proxy/per-instance LOD path exists (see architecture §5.1)
-- [ ] Code-split `three` and lazy-load HUD; DPR and shadow caps; pause on tab hidden
+- [ ] Code-split `three` and lazy-load HUD; pause on tab hidden (DPR is now handled by the
+      adaptive governor below)
+- [x] Device-aware quality (2026-12-07): `src/game/quality.js` adds `detectQualityPreset()` (GPU
+      string, cores, `deviceMemory`, ChromeOS floor) and `createAdaptiveResolution()`. Auto is now
+      the default preset: an existing save is re-matched to the device once unless the player chose
+      Ultra/custom/a preset by hand. Runtime adaptation only lowers the pixel ratio, between 0.5 and
+      the preset's render scale, stepping down 0.08 after 800 ms of late frames and up 0.05 after
+      900 ms of headroom (1.5 s warm-up, >800 ms frames ignored as hitches). Fixed the real cost bug:
+      `composer.setPixelRatio` was never called, so the offscreen HDR targets ignored `renderScale`;
+      GTAO now rides the same ratio, the canvas stopped requesting its own MSAA (2 samples on low,
+      4 otherwise), and the renderer asks for `high-performance` on dual-GPU laptops. Measured in
+      headless SwiftShader: Auto 5.4–7.9 fps vs forced High 1.2–1.9 fps (2.8–6.6×), canvas ratio
+      walking 0.75 → 0.5; real Chromebooks still unmeasured
 - [x] Split `App.jsx` into `useWorld` / `useFlightLoop` / `useGameShell` (2026-12-04); `App.jsx`
       is now composition only at 98 lines
 - [x] HUD updates bounded (2026-12-06): telemetry/combat at 24 Hz with hit/damage events latched

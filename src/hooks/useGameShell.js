@@ -619,7 +619,21 @@ export function useGameShell() {
     if (!runResult) return;
     handleDeploy(runResult.endless ? 'endless' : 'campaign', runResult.level ?? 1);
   };
-  const handleResultCommand = () => handleAbandon();
+  // A Sky Collapse debrief does not disband the room: the pilot goes back to
+  // the lobby still linked, so the host can launch the next drop for the same
+  // code. Leaving a campaign run or abandoning a live match still tears down.
+  const handleResultCommand = () => {
+    if (runResult?.mode === 'battleRoyale' && battleRoyale.room) {
+      battleRoyale.backToRoom();
+      runRef.current = null;
+      setRun(null);
+      setCampaignState(null);
+      setRunResult(null);
+      handleHomeTab('ROYALE');
+      return;
+    }
+    handleAbandon();
+  };
 
   const handleBuy = (drone) => grant(buyDrone(profileRef.current, drone));
   const handleBuyUpgrade = (moduleId) =>

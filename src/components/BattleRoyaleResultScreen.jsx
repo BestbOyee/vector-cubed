@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Coins, Home, Radio, Skull, Trophy, Users } from 'lucide-react';
+import { Coins, Radio, RotateCcw, Skull, Trophy, Users } from 'lucide-react';
 
 function formatRunTime(seconds) {
   const total = Math.max(0, Math.floor(seconds || 0));
@@ -104,10 +104,10 @@ export default function BattleRoyaleResultScreen({ result, mapName, onCommand })
             onClick={onCommand}
             className="mt-6 flex w-full items-center justify-center gap-2 rounded-lg bg-cyan-500 py-3 font-mono text-xs font-black uppercase tracking-[0.2em] text-gray-950 transition-colors hover:bg-cyan-400"
           >
-            <Home className="h-4 w-4" /> Return to command
+            <RotateCcw className="h-4 w-4" /> Back to the room
           </button>
           <div className="mt-3 font-mono text-[8px] uppercase tracking-[0.18em] text-slate-600">
-            Enter or Esc · close room
+            Enter or Esc · room {result.roomCode || '—'} stays open · host launches the next drop
           </div>
         </div>
       </div>

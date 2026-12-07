@@ -163,8 +163,20 @@ export function useBattleRoyale() {
     clientRef.current.startMatch();
   }, []);
 
+  // The room survives a match, so the result screen can hand the pilot back to
+  // the lobby still linked: the host launches and everyone drops again.
+  const backToRoom = useCallback(() => {
+    setMatchEnd(null);
+    setFeed([]);
+    setNotice(null);
+    setLocalEliminated(false);
+    setStatus((previous) => (previous === 'ended' ? 'lobby' : previous));
+  }, []);
+
   const leaveRoom = useCallback(() => {
-    clientRef.current.disconnect();
+    // Announce the exit before closing so the host drops the seat immediately;
+    // the relay's silence timeout is only the fallback for a closed tab.
+    clientRef.current.leave();
     setStatus('idle');
     setRoom(null);
     setSelfId(null);
@@ -193,6 +205,7 @@ export function useBattleRoyale() {
     createRoom,
     joinRoom,
     startMatch,
+    backToRoom,
     leaveRoom,
   };
 }

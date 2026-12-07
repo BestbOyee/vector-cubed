@@ -1,4 +1,4 @@
-import { PeerRoyale } from './PeerRoyale';
+import { RelayRoyale } from './RelayRoyale';
 
 const STATE_INTERVAL_MS = 50;
 
@@ -65,7 +65,7 @@ export class BattleRoyaleClient {
   }
 
   _startSession() {
-    const session = new PeerRoyale({
+    const session = new RelayRoyale({
       onMessage: (message) => {
         this.lastMessageAt = Date.now();
         this._handle(message);

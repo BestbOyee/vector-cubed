@@ -382,7 +382,10 @@ export default function HomeScreen({
   const bindings = settings.bindings ?? DEFAULT_BINDINGS;
   // Any individual graphics change leaves the named preset; the screen shows
   // "Custom" until the player picks a bundle again.
-  const setGraphic = (patch) => onUpdateSettings({ ...patch, graphicsPreset: 'custom' });
+  // Touching one knob means the player is tuning by hand: stop auto-detecting
+  // on the next load, or their custom bundle would be overwritten.
+  const setGraphic = (patch) =>
+    onUpdateSettings({ ...patch, graphicsPreset: 'custom', autoQuality: false });
 
   return (
     <div className="absolute inset-0 z-50 overflow-y-auto bg-slate-950/95 backdrop-blur-md">
@@ -1218,14 +1221,15 @@ export default function HomeScreen({
 
               {settingsSection === 'GRAPHICS' && (
                 <>
-                  <SettingsSection title="Graphics Preset" subtitle="One click, four budgets">
+                  <SettingsSection title="Graphics Preset" subtitle="Auto, or one click per budget">
                     <SettingRow
                       label="Quality preset"
-                      hint="Presets set every graphics option below. Changing one option marks the preset Custom."
+                      hint="Presets set every graphics option below. Auto picks one from this device's GPU and adapts resolution at runtime."
                     >
                       <Segmented
-                        value={settings.graphicsPreset === 'custom' ? 'custom' : settings.graphicsPreset}
+                        value={settings.autoQuality ? 'auto' : settings.graphicsPreset === 'custom' ? 'custom' : settings.graphicsPreset}
                         options={[
+                          { value: 'auto', label: 'Auto' },
                           { value: 'low', label: 'Low' },
                           { value: 'medium', label: 'Medium' },
                           { value: 'high', label: 'High' },
@@ -1234,6 +1238,11 @@ export default function HomeScreen({
                         onChange={onApplyGraphicsPreset}
                       />
                     </SettingRow>
+                    {settings.autoQuality && (
+                      <div className="rounded border border-cyan-500/25 bg-cyan-500/10 px-2 py-1 font-mono text-[8px] uppercase tracking-wider text-cyan-300">
+                        Auto · this device runs the {settings.graphicsPreset} budget · resolution eases down only if frames run late
+                      </div>
+                    )}
                     {settings.graphicsPreset === 'custom' && (
                       <div className="rounded border border-amber-400/25 bg-amber-400/10 px-2 py-1 font-mono text-[8px] uppercase tracking-wider text-amber-300">
                         Custom profile — select a preset to reset the bundle

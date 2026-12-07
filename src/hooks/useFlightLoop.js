@@ -1115,12 +1115,16 @@ export function useFlightLoop({
       const fpsTarget = Number(prefs.fpsTarget) || 0;
       if (!fpsTarget || renderBudget >= 1 / fpsTarget - 0.004) {
         const now = performance.now();
+        const renderMs = lastRenderAt ? now - lastRenderAt : 0;
         if (lastRenderAt) {
           smoothedRenderFps = smoothedRenderFps * 0.9 + (1000 / Math.max(1, now - lastRenderAt)) * 0.1;
         }
         lastRenderAt = now;
         composer.render(Math.min(renderBudget, 0.1));
         renderBudget = 0;
+        // The adaptive governor trims resolution only when renders are late, so
+        // a machine holding its frame budget keeps the preset's full quality.
+        if (renderMs > 0) world.adaptiveResolution?.sample(renderMs);
       }
 
       // Store the camera matrices this frame so the next frame can reproject.
