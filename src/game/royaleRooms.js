@@ -6,6 +6,8 @@
  * eliminations. It never simulates flight and knows nothing about the broker or
  * WebSocket — a connection is anything with `send(message)` and `ready`.
  */
+import { rigFor } from '../config/rigConfig';
+
 const MAX_PILOTS = 32;
 const SNAPSHOT_MS = 1000 / 15;
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -31,11 +33,10 @@ const BOT_PROFILES = {
 };
 const BOT_PROFILE_ORDER = ['scrapper', 'predator', 'ace'];
 const BOT_DRONES = ['quad-standard', 'nano-speed', 'hex-heavy'];
-// Rig ladder: a cache above the pilot's current tier upgrades the airframe.
-// Hull is paid by the room (it owns maxHealth); the gun side is applied locally
-// by `CombatManager.applyRigTier` when the claim comes back.
-const RIG_HULL_BONUS = 200;
-const RIG_ORBITAL_TIER = 4;
+// Rig ladder: a cache above the pilot's current tier upgrades the airframe. The
+// hull, the extra life and the cache heal are paid here because the room owns
+// health; the gun and the module are applied locally by
+// `CombatManager.applyRigTier` from the same `config/rigConfig` table.
 // Aegis pressure: a match that stops producing damage gets two hunter-killers
 // dropped on the storm fringe rather than letting everyone hover.
 const AEGIS_STALL_MS = 20000;
@@ -440,6 +441,7 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       vz: 0,
       lastStateAt: 0,
       lastPickupAt: 0,
+      lastHackAt: 0,
       spawn: null,
     };
   }
@@ -569,6 +571,7 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       finalX: 0,
       finalZ: 0,
       pickedCaches: new Set(),
+      hackedTowers: new Set(),
       wreckSeq: 0,
       lastDamageAt: 0,
       lastAegisAt: 0,
@@ -748,21 +751,25 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
         if (at - player.lastPickupAt < 700) return;
         player.lastPickupAt = at;
         room.pickedCaches.add(cacheId);
-        if (cacheType === 'shield') {
-          player.health = Math.min(player.maxHealth, player.health + 300);
-        }
-
-        // Rig ladder. The client knows the tier of the crate it flew through;
-        // the room clamps it and pays the parts that must be authoritative:
-        // extra hull now, an extra life at Orbital.
+        // Rig ladder first: the crate's rarity upgrades the airframe, then the
+        // crate's own effect lands on the upgraded hull. The client knows the
+        // tier it flew through; the room clamps it and pays the parts that must
+        // be authoritative — extra hull, the extra life, the stronger repair.
         const tier = Math.round(clampNumber(message.tier, 0, 4, 0));
         if (tier > player.rigTier) {
           player.rigTier = tier;
-          if (tier >= 1) {
-            player.maxHealth = player.baseMaxHealth + RIG_HULL_BONUS;
-            player.health = Math.min(player.maxHealth, player.health + RIG_HULL_BONUS);
+          const rig = rigFor(tier);
+          if (rig.hull) {
+            player.maxHealth = player.baseMaxHealth + rig.hull;
+            player.health = Math.min(player.maxHealth, player.health + rig.hull);
           }
-          if (tier >= RIG_ORBITAL_TIER) player.lives += 1;
+          if (rig.lives) player.lives += rig.lives;
+        }
+
+        if (cacheType === 'shield') {
+          // Phase Inverter turns the same float into a bigger repair.
+          const heal = rigFor(player.rigTier).cacheHeal ?? 300;
+          player.health = Math.min(player.maxHealth, player.health + heal);
         }
 
         broadcast(room, {
@@ -773,6 +780,37 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
           rigTier: player.rigTier,
           playerId: player.id,
           callsign: player.callsign,
+          health: player.health,
+          maxHealth: player.maxHealth,
+        });
+        return;
+      }
+      case 'hack': {
+        // Relay slicing: a pilot who skimmed a mast for the hold time claims it
+        // and takes an Apex rig. The room knows nothing about mast geometry, so
+        // the same casual trust model applies as caches: the client detects the
+        // skim, the authority owns the one-shot claim and the payout.
+        if (room.state !== 'playing' || !player.alive) return;
+        const towerId = cleanId(message.towerId);
+        if (!towerId || room.hackedTowers.has(towerId)) return;
+        const at = now();
+        if (at - player.lastHackAt < 800) return;
+        player.lastHackAt = at;
+        room.hackedTowers.add(towerId);
+        const rig = rigFor(3);
+        if (player.rigTier < rig.tier) {
+          player.rigTier = rig.tier;
+          if (rig.hull) {
+            player.maxHealth = player.baseMaxHealth + rig.hull;
+            player.health = Math.min(player.maxHealth, player.health + rig.hull);
+          }
+        }
+        broadcast(room, {
+          type: 'hack',
+          towerId,
+          playerId: player.id,
+          callsign: player.callsign,
+          rigTier: player.rigTier,
           health: player.health,
           maxHealth: player.maxHealth,
         });

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BattleRoyaleClient } from '../network/BattleRoyaleClient';
 import { cacheLabel, cacheTier } from '../game/LootManager';
+import { weaponFor } from '../config/rigConfig';
 
 const LIVE_INTERVAL_MS = 250;
 const FEED_LIMIT = 5;
@@ -108,6 +109,7 @@ export function useBattleRoyale() {
           rigTier: self?.rigTier ?? 0,
           rigLabel: cacheTier(self?.rigTier ?? 0).label,
           rigColor: cacheTier(self?.rigTier ?? 0).color,
+          weaponLabel: weaponFor(self?.rigTier ?? 0).label,
         });
       } else if (message.type === 'pickup') {
         const id = ++noticeSeq.current;
@@ -120,7 +122,9 @@ export function useBattleRoyale() {
               : message.cacheType === 'overclock'
                 ? 'Boost fully recharged'
                 : 'Magazine and secondary topped up'
-          } · ${cacheTier(message.rigTier ?? message.tier ?? 0).label} rig`,
+          } · ${cacheTier(message.rigTier ?? message.tier ?? 0).label} rig · ${
+            weaponFor(message.rigTier ?? message.tier ?? 0).label
+          }`,
           tier: message.rigTier ?? message.tier ?? 0,
           callsign: message.callsign,
           self: message.playerId === client.selfId,
@@ -200,6 +204,27 @@ export function useBattleRoyale() {
             selfDeath: false,
           });
         }
+      } else if (message.type === 'hack') {
+        const id = ++noticeSeq.current;
+        setNotice({
+          id,
+          label: 'RELAY SLICED',
+          detail: `${message.callsign} downloaded an Apex rig from the mast`,
+          callsign: message.callsign,
+          self: message.playerId === client.selfId,
+          cacheType: 'hack',
+        });
+        pushFeed({
+          id: `hack-${message.towerId}-${Date.now()}`,
+          killer: message.callsign,
+          victim: 'RELAY MAST',
+          weapon: 'HACKED',
+          selfKill: message.playerId === client.selfId,
+          selfDeath: false,
+        });
+        setTimeout(() => {
+          setNotice((previous) => (previous?.id === id ? null : previous));
+        }, 3500);
       } else if (message.type === 'aegis') {
         const id = ++noticeSeq.current;
         setNotice({

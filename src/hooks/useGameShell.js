@@ -702,11 +702,19 @@ export function useGameShell() {
     // confirmed kills, and a clean-run bonus for never touching storm damage.
     const placementBonus = won ? 750 : Math.max(40, (end.standings.length - placement + 1) * 40);
     const killBonus = kills * 25;
-    const stormBonus = self?.clean === false ? 0 : 200;
+    const cleanRun = self?.clean !== false;
+    const stormBonus = cleanRun ? 200 : 0;
     const reward = placementBonus + killBonus + stormBonus;
+    // A win without ever touching the storm is the one title this mode awards.
+    const earnedTitle = won && cleanRun ? 'STRATOSPHERIC GHOST' : null;
+    const knownTitles = Array.isArray(profileRef.current.titles) ? profileRef.current.titles : [];
+    const titleUnlocked = earnedTitle && !knownTitles.includes(earnedTitle) ? earnedTitle : null;
+    const titles = titleUnlocked ? [...knownTitles, titleUnlocked] : knownTitles;
     const nextProfile = {
       ...profileRef.current,
       coins: profileRef.current.coins + reward,
+      titles,
+      title: titleUnlocked ?? profileRef.current.title ?? '',
       stats: {
         ...profileRef.current.stats,
         // Individual kills were already banked by the flight loop as the relay
@@ -726,6 +734,7 @@ export function useGameShell() {
       placementBonus,
       killBonus,
       stormBonus,
+      titleUnlocked,
       time: end.elapsed,
       mapId: battleRoyale.match?.room?.mapId ?? selectedMap.id,
       winnerCallsign: end.winner?.callsign ?? 'NO SURVIVOR',

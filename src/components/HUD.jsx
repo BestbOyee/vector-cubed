@@ -422,14 +422,30 @@ export default function HUD({
           <div className="text-[9px] font-black text-cyan-300">
             {brNotice.cacheType === 'aegis'
               ? 'Aegis override'
-              : brNotice.self
-                ? 'Nanite cache acquired'
-                : `${brNotice.callsign} collected a cache`}
+              : brNotice.cacheType === 'hack'
+                ? brNotice.self ? 'Relay sliced' : `${brNotice.callsign} sliced a relay`
+                : brNotice.self
+                  ? 'Nanite cache acquired'
+                  : `${brNotice.callsign} collected a cache`}
           </div>
           <div className="mt-0.5 text-[8px] text-slate-400">
-            {brNotice.cacheType === 'aegis'
+            {brNotice.cacheType === 'aegis' || brNotice.cacheType === 'hack'
               ? brNotice.detail
               : `${brNotice.label} · ${brNotice.detail}`}
+          </div>
+        </div>
+      )}
+
+      {brActive && !brEliminated && Number(telemetry.hackProgress) > 0 && (
+        <div className="pointer-events-none fixed bottom-40 left-1/2 z-30 w-[min(260px,60vw)] -translate-x-1/2 rounded-lg border border-cyan-500/40 bg-slate-950/85 px-3 py-2 text-center font-mono uppercase tracking-[0.16em] backdrop-blur-sm">
+          <div className="text-[8px] font-black text-cyan-300">
+            Slicing relay · {Math.round(Number(telemetry.hackProgress) * 100)}%
+          </div>
+          <div className="mt-1 h-1 w-full overflow-hidden rounded bg-slate-800">
+            <div
+              className="h-full bg-cyan-400 transition-[width] duration-75"
+              style={{ width: `${Math.round(Number(telemetry.hackProgress) * 100)}%` }}
+            />
           </div>
         </div>
       )}

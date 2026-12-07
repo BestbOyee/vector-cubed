@@ -33,21 +33,14 @@ export function cacheLabel(type) {
   return CACHE_TYPES[type]?.name ?? 'Nanite Cache';
 }
 
-/**
- * Rarity ladder for the Battle Royale rig. Tier travels with each cache and with
- * every staged supply drop; the room pays the hull and the extra life, the local
- * airframe applies the gun side (see `CombatManager.applyRigTier`).
- */
-export const CACHE_TIERS = [
-  { key: 'STOCK', label: 'Stock', color: '#e2e8f0' },
-  { key: 'REFINED', label: 'Refined', color: '#10b981' },
-  { key: 'MILITARY', label: 'Military', color: '#06b6d4' },
-  { key: 'APEX', label: 'Apex', color: '#8b5cf6' },
-  { key: 'ORBITAL', label: 'Orbital', color: '#f59e0b' },
-];
+// The rarity ladder lives in `config/rigConfig.js` so the room, the airframe and
+// the HUD read the same table; the loot field only needs the display half.
+export { CACHE_TIERS } from '../config/rigConfig';
+import { rigFor } from '../config/rigConfig';
 
 export function cacheTier(tier) {
-  return CACHE_TIERS[Math.max(0, Math.min(CACHE_TIERS.length - 1, Math.round(Number(tier) || 0)))];
+  const rig = rigFor(tier);
+  return { tier: rig.tier, key: rig.key, label: rig.label, color: rig.color };
 }
 
 // Seeded roll so every client agrees on which float is worth diving for.

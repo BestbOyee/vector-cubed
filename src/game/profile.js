@@ -146,6 +146,8 @@ export function normalizeProfile(saved) {
     },
     achievements: { ...(saved.achievements || {}) },
     upgrades: { ...(saved.upgrades || {}) },
+    titles: Array.isArray(saved.titles) ? [...new Set(saved.titles.filter((entry) => typeof entry === 'string'))] : [],
+    title: typeof saved.title === 'string' ? saved.title : '',
     skins: Array.isArray(saved.skins) ? [...saved.skins] : [...base.skins],
   };
   if (!Array.isArray(merged.owned) || merged.owned.length === 0) merged.owned = base.owned;

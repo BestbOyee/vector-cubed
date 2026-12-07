@@ -1255,13 +1255,25 @@ count in the normal standings, so nothing downstream needed a bot branch. Three 
 (scrapper, predator, ace) differ in speed, preferred range and accuracy; a solo human can launch and
 get a full match, and the fill shrinks by one for each human who joins.
 
-**Rig ladder.** Caches and staged drops carry a rarity tier (`LootManager.CACHE_TIERS`: Stock, Refined,
-Military, Apex, Orbital), seeded per index so every client agrees which float is worth the dive. A
-claim above the pilot's current tier upgrades the rig: the room pays +200 max hull and, at Orbital, an
-extra life; `CombatManager.applyRigTier` handles the gun side (+25 % magazine at Military, +20 % bolt
-velocity at Apex). The local tier is applied optimistically on contact and reconciled from the room's
-`pickup` broadcast, which also carries the authoritative hull — snapshots sync `playerMaxHealth` so a
-rigged pilot cannot die client-side before their hull is gone. Rigs reset to Stock between matches.
+**Rig ladder.** Caches and staged drops carry a rarity tier (Stock, Refined, Military, Apex, Orbital),
+seeded per index so every client agrees which float is worth the dive. `config/rigConfig.js` is the one
+table: each step names a weapon (`Stock Kinetic Carbine` → `Twin Heavy Bolters` → `Shard Gatling` →
+`High-Impulse Gauss Rail` → `Experimental Heavy Ion Array`) and a passive module, and the room, the loot
+field, `CombatManager.applyRigTier` and the HUD all read it. Weapons are absolute profiles merged over
+the airframe's own gun, not multipliers, so the HUD label always matches how the aircraft shoots. The
+room pays the parts that must be authoritative — +200 max hull, a 450-point shield cache under Phase
+Inverter, one extra life at Orbital — while `applyRigTier` swaps the gun and applies Capacitor
+Overclock's −25 % boost recharge (remembering the airframe's own recharge on `baseBoostRecharge`). The
+local tier is applied optimistically on contact and reconciled from the room's `pickup` broadcast,
+which also carries the authoritative hull — snapshots sync `playerMaxHealth` so a rigged pilot cannot
+die client-side before their hull is gone. Rigs reset to Stock between matches.
+
+**Relay masts.** `RelayTowers.js` seeds three procedural masts per match (mast, arm, dish, pulsing
+beacon, vertical guidance beam) and `useFlightLoop` starts a counter when the local hull is inside
+17 m. Holding contact for 1.5 s slices the relay: the client marks the mast dark, applies the Apex rig
+locally and sends `hack`. The room owns the one-shot claim (`hackedTowers`), pays the Apex hull and
+broadcasts `hack`, which the HUD prints as "Relay sliced". Like caches this is a casual trust model:
+the client detects the skim, the authority decides whether the mast still had a relay to steal.
 
 **Aegis override.** `room.lastDamageAt` feeds a director in the tick: 25 s into the match, if three or
 more hulls are alive and nobody has taken damage for 20 s, `spawnHunters` drops two hunter-killers on
@@ -1271,7 +1283,9 @@ so they can be shot down like anyone else.
 
 **Debrief salvage.** `matchEnd` standings carry `clean` (never took zone or ceiling damage).
 `useGameShell` pays placement + 25 per kill + a 200 no-storm bonus and passes the itemised breakdown to
-the result screen, which prints Placement / Kill / No-storm / Total salvage instead of one payout.
+the result screen, which prints Placement / Kill / No-storm / Total salvage instead of one payout. A
+win with a clean sheet also unlocks the `STRATOSPHERIC GHOST` title, stored on the profile
+(`titles`/`title`, normalised so duplicates and junk are dropped) and announced on the debrief.
 
 **Nanite caches.** `LootManager.js` seeds 18 cache positions from the match id, samples the local
 terrain (plus four neighbours) and floats a colored core, two rotating rings and a vertical beam

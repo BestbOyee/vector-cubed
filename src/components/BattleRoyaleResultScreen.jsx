@@ -120,6 +120,12 @@ export default function BattleRoyaleResultScreen({ result, mapName, onCommand })
             </span>
           </div>
 
+          {result.titleUnlocked && (
+            <div className="mt-3 rounded-lg border border-amber-400/40 bg-amber-400/10 px-3 py-2 font-mono text-[8px] font-bold uppercase tracking-[0.18em] text-amber-200">
+              Title unlocked · {result.titleUnlocked}
+            </div>
+          )}
+
           <button
             type="button"
             onClick={onCommand}

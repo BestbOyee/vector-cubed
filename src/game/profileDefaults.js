@@ -15,6 +15,9 @@ export function defaultProfile() {
     records: { campaign: {}, endless: {} },
     stats: { kills: 0, runs: 0, cleared: 0 },
     achievements: {},
+    // Cosmetic titles earned in Battle Royale (e.g. STRATOSPHERIC GHOST).
+    titles: [],
+    title: '',
     // droneId -> { plating, weapons, motors } levels
     upgrades: {},
     skins: ['factory'],

@@ -134,7 +134,7 @@ export function useFlightLoop({
       skyDome, csm, baseExposure, activeMapBuilt, groundGetHeightAt,
       particleField, cloudLayer, valleyMist, clutter, downwash,
       physics, combatManager, abilityManager, audio,
-      ringZone, remotePilotLayer,
+      ringZone, remotePilotLayer, relayTowers,
       droneGroup, rotors, blurMat, heatMeshes, nacelles, gimbal,
       thrusterMat, thrusters, boostTrail, strobeMat, muzzleArmMat, beaconMat,
       heatEnabled, heatSources, heatVectors,
@@ -168,6 +168,11 @@ export function useFlightLoop({
         let brLocalEliminated = false;
         let spectatorId = null;
         let lastCachePickupAt = 0;
+        // Relay slicing: the mast the local hull is skimming and how long it has
+        // held contact. 1.5 s finishes the download.
+        let hackTowerId = null;
+        let hackStartedAt = 0;
+        let hackProgress = 0;
         const lootField = isBattleRoyale ? world.lootField : null;
         const unsubscribeBattleRoyale = isBattleRoyale && brClient
           ? brClient.subscribe((message) => {
@@ -212,7 +217,7 @@ export function useFlightLoop({
               } else if (message.type === 'pickup') {
                 lootField?.markPicked(message.cacheId);
                 if (message.playerId === brSelfId) {
-                  if (Number.isFinite(message.rigTier)) combatManager.applyRigTier(message.rigTier);
+                  if (Number.isFinite(message.rigTier)) combatManager.applyRigTier(message.rigTier, physics);
                   if (message.maxHealth > 0) combatManager.playerMaxHealth = message.maxHealth;
                 }
               } else if (message.type === 'supplyDrop') {
@@ -358,7 +363,7 @@ export function useFlightLoop({
           combatManager.playerHealth = combatManager.playerMaxHealth;
           combatManager.kills = 0;
           combatManager.score = 0;
-          combatManager.applyRigTier(0);
+          combatManager.applyRigTier(0, physics);
           lastKills = 0;
           brElapsed = Math.max(0, (Date.now() - (brMatch?.startedAt ?? Date.now())) / 1000);
           setCampaignState(null);
@@ -466,8 +471,29 @@ export function useFlightLoop({
           ? Math.hypot(physics.position.x - brZone.cx, physics.position.z - brZone.cz) > brZone.radius
           : false;
         ringZone?.update(delta, brZone, outside);
+        relayTowers?.update(delta, brElapsed);
         if (!combatManager.isPlayerDead && !brLocalEliminated && appStateRef.current === 'PLAYING') {
           const now = performance.now();
+          // Relay slicing: hold contact with a mast to steal its relay.
+          const tower = relayTowers?.nearest(physics.position, relayTowers.radius);
+          if (tower) {
+            if (hackTowerId !== tower.id) {
+              hackTowerId = tower.id;
+              hackStartedAt = now;
+            }
+            hackProgress = Math.min(1, (now - hackStartedAt) / 1500);
+            if (hackProgress >= 1) {
+              relayTowers.markHacked(tower.id);
+              combatManager.applyRigTier(3, physics);
+              brClient?.send({ type: 'hack', towerId: tower.id });
+              hackTowerId = null;
+              hackStartedAt = 0;
+              hackProgress = 0;
+            }
+          } else {
+            hackTowerId = null;
+            hackProgress = 0;
+          }
           if (now - lastCachePickupAt > 750) {
             const cache = lootField?.nearest(physics.position, 8.5);
             if (cache && !lootField.isPicked(cache.id)) {
@@ -477,7 +503,7 @@ export function useFlightLoop({
               // The crate's rarity upgrades the rig. Applied locally for the same
               // frame, then reconciled against the room's confirmed tier in the
               // pickup broadcast (which also carries the authoritative hull).
-              combatManager.applyRigTier(cache.tier ?? 0);
+              combatManager.applyRigTier(cache.tier ?? 0, physics);
               brClient?.sendPickup(cache.id, cache.type, cache.tier ?? 0);
             }
           }
@@ -1071,6 +1097,7 @@ export function useFlightLoop({
               : null,
           radarRange: combatManager.radarRange,
           radarJammed: combatManager.radarJammed,
+          hackProgress: isBattleRoyale ? hackProgress : 0,
           updraft: physics.updraftStrength,
           diagnostics: {
             fps: Math.round(smoothedRenderFps),

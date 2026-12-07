@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { RIG_TIERS, rigFor, weaponFor } from '../config/rigConfig';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createColliderGrid } from '../utils/colliderGrid';
 import { SECONDARY_MODES } from '../game/secondaryWeapons';
@@ -809,11 +810,10 @@ export class CombatManager {
     // Magazine state: firing consumes one round; an empty magazine blocks the
     // trigger and starts a reload, and KeyR starts one manually when not full.
     this.magSize = this.playerWeapon.magSize;
-    // Baseline for the Battle Royale rig ladder: upgrades multiply these, and
-    // resetting the rig must return to the airframe's own numbers, not to the
-    // last tier the pilot held.
-    this.baseMagSize = this.magSize;
-    this.baseWeaponSpeed = this.playerWeapon.speed;
+    // The airframe's own gun is the Stock baseline for the Battle Royale rig
+    // ladder; tier weapons merge over this so unknown fields survive and a
+    // reset returns to the airframe, not to the last tier held.
+    this.baseWeapon = { ...this.playerWeapon };
     this.rigTier = 0;
     this.reloadDuration = this.playerWeapon.reloadTime;
     this.ammo = this.magSize;
@@ -1227,14 +1227,25 @@ export class CombatManager {
    *   3 · Apex      +20 % bolt velocity on top
    *   4 · Orbital   unchanged gun, the extra life is the reward
    */
-  applyRigTier(tier) {
-    const rank = Math.max(0, Math.min(4, Math.round(Number(tier) || 0)));
+  applyRigTier(tier, playerPhysics = null) {
+    const rank = Math.max(0, Math.min(RIG_TIERS.length - 1, Math.round(Number(tier) || 0)));
     if (rank === this.rigTier) return false;
     this.rigTier = rank;
-    this.magSize = Math.round(this.baseMagSize * (rank >= 2 ? 1.25 : 1));
+    const rig = rigFor(rank);
+    this.playerWeapon = { ...this.baseWeapon, ...weaponFor(rank) };
+    this.magSize = this.playerWeapon.magSize;
+    this.reloadDuration = this.playerWeapon.reloadTime;
     this.ammo = Math.min(this.ammo, this.magSize);
-    this.playerWeapon.speed = this.baseWeaponSpeed * (rank >= 3 ? 1.2 : 1);
     this.playerLaserSpeed = this.playerWeapon.speed;
+    // Capacitor Overclock: faster boost turnaround. The airframe's own recharge
+    // is remembered on the physics body so downgrades (and match resets) restore
+    // it instead of compounding the discount.
+    if (playerPhysics && Number.isFinite(playerPhysics.boostRecharge)) {
+      if (!Number.isFinite(playerPhysics.baseBoostRecharge)) {
+        playerPhysics.baseBoostRecharge = playerPhysics.boostRecharge;
+      }
+      playerPhysics.boostRecharge = playerPhysics.baseBoostRecharge * (rank >= 2 ? 0.75 : 1);
+    }
     return true;
   }
 
