@@ -25,18 +25,30 @@ the end of a match: everyone stays linked and the host can press Launch again fo
 
 ### Relays
 
-`wss://public.cloud.shiftr.io:443/mqtt` (shared credentials `public` / `public`, nothing to sign up
-for), HiveMQ on 8884 and the Mosquitto test server on 8081. All three are tried **in parallel** and
-the first one to answer carries the room, so a network that black-holes one broker costs its own
-timeout instead of three in a row. They are public test brokers: topics are readable by anyone who
-knows the room code and there is no uptime guarantee. To use your own broker, set
-`VITE_ROYALE_BROKER=wss://host:port/mqtt` at build time.
+Five anonymous brokers, tried **in order**, first one that answers carries the room:
 
-No account is involved anywhere in this path, and none can be: as of December 2026 Shiftr is the
-only public broker that offers anonymous MQTT over `wss` on port 443 (EMQX on 8084 dropped half of
-20 probe messages, `mqtt.eclipseprojects.io:443` and `test.mosquitto.org:443` do not answer), so
-there is no second free 443 endpoint to add as a fallback. Any service that would widen the odds —
-Ably, PubNub, a Cloudflare Worker — needs an account.
+| Order | Endpoint | Port | Notes |
+| --- | --- | --- | --- |
+| 1 | `public.cloud.shiftr.io/mqtt` | 443 | `public` / `public`, nothing to sign up for |
+| 2 | `iot.coreflux.cloud/mqtt` | 443 | second account-free relay on the HTTPS port |
+| 3 | `test.mosquitto.org` | 8081 | Eclipse's classic test server |
+| 4 | `broker.hivemq.com/mqtt` | 8884 | HiveMQ sandbox |
+| 5 | `broker.connectmq.com/mqtt` | 8084 | last resort, ~10 % packet loss at 12.5 Hz |
+
+**The order is deliberately deterministic, not a race.** Two pilots only meet if they end up on the
+same broker, and the only thing they share is the room code — so both walk the same list and stop at
+the same first reachable entry. A parallel race would connect the host to one broker and a guest to
+another, and the join would time out with both sides looking healthy. Each attempt gets a 3 s budget,
+so a network that allows only the third relay opens a room in roughly 6–7 s rather than 21.
+
+They are public test brokers: topics are readable by anyone who knows the room code and there is no
+uptime guarantee. To use your own broker, set `VITE_ROYALE_BROKER=wss://host:port/mqtt` at build
+time (it is tried before all five).
+
+No account is involved anywhere in this path. The account-free ceiling is what public infrastructure
+offers: EMQX on 8084 and `mqtt.eclipseprojects.io:443` are unreliable or dead, `mqtt.tyckr.io` did not
+answer on any WebSocket port, and bevywise has no `wss` listener at all. Services that would widen
+the odds further — Ably, PubNub, a Cloudflare Worker — need an account.
 
 ### Testing it on the Chromebook
 
@@ -44,9 +56,9 @@ Ably, PubNub, a Cloudflare Worker — needs an account.
 2. In the **Relay check** row press **Test connection**. Each relay is listed with a verdict:
    `reachable · 97 ms` means DNS, TLS, the WebSocket upgrade and MQTT all work from that device;
    `blocked` or `no answer` means this network drops that endpoint.
-   - `3/3` (or even `1/3`) reachable: rooms work here. Press **Create room** on one device and
+   - Anything above zero reachable: rooms work here. Press **Create room** on one device and
      **Join** the five-character code on another.
-   - `0/3` reachable: the network blocks the relay. Nothing that can be installed client-side fixes
+   - `0/5` reachable: the network blocks every relay. Nothing that can be installed client-side fixes
      it; the options are a different network, or asking IT to allow one hostname and pointing
      `VITE_ROYALE_BROKER`/`VITE_ROYALE_WORKER_URL` at a relay there.
 3. Once in a room, the header should read `1/32 linked` on the host and `2/32` after a second pilot

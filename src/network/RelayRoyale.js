@@ -11,9 +11,13 @@ import { createRoyaleRooms, makeRoomCode } from '../game/royaleRooms';
  * for a network that blocks all three.
  */
 export const RELAY_BROKERS = [
+  // Ordered by how far the port/hostname travels through a locked-down network:
+  // 443 first, then the classic test servers, then the WebSocket-only ports.
   { url: 'wss://public.cloud.shiftr.io:443/mqtt', username: 'public', password: 'public' },
-  { url: 'wss://broker.hivemq.com:8884/mqtt' },
+  { url: 'wss://iot.coreflux.cloud:443/mqtt' },
   { url: 'wss://test.mosquitto.org:8081/' },
+  { url: 'wss://broker.hivemq.com:8884/mqtt' },
+  { url: 'wss://broker.connectmq.com:8084/mqtt' },
 ];
 
 function brokerList() {
@@ -43,7 +47,7 @@ function transportFactories() {
 
 const TOPIC_ROOT = 'vc3royale/v2';
 const TICK_MS = 50;
-const CONNECT_TIMEOUT_MS = 7000;
+const CONNECT_TIMEOUT_MS = 3000;
 const JOIN_TIMEOUT_MS = 12000;
 const JOIN_RETRY_MS = 2500;
 const PING_MS = 4000;
@@ -181,48 +185,37 @@ export class RelayRoyale {
   }
 
   /**
-   * Race every transport and keep the first one that answers.
+   * Try the relays one at a time, in order, and keep the first that answers.
    *
-   * Trying them in sequence means a network that black-holes one broker makes
-   * the pilot wait for its timeout before the next is even tried — three blocked
-   * brokers was 21 seconds of spinner before the error. Racing caps that at the
-   * slowest single attempt, and a room opens on whichever relay this network
-   * actually allows. The runners-up are closed as soon as a winner lands.
+   * The order has to stay deterministic. Two pilots only meet if they end up on
+   * the same broker, and the only thing they share is the room code, so both
+   * must reach the same decision from the same list: first reachable entry. A
+   * parallel race would let a host land on one broker and a guest on another —
+   * each would connect fine and never see the other's packets.
+   *
+   * The cost of serial is a timeout per blocked broker, so the per-broker budget
+   * is short (3 s): a room still opens on the first working relay of a school
+   * network in a few seconds, and a relay that is merely slow is likely slow for
+   * both pilots, who therefore skip it together.
    */
   async _connect() {
-    const factories = transportFactories();
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      let pending = factories.length;
-      let failure = 'CONNECT_FAILED';
-      for (const createRelay of factories) {
-        const relay = createRelay();
-        relay.onMessage = (topic, payload) => this._receive(topic, payload);
-        relay.onStatus = (status) => {
-          if (status === 'lost') this._lost();
-        };
-        relay.connect(CONNECT_TIMEOUT_MS).then(
-          () => {
-            if (settled) {
-              relay.close();
-              return;
-            }
-            settled = true;
-            this.relay = relay;
-            resolve();
-          },
-          (error) => {
-            failure = error?.message === 'CONNECT_TIMEOUT' ? 'CONNECT_TIMEOUT' : 'CONNECT_FAILED';
-            relay.close();
-            pending -= 1;
-            if (pending === 0 && !settled) {
-              settled = true;
-              reject(new Error(failure));
-            }
-          }
-        );
+    let failure = 'CONNECT_FAILED';
+    for (const createRelay of transportFactories()) {
+      const relay = createRelay();
+      relay.onMessage = (topic, payload) => this._receive(topic, payload);
+      relay.onStatus = (status) => {
+        if (status === 'lost') this._lost();
+      };
+      try {
+        await relay.connect(CONNECT_TIMEOUT_MS);
+        this.relay = relay;
+        return;
+      } catch (error) {
+        failure = error?.message === 'CONNECT_TIMEOUT' ? 'CONNECT_TIMEOUT' : 'CONNECT_FAILED';
+        relay.close();
       }
-    });
+    }
+    throw new Error(failure);
   }
 
   _receive(topic, payload) {

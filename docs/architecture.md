@@ -1168,18 +1168,27 @@ simulates flight. The pilot who presses **Create room** runs that engine in thei
 one code path. Every other pilot reaches them through a public MQTT broker over `wss` on port 443:
 guests publish to `vc3royale/v2/<CODE>/in`, the host answers on `.../out`, and `src/network/MqttRelay.js`
 is a dependency-free MQTT 3.1.1 client (CONNECT/SUBSCRIBE/PUBLISH QoS 0, PINGREQ, reconnect with the
-same client id). Brokers: Shiftr's public instance on 443 (`public`/`public`), HiveMQ 8884, the
-Mosquitto test server 8081; `VITE_ROYALE_BROKER` prepends one of your own. They are dialled **in
-parallel** and the first CONNACK wins, so a network that black-holes a broker pays one timeout rather
-than three in sequence (measured: 438 ms to open a room where the serial version could spend 21 s).
-Losing sockets are closed as soon as a winner lands.
+same client id). Brokers, in this order: Shiftr's public instance on 443 (`public`/`public`),
+`iot.coreflux.cloud` on 443, the Mosquitto test server 8081, HiveMQ 8884, `broker.connectmq.com`
+8084; `VITE_ROYALE_BROKER` prepends one of your own.
+
+They are dialled **serially and deterministically**, 3 s per attempt. The order is a correctness
+requirement, not a preference: two pilots only meet if they land on the same broker, and the room
+code is the only thing they share, so both must derive the same choice — the first reachable entry.
+A parallel race (tried, then reverted) connects the host to whichever broker answers fastest on that
+machine and the guest to whichever answers fastest on theirs; both report a healthy link and the
+join times out with `ROOM_NOT_FOUND`. Serial with a short budget costs one timeout per blocked
+relay: a network that allows only the third opens a room in 6–7 s instead of 21.
 
 Because a managed Chromebook has no devtools, `src/network/relayCheck.js` answers "can this device
 reach a relay at all?" from the lobby: it opens each broker, subscribes a private `vc3probe/…` topic,
 publishes one message and reports the round trip, or `blocked`/`no answer`. That distinguishes a
-filtered network from a wrong room code. No account exists on this path and none can: Shiftr is the
-only anonymous MQTT-over-`wss`-on-443 broker left (EMQX 8084 dropped 50 % of probes; the Eclipse and
-Mosquitto 443 endpoints do not answer).
+filtered network from a wrong room code. A school Chromebook reported 1 of 3 reachable (only
+`test.mosquitto.org:8081`, with Shiftr and HiveMQ blocked), which is why the list now carries two
+independent relays on port 443. Probed on 2026-12-07 with two clients and 98 messages at 12.5 Hz:
+coreflux 98/98 at ~245 ms, Mosquitto 98/98, connectmq 88/98; EMQX 8084 dropped half, `tyckr.io`
+answered on no WebSocket port, `mqtt.eclipseprojects.io:443` is dead and bevywise has no `wss`
+listener. No account exists on this path.
 
 **Same-origin relay.** `server/cloudflare/` is a Cloudflare Worker plus one Durable Object per room
 code that plays the broker's part on a hostname you control — the only free option against a filter
