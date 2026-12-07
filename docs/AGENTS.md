@@ -677,6 +677,13 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       ammo), remote low-LOD pilot proxies, radar/target lock/PvP lasers and secondaries, kill feed,
       spectator orbit with Left/Right pilot cycling, winner payout and dedicated result screen. Room
       instructions are in `server/README.md`; `server/index.js` now serves accounts only.
+- [x] Sky Collapse, mode pass (2026-12-07): the ion ring is a 3D cylinder whose ceiling descends to
+      40 m, insertion is a controllable 450 m dive (heat-shield glow, airbrake flare prompt), and the
+      rig is a five-gun ladder plus two collectable module slots (Weave/Capacitor/Phase/Aegis) so
+      mixed builds exist. Relay masts are sliced by skimming for 1.5 s and install a Phase Inverter;
+      a two-trigger Aegis director (damage stagnation or every survivor beyond 72 % radius) drops two
+      hunter-killers. Salvage is itemised, a clean win awards the STRATOSPHERIC GHOST title, unsliced
+      masts are radar pips, camping hulls pulse on radar, and AI fill to eight is a lobby toggle.
 - [x] Story-ordered campaign timeline on Launch: chapter order (Verdant → Canyon → Dust → Flooded →
       Jungle → Arctic → Volcanic → Storm → Cyber → Orbital), act dividers, threat/progress pips. Each
       later arena requires the previous operation at 5/5; DEV and existing own progress bypass the gate.

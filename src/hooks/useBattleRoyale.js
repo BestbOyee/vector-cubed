@@ -7,7 +7,8 @@ import { weaponFor, moduleFor, modulesLabel } from '../config/rigConfig';
 function pickupModuleDetail(message) {
   const granted = String(message.module ?? '');
   if (!granted) return '';
-  if (granted.startsWith('patch:')) return ' · slot full · +150 hull patch';
+  // A patch means the crate's module was a duplicate or both slots were taken.
+  if (granted.startsWith('patch:')) return ' · +150 hull patch';
   const module = moduleFor(granted);
   return module ? ` · ${module.label} (${module.detail})` : '';
 }

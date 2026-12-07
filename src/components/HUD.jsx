@@ -393,7 +393,11 @@ export default function HUD({
             Ceiling {brLive?.ceiling ?? 0} m
           </span>
           <span className="h-4 w-px bg-slate-700" />
-          <span className="text-right leading-tight" style={{ color: brLive?.rigColor ?? '#e2e8f0' }}>
+          <span
+            className="text-right leading-tight"
+            style={{ color: brLive?.rigColor ?? '#e2e8f0' }}
+            title={`${brLive?.weaponLabel ?? 'Stock Kinetic Carbine'} · ${brLive?.moduleLabel ?? 'No modules'}`}
+          >
             Rig {brLive?.rigLabel ?? 'Stock'}
             {brLive?.modules?.length > 0 && (
               <span className="block text-[7px] tracking-[0.14em] text-slate-400">
@@ -414,6 +418,20 @@ export default function HUD({
         <div className="pointer-events-none fixed left-1/2 top-[138px] z-30 -translate-x-1/2 rounded-lg border border-amber-400/50 bg-amber-400/15 px-4 py-1.5 text-center font-mono text-[10px] font-black uppercase tracking-[0.2em] text-amber-200 shadow-[0_0_24px_rgba(251,191,36,0.2)]">
           Above the ion ceiling · descend below {brLive?.ceiling ?? 0} m
         </div>
+      )}
+
+      {/* Heat shield: a screen-space glow that fades out as the hull reaches the
+          flare window, so the plunge reads as re-entry rather than a teleport. */}
+      {brActive && !brEliminated && Number(telemetry.altitude) > 120 && (
+        <div
+          className="pointer-events-none fixed inset-0 z-10"
+          style={{
+            opacity: Math.min(0.5, Math.max(0, (Number(telemetry.altitude) - 120) / 330) * 0.5),
+            background:
+              'radial-gradient(ellipse at 50% 50%, rgba(0,0,0,0) 36%, rgba(249,115,22,0.28) 66%, rgba(239,68,68,0.55) 100%)',
+            mixBlendMode: 'screen',
+          }}
+        />
       )}
 
       {brActive && !brEliminated && Number(telemetry.altitude) > 300 && (brLive?.elapsed ?? 0) < 20 && (
