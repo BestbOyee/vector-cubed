@@ -150,7 +150,7 @@ export function useFlightLoop({
         // deaths are edge-detected here so a level never re-awards coins.
         let campaignRun = null;
         let campaignHud = null;
-        // Narrative runs with the sortie: one director per campaign level, and
+        // Narrative runs with the mission: one director per campaign level, and
         // the ability counter it watches to confirm an F activation.
         let narrative = null;
         let abilityActivations = 0;
@@ -234,7 +234,7 @@ export function useFlightLoop({
             kills,
           });
           grant(next);
-          // A finished sortie is a discrete save point: push immediately instead
+          // A finished mission is a discrete save point: push immediately instead
           // of waiting for the debounced profile effect.
           flushProfileSync(profileRef.current);
           const best = bestRun(next, mode, selectedMap.id, plan.level);
@@ -257,7 +257,7 @@ export function useFlightLoop({
                 ? plan.level + 1
                 : null,
           });
-          // The sortie is over. GAME_OVER unmounts this entire session, which
+          // The mission is over. GAME_OVER unmounts this entire session, which
           // disposes the world and guarantees the debrief cannot resume it.
           setCampaignState(null);
           setAppState('GAME_OVER');
@@ -293,7 +293,7 @@ export function useFlightLoop({
             lastKills = combatManager.kills;
             campaignHud = null;
             campaignRun.start();
-            narrative?.play(TRIGGERS.SORTIE_START);
+            narrative?.play(TRIGGERS.MISSION_START);
             abilityActivations = abilityManager.activations;
             const snapshot = campaignRun.snapshot();
             campaignHud = snapshot;

@@ -1273,7 +1273,7 @@ export class CombatManager {
   }
 
   /**
-   * Fresh sortie on an already-built map: full hull, loaded gun and missile
+   * Fresh mission on an already-built map: full hull, loaded gun and missile
    * rack, no active lock, and a clean score/kill tally. Called before the
    * CampaignRun is constructed so that run's kill baseline starts at zero.
    */
@@ -1316,7 +1316,7 @@ export class CombatManager {
       playerPhysics.isBoosting = false;
       playerPhysics.isBraking = false;
       // Spawn the new wave around the reset position, not wherever the
-      // previous sortie ended.
+      // previous mission ended.
       this._playerPosition = playerPhysics.position;
     }
 

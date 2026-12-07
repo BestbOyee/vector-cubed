@@ -629,7 +629,7 @@ export default function HomeScreen({
                 className="flex w-full items-center justify-center gap-2 rounded-xl bg-cyan-500 py-3 font-mono text-xs font-black uppercase tracking-[0.2em] text-gray-950 transition-colors hover:bg-cyan-400"
               >
                 <Play className="h-4 w-4" />
-                {mode === 'campaign' ? 'Launch sortie' : 'Start survival'}
+                {mode === 'campaign' ? 'Launch' : 'Start survival'}
               </button>
             </section>
 
@@ -1050,7 +1050,7 @@ export default function HomeScreen({
                   })}
                 </div>
                 <p className="mt-2 text-[9px] leading-relaxed text-slate-500">
-                  Each airframe carries its own hardpoint pair. Ammo refills on every new sortie;
+                  Each airframe carries its own hardpoint pair. Ammo refills on every new mission;
                   right-click fires the selected mode.
                 </p>
               </section>
@@ -1133,7 +1133,7 @@ export default function HomeScreen({
                   <SettingsSection title="Flight Controls" subtitle="Feel & assist">
                     <SettingRow
                       label="Flight assist default"
-                      hint="Applied at the start of every sortie. G toggles it in flight."
+                      hint="Applied at the start of every mission. G toggles it in flight."
                     >
                       <Segmented
                         value={settings.flightAssistDefault}
@@ -1409,7 +1409,7 @@ export default function HomeScreen({
                   <div className="rounded border border-cyan-500/20 bg-cyan-500/[0.06] px-2.5 py-2 text-[9px] leading-relaxed text-slate-400">
                     Every voice is generated with Web Audio — no samples or audio files. The rotor,
                     weapons, arena ambience and proximity warning each have their own bus under
-                    Master. Changes apply live during a sortie.
+                    Master. Changes apply live during a mission.
                   </div>
                   {[
                     ['Master volume', 'audioMaster'],

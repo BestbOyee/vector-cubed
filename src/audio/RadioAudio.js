@@ -4,7 +4,7 @@
  * Zero assets: the open cue is a 40 ms dual-sine chirp (880 Hz + 1760 Hz, both
  * swept up an octave), the close cue is a short high-passed noise pop. The
  * AudioContext is built lazily on the first transmission, which always happens
- * after the player has clicked into a sortie, so no context exists behind the
+ * after the player has clicked into a mission, so no context exists behind the
  * main menu. This module only owns comms cues; the engine/weapon graph lives
  * in EngineSound. `setRadioLevel` lets the settings mixer (master × avionics)
  * follow the player's sliders without rebuilding the context.
@@ -66,7 +66,7 @@ export function setRadioMuted(next) {
   if (master) master.gain.value = MASTER_LEVEL * userLevel * (muted ? 0 : 1);
 }
 
-/** Close the comms context when a sortie unmounts. The next transmission
+/** Close the comms context when a mission unmounts. The next transmission
  *  rebuilds it lazily, so the menu never inherits a live context. */
 export function disposeRadioAudio() {
   if (context) context.close().catch(() => {});

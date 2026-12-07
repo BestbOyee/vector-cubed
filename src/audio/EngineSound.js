@@ -1,7 +1,7 @@
 /**
  * EngineSound
  * ------------------------------------------------------------
- * Procedural Web Audio for the whole sortie. Zero assets:
+ * Procedural Web Audio for the whole mission. Zero assets:
  * - Rotor hum + wind, pitched by throttle, airspeed and acceleration load
  * - Weapon one-shots: player/enemy lasers, hull hits, explosions
  * - Per-map ambience beds (ten arena tracks)

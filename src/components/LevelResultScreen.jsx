@@ -34,7 +34,7 @@ function ResultStat({ icon: Icon, label, value, tone }) {
 }
 
 /**
- * End-of-run screen. A finished (or failed) sortie leaves the flight sim and
+ * End-of-run screen. A finished (or failed) mission leaves the flight sim and
  * lands here instead of dropping back onto the deploy overlay, so the result
  * is the focus and the next action is one click away.
  */
@@ -102,7 +102,7 @@ export default function LevelResultScreen({ result, mapName, onNext, onRetry, on
             <span className="mr-1 text-cyan-400/70">//</span>Vector³
           </span>
           <span className="font-mono text-[9px] font-bold uppercase tracking-[0.18em] text-slate-400">
-            {result.endless ? 'Debrief' : `Sortie L${result.level}`}
+            {result.endless ? 'Debrief' : `Mission L${result.level}`}
           </span>
         </div>
 

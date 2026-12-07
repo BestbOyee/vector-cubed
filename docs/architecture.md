@@ -30,16 +30,15 @@ stylesheet (13.5 kB gzip; the exact size moves with what Tailwind scans).
 │   ├── architecture.md          # this file — as-built description + build plan
 │   └── AGENTS.md                # rules, contracts, ordered backlog
 ├── server/
-│   ├── README.md                # companion API + LAN room-relay setup and protocol
-│   ├── index.js                 # optional Express 5 + SQLite auth/profile API, static dist, /ws
-│   ├── battleRoyale.js          # in-memory room relay: roster, clock, ion ring, health/eliminations
+│   ├── README.md                # companion API setup and the serverless room flow
+│   ├── index.js                 # optional Express 5 + SQLite auth/profile API + static dist
 │   └── data/                    # game.db + WAL files (gitignored)
 ├── src/
 │   ├── App.jsx                  # lifecycle switch: GameSession only while playing/paused
 │   ├── hooks/
 │   │   ├── useWorld.js          # 1292 lines: scene/renderer/post chain, map + player build, input, dispose
 │   │   ├── useFlightLoop.js     # animation frame, campaign/Battle Royale lifecycle, camera, HUD push
-│   │   ├── useBattleRoyale.js   # room-code lobby state, relay events, live roster/ring/feed
+│   │   ├── useBattleRoyale.js   # room-code lobby state, room events, live roster/ring/feed
 │   │   └── useGameShell.js      # state machine, profile, economy, DEV access, run/deploy/pause handlers
 │   ├── main.jsx
 │   ├── index.css
@@ -62,7 +61,8 @@ stylesheet (13.5 kB gzip; the exact size moves with what Tailwind scans).
 │   │   ├── BattleRoyaleResultScreen.jsx # placement, kills, payout, winner and return-to-command
 │   │   └── LevelResultScreen.jsx # debrief: outcome, time, kills, payout, next/retry/command
 │   ├── network/
-│   │   └── BattleRoyaleClient.js # one WebSocket, 20 Hz transforms, 15 Hz snapshots, room events
+│   │   ├── BattleRoyaleClient.js # session state, 20 Hz transforms, room events
+│   │   └── PeerRoyale.js        # host/guest WebRTC transport, host runs the room engine
 │   ├── services/
 │   │   └── auth.js              # JWT session, cloud profile pull/push, debounced sync
 │   ├── game/
@@ -1003,8 +1003,8 @@ third-party identity exists.
   `TOKEN_TTL` (30d) and `GAME_DB_PATH` (`server/data/game.db`). Without `JWT_SECRET` the server warns
   and uses a development fallback; a deployed instance must set it. `server/data/` and `.env` are
   gitignored, and `npm run server` / `npm run server:dev` (watch mode) run the standalone entry
-  point, which also serves `dist/` on 8787. Dev and preview only proxy `/api` here; the room relay
-  runs inside the Vite process instead (see 4.18).
+  point, which also serves `dist/` on 8787. Vite only proxies `/api` here; rooms are peer-to-peer
+  and never touch this server (see 4.18).
 - **Local-first client** (`src/services/auth.js`): the profile still saves to
   `drone-combat-profile-v1` first. Signed-in changes schedule a cloud PUT with a 5 s debounce;
   `flushProfileSync` forces a save at run end and on `beforeunload`. Session keys are separate
@@ -1131,17 +1131,17 @@ restored DEV; logout cleared the marker and returned to the 0-coin guest save. N
 
 ### 4.18 Sky Collapse & campaign timeline
 
-**Room relay.** `server/battleRoyale.js` claims `/ws` on whatever HTTP server it is given, routing
-upgrades by pathname so it can share a server with Vite's HMR socket, and Express serves `dist/` plus
-the relay on 8787 in production. In dev and preview the `inProcessRelay` plugin in `vite.config.js`
-imports the same module and attaches it to the Vite HTTP server, so creating a room needs one command
-and no second port; the relay depends only on `ws`, which also covers machines where the account
-database cannot build. Rooms are in-memory maps keyed
-by a five-character code (32 pilots max). The relay owns lobby membership, the match clock, spawn
-ring, ion-ring phase/radius, server-authoritative zone damage, health and eliminations. It never
-simulates flight. Clients send `state` at 20 Hz; the relay broadcasts a 15 Hz snapshot with every
-pilot's transform/health/kills plus the current zone. The host sends `start`; every client receives
-the same `matchStart` roster and spawn packet.
+**Room authority.** `src/game/royaleRooms.js` holds the whole room engine — membership, five-character
+codes (32 pilots max), the match clock, spawn ring, ion-ring phase/radius, zone damage, health,
+eliminations and cache claims — over an abstract connection (`send(message)`, `ready`). It never
+simulates flight. The pilot who presses **Create room** runs that engine in their browser
+(`src/network/PeerRoyale.js`) and every other pilot connects to them over a WebRTC data channel;
+PeerJS's public broker only swaps connection offers, and the host's own player loops through the
+same engine so there is one code path. Nothing has to be installed, started or deployed: static
+`dist/` hosting is enough, and the room lives as long as the host's tab. Clients send `state` at
+20 Hz; the host broadcasts a 15 Hz snapshot with every pilot's transform/health/kills plus the zone.
+The host sends `start`; every client receives the same `matchStart` roster and spawn packet. Guest
+connections are marked `allowCreate: false`, so only the host's own button opens a room.
 
 Zone phases: stable for 20 s, collapse I to 240 m at 120 s, collapse II to 120 m at 210 s and the
 final 35 m vortex at 270 s (values are fractions of a 390 m arena, so smaller arenas scale down). The
@@ -1152,19 +1152,20 @@ no slow carrier countdown, the lobby itself is the hold.
 **Nanite caches.** `LootManager.js` seeds 18 cache positions from the match id, samples the local
 terrain (plus four neighbours) and floats a colored core, two rotating rings and a vertical beam
 34 m above the high point. The layout is bit-identical on every client without shipping positions
-over the wire. The relay accepts the first `pickup` for each cache id (700 ms per-pilot cooldown)
+over the wire. The room authority accepts the first `pickup` for each cache id (700 ms per-pilot
+cooldown)
 and broadcasts the claim; `applyNaniteCache` applies shield `+300`, an immediate full boost or a
 full magazine plus two secondary rounds. A cache is hidden locally on claim and removed for every
-other pilot by the broadcast. This is a casual trust model: the client detects contact, the relay
-owns the one-shot claim and shield result.
+other pilot by the broadcast. This is a casual trust model: the client detects contact, the room
+authority owns the one-shot claim and shield result.
 
-**Client.** `BattleRoyaleClient` keeps one socket across the home→session transition. `useBattleRoyale`
-subscribes for lobby/room/zone/feed/result state; `useWorld` builds `RingZone` and one low-LOD proxy
-per opponent before `applyCsmToScene`; `CombatManager` accepts those proxies as remote targets, so
-the existing sticky lock, lead solver, bolts, missiles, flak and radar work unchanged. Remote hits
-call `onRemoteHit` → relay `hit`; the relay applies capped damage and broadcasts it. Local collision
-and map hazards call `onSelfDamage`; incoming relay damage calls `applyNetworkDamage` and disables
-the normal 3 s respawn. `useFlightLoop` streams the local transform, updates the ring/proxies/cache
+**Client.** `BattleRoyaleClient` keeps one peer session across the home→session transition;
+`useBattleRoyale` subscribes for lobby/room/zone/feed/result state. `useWorld` builds `RingZone` and
+one low-LOD proxy per opponent before `applyCsmToScene`; `CombatManager` accepts those proxies as
+remote targets, so the existing sticky lock, lead solver, bolts, missiles, flak and radar work
+unchanged. Remote hits call `onRemoteHit` → `hit`; the authority applies capped damage and broadcasts
+it. Local collision and map hazards call `onSelfDamage`; incoming network damage calls
+`applyNetworkDamage` and disables the normal 3 s respawn. `useFlightLoop` streams the local transform, updates the ring/proxies/cache
 pulses from snapshots, mirrors kills, and switches the chase camera to a slow orbit around the nearest
 surviving pilot after elimination; ArrowLeft/ArrowRight cycle the target while the compact death
 panel names the pilot being watched. `matchEnd` waits until at most one pilot is alive, then banks the
@@ -1176,19 +1177,20 @@ The Launch tab renders act dividers and operation nodes with threat, arena, 0–
 An arena is unlocked when it is first in the route, DEV is active, the save already has progress on
 it, or the previous chapter is at 5/5. Both the disabled node and `handleSelectMap` enforce the rule.
 
-Verified 2026-12-06: two muted headless Chrome instances created/joined room `AW2EW`, both mounted a
-canvas, showed `ALIVE 2/2`, and relayed transforms (`0 contacts +1 far` on radar). Three head-on
-laser hits dropped each hull to 96 % and left `IMPACT −20`; the relay test independently covered
-create/join, transform relay, a 120-damage elimination, killer credit and `matchEnd` winner. The
-browser run reached the 750-coin winner payout and returned to the command screen. Timeline checks
-with `campaign.verdant = 5` enabled Canyon and left Dust locked; adding `canyon = 5` unlocked Dust.
+Earlier passes (WebSocket relay, since removed): two muted headless Chrome instances created/joined
+room `AW2EW` with `ALIVE 2/2` and exchanged laser hits; a three-pilot room spawned at Y=320, announced
+a cache claim in both browsers, waited for the second elimination before `matchEnd`, and cycled the
+spectator camera between survivors. Timeline checks with `campaign.verdant = 5` enabled Canyon and
+left Dust locked; adding `canyon = 5` unlocked Dust.
 
-Second pass: a three-pilot room spawned all pilots at Y=320, a relay cache claim appeared in both
-browsers as `CHARLIE COLLECTED A CACHE · SHIELD RECHARGER · +300 HULL`, and a duplicate claim was
-rejected. After a kill, the relay correctly stayed in play with two survivors; the second elimination
-ended it. The dead browser showed `SPECTATING BRAVO`, ArrowRight changed it to `SPECTATING CHARLIE`,
-and the feed showed `CHARLIE»ALPHA[LASER]`. Eighteen generated caches were unique and covered all
-three types, with pickup/dispose checks clean. No browser console errors; production build passes.
+Peer-to-peer pass (2026-12-06): `dist/` was served by `python3 -m http.server` with no relay, no Vite
+and nothing on 8787. Two clean Chrome profiles opened the page, one pressed **Create room** and hosted
+`L5N5D` (later `FPZJ7`, `DQYHA`, `ZTWJJ`, `CYDDJ`), the other typed the code and pressed **Join**;
+both reported `2/32 LINKED` and no console errors. Pressing **Launch** delivered the same
+`matchStart` roster to both, and both HUDs reached `ALIVE 2/2` once their worlds finished mounting
+(software WebGL takes several seconds). Instrumented runs confirmed the chain
+`[host self out] snapshot → [client snapshot] 2 → hook state 2/2 → HUD 2/2`. Production build passes
+with the peer transport.
 
 Not yet implemented from the field design: distance-banded/interest-managed snapshots, weapon-pod
 railgun/flak loot, salvage orbs, and 32-pilot load validation. The full-room snapshot is 15 Hz today.

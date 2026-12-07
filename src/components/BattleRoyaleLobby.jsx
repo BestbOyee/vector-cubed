@@ -13,10 +13,10 @@ import {
 } from 'lucide-react';
 
 const ERROR_COPY = {
-  CONNECT_FAILED: 'Relay offline — rooms need the game server. Run `npm run dev` (or `npm run server`), then press Create room again.',
-  CONNECT_TIMEOUT: 'Relay timed out. Check the server and network, then press Create room again.',
-  CONNECTION_LOST: 'Relay connection dropped. Press Create room to reconnect.',
-  ROOM_NOT_FOUND: 'No room with that code. Check the five characters.',
+  CONNECT_FAILED: 'Could not reach the room service. Check this device is online, then try again.',
+  CONNECT_TIMEOUT: 'The room service did not answer. Check the network, then try again.',
+  CONNECTION_LOST: 'The host link dropped. Press Create room to host a fresh room.',
+  ROOM_NOT_FOUND: 'No pilot is hosting that code. Check the five characters, and ask the host to keep the game open.',
   ROOM_FULL: 'That room already has 32 pilots.',
   MATCH_IN_PROGRESS: 'That match has already started.',
   HOST_ONLY: 'Only the room host can launch.',
@@ -267,7 +267,7 @@ export default function BattleRoyaleLobby({
             <ol className="mt-3 space-y-3 text-[11px] leading-relaxed text-slate-400">
               <li className="flex gap-2">
                 <span className="font-mono text-[9px] font-black text-cyan-400">01</span>
-                <span>One pilot selects an arena and presses <strong className="text-slate-200">Create room</strong>.</span>
+                <span>One pilot selects an arena and presses <strong className="text-slate-200">Create room</strong>. Their browser hosts the room, so that tab stays open.</span>
               </li>
               <li className="flex gap-2">
                 <span className="font-mono text-[9px] font-black text-cyan-400">02</span>
@@ -280,7 +280,7 @@ export default function BattleRoyaleLobby({
             </ol>
             <div className="mt-4 flex items-start gap-2 rounded-lg border border-amber-400/20 bg-amber-400/5 px-3 py-2 font-mono text-[8px] uppercase leading-relaxed tracking-wider text-amber-200/80">
               <Users className="mt-0.5 h-3 w-3 shrink-0" />
-              On a home network, run the relay and open the Vite address shown on the host machine. The room code is the only invite needed.
+              No server to start: the host's browser runs the room and the code is the only invite. Pilots connect directly, so strict school or office firewalls can block a join.
             </div>
           </div>
         ) : (

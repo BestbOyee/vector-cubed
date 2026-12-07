@@ -2,12 +2,12 @@
  * Mission dossiers for "The Tethered Sky".
  *
  * One chapter per arena, in campaign order. A chapter is the data the home
- * screen renders as a pre-sortie dossier (operation, threat, hazards,
+ * screen renders as a pre-mission dossier (operation, threat, hazards,
  * objective, handler brief) and the data the HUD uses to name the level-5
  * Dreadnought. It never touches Three.js or React.
  *
  * `id` is the arena id from `src/config/mapsConfig.js`, so lookups can start
- * from either side. `rival` marks the sorties where Kestrel's interceptor is
+ * from either side. `rival` marks the missions where Kestrel's interceptor is
  * part of the fight rather than a scripted radio contact.
  */
 export const ACT_LABELS = {

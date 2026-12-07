@@ -79,7 +79,7 @@ export default function App() {
           onTopUpCoins={shell.handleDevTopUp}
           onSkipWave={shell.handleDevSkipWave}
           onSpawnBoss={shell.handleDevSpawnBoss}
-          canControlSortie={inSession}
+          canControlMission={inSession}
           coins={shell.profile.coins}
         />
       )}

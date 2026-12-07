@@ -98,7 +98,7 @@ export class AbilityManager {
     else if (ability.id === 'cloak') combat.playerCloaked = false;
   }
 
-  // A level is a fresh sortie: clear the cooldown and restore any hook the
+  // A level is a fresh mission: clear the cooldown and restore any hook the
   // previous level left active (boost, shield, cloak).
   reset() {
     this.endActive();

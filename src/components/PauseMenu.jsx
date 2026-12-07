@@ -17,7 +17,7 @@ export default function PauseMenu({
   onRestart,
   onAbandon,
 }) {
-  const sortie = isBattleRoyale
+  const mission = isBattleRoyale
     ? 'Sky Collapse · Battle Royale'
     : mode === 'endless'
       ? 'Endless survival'
@@ -28,11 +28,11 @@ export default function PauseMenu({
       <div className="w-full max-w-sm overflow-hidden rounded-2xl border border-cyan-500/30 bg-slate-950/95 shadow-[0_0_60px_rgba(34,211,238,0.12)]">
         <div className="border-b border-slate-800 px-6 py-5 text-center">
           <div className="font-mono text-[9px] font-bold uppercase tracking-[0.34em] text-cyan-400">
-            Sortie suspended
+            Mission suspended
           </div>
           <h2 className="mt-2 text-2xl font-black tracking-tight text-slate-100">Paused</h2>
           <p className="mt-1 font-mono text-[10px] uppercase tracking-wider text-slate-500">
-            {mapName} · {sortie}
+            {mapName} · {mission}
           </p>
         </div>
 
@@ -50,7 +50,7 @@ export default function PauseMenu({
               onClick={onRestart}
               className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-700 py-2.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-300 transition-colors hover:border-cyan-500/40 hover:bg-slate-900"
             >
-              <RotateCcw className="h-3.5 w-3.5" /> Restart sortie
+              <RotateCcw className="h-3.5 w-3.5" /> Restart mission
             </button>
           )}
           {devMode && (

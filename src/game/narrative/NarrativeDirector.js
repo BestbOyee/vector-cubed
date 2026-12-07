@@ -2,7 +2,7 @@ import { chapterFor } from './campaignChapters.js';
 import { barksFor, missionBeats, waveClearBeats } from './dialogueScripts.js';
 
 /**
- * Bridges campaign events to the radio queue for one sortie.
+ * Bridges campaign events to the radio queue for one mission.
  *
  * Mission triggers are one-shot script beats; contextual barks repeat and are
  * throttled here (never in the flight loop) by a per-key cooldown and by

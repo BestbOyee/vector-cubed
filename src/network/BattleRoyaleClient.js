@@ -1,23 +1,16 @@
-const STATE_INTERVAL_MS = 50;
-const DEFAULT_WS_PORT = 8787;
+import { PeerRoyale } from './PeerRoyale';
 
-function socketUrl() {
-  const override = import.meta.env.VITE_ROYALE_WS_URL;
-  if (override) return override;
-  const protocol = window.location.protocol === 'https:' ? 'wss' : 'ws';
-  return `${protocol}://${window.location.host}/ws`;
-}
+const STATE_INTERVAL_MS = 50;
 
 /**
- * Browser side of the room relay. It owns one WebSocket, keeps the latest
- * server snapshot, and throttles transform packets to 20 Hz. React never sees
+ * Browser side of the room session. It owns the peer link, keeps the latest
+ * snapshot, and throttles transform packets to 20 Hz. React never sees
  * per-frame traffic: the flight loop reads snapshots directly and the lobby
  * subscribes only to room-level events.
  */
 export class BattleRoyaleClient {
   constructor() {
-    this.socket = null;
-    this.connectPromise = null;
+    this.session = null;
     this.listeners = new Set();
     this.room = null;
     this.selfId = null;
@@ -28,7 +21,6 @@ export class BattleRoyaleClient {
     this.lastMessageAt = 0;
     this.serverOffset = 0;
     this.connectedAt = 0;
-    this.closing = false;
   }
 
   subscribe(listener) {
@@ -38,79 +30,6 @@ export class BattleRoyaleClient {
 
   _emit(message) {
     for (const listener of this.listeners) listener(message);
-  }
-
-  connect() {
-    if (this.socket?.readyState === WebSocket.OPEN) return Promise.resolve();
-    if (this.connectPromise) return this.connectPromise;
-
-    this.closing = false;
-    this.connectPromise = new Promise((resolve, reject) => {
-      const socket = new WebSocket(socketUrl());
-      this.socket = socket;
-      let settled = false;
-      let opened = false;
-      const timeout = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        socket.close();
-        this.connectPromise = null;
-        reject(new Error('CONNECT_TIMEOUT'));
-      }, 6000);
-
-      socket.onopen = () => {
-        if (settled) return;
-        settled = true;
-        opened = true;
-        clearTimeout(timeout);
-        this.connectedAt = Date.now();
-        resolve();
-      };
-
-      socket.onmessage = (event) => {
-        let message;
-        try {
-          message = JSON.parse(event.data);
-        } catch {
-          return;
-        }
-        this.lastMessageAt = Date.now();
-        this._handle(message);
-      };
-
-      socket.onerror = () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timeout);
-        this.connectPromise = null;
-        reject(new Error('CONNECT_FAILED'));
-      };
-
-      socket.onclose = () => {
-        clearTimeout(timeout);
-        // A retry can already own a newer socket; this one is done either way.
-        const current = this.socket === socket;
-        if (current) {
-          this.socket = null;
-          this.connectPromise = null;
-        }
-        if (!opened) {
-          // The relay was never reached (no process listening, blocked port or
-          // a dead proxy). Report it as an offline relay, not as a dropped
-          // session, and let the lobby offer a retry.
-          if (!settled) {
-            settled = true;
-            reject(new Error('CONNECT_FAILED'));
-          }
-          return;
-        }
-        // A deliberate leave() closes the socket too; that is not a lost link.
-        if (!current || this.closing) return;
-        this._emit({ type: 'disconnected' });
-      };
-    });
-
-    return this.connectPromise;
   }
 
   _handle(message) {
@@ -132,49 +51,79 @@ export class BattleRoyaleClient {
     } else if (message.type === 'matchEnd') {
       this.room = message.room;
     } else if (message.type === 'left') {
-      this.room = null;
-      this.match = null;
-      this.snapshot = null;
+      this._resetRoom();
     }
     this._emit(message);
   }
 
-  send(message) {
-    if (this.socket?.readyState === WebSocket.OPEN) {
-      this.socket.send(JSON.stringify(message));
-      return true;
+  _resetRoom() {
+    this.room = null;
+    this.selfId = null;
+    this.match = null;
+    this.snapshot = null;
+    this.zone = null;
+  }
+
+  _startSession() {
+    const session = new PeerRoyale({
+      onMessage: (message) => {
+        this.lastMessageAt = Date.now();
+        this._handle(message);
+      },
+      onLost: () => {
+        if (this.session !== session) return;
+        this.session = null;
+        this._resetRoom();
+        this._emit({ type: 'disconnected' });
+      },
+    });
+    this.session = session;
+    return session;
+  }
+
+  async createRoom(options) {
+    this.disconnect();
+    const session = this._startSession();
+    try {
+      await session.host(options);
+    } catch (error) {
+      session.close();
+      if (this.session === session) this.session = null;
+      throw error;
     }
-    return false;
   }
 
-  async createRoom({ callsign, droneId, hull, mapId, arenaRadius }) {
-    await this.connect();
-    this.send({ type: 'create', callsign, droneId, hull, mapId, arenaRadius });
-  }
-
-  async joinRoom({ callsign, droneId, hull, code }) {
-    await this.connect();
-    this.send({ type: 'join', callsign, droneId, hull, code });
+  async joinRoom(options) {
+    this.disconnect();
+    const session = this._startSession();
+    try {
+      await session.join(options);
+    } catch (error) {
+      session.close();
+      if (this.session === session) this.session = null;
+      throw error;
+    }
   }
 
   startMatch() {
     this.send({ type: 'start' });
   }
 
+  send(message) {
+    this.session?.send(message);
+  }
+
   leave() {
-    this.send({ type: 'leave' });
-    this.room = null;
-    this.match = null;
-    this.snapshot = null;
-    this.zone = null;
+    this.session?.send({ type: 'leave' });
+    this.session?.close();
+    this.session = null;
+    this._resetRoom();
   }
 
   disconnect() {
-    this.closing = true;
-    this.leave();
-    this.socket?.close();
-    this.socket = null;
-    this.connectPromise = null;
+    this.session?.close();
+    this.session = null;
+    this._resetRoom();
   }
 
   sendState(state, now = performance.now()) {
@@ -226,5 +175,3 @@ export class BattleRoyaleClient {
     return this.zone;
   }
 }
-
-export { DEFAULT_WS_PORT };

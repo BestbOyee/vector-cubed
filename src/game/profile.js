@@ -79,7 +79,7 @@ export const ACHIEVEMENTS = [
   {
     id: 'veteran',
     name: 'Veteran',
-    description: 'Fly 25 sorties',
+    description: 'Fly 25 missions',
     check: (profile) => profile.stats.runs >= 25,
     reward: 400,
   },

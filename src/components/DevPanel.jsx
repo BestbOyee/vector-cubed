@@ -18,14 +18,14 @@ export default function DevPanel({
   onTopUpCoins,
   onSkipWave,
   onSpawnBoss,
-  canControlSortie = false,
+  canControlMission = false,
   coins = 0,
 }) {
   useEffect(() => {
     if (!open) return undefined;
     const onKeyDown = (event) => {
       if (event.code !== 'Escape') return;
-      // Close the panel without also resuming the paused sortie through the
+      // Close the panel without also resuming the paused mission through the
       // shell's global Escape handler.
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -129,7 +129,7 @@ export default function DevPanel({
               <button
                 type="button"
                 onClick={onSkipWave}
-                disabled={!canControlSortie}
+                disabled={!canControlMission}
                 className="flex flex-col items-center gap-1 rounded-lg border border-slate-700 bg-slate-950/60 px-2 py-3 font-mono text-[9px] font-bold uppercase tracking-wider text-slate-300 transition-colors hover:border-cyan-400/40 hover:bg-cyan-400/5 disabled:cursor-not-allowed disabled:opacity-35"
               >
                 <Zap className="h-4 w-4" /> Skip wave
@@ -137,16 +137,16 @@ export default function DevPanel({
               <button
                 type="button"
                 onClick={onSpawnBoss}
-                disabled={!canControlSortie}
+                disabled={!canControlMission}
                 className="flex flex-col items-center gap-1 rounded-lg border border-slate-700 bg-slate-950/60 px-2 py-3 font-mono text-[9px] font-bold uppercase tracking-wider text-slate-300 transition-colors hover:border-red-400/40 hover:bg-red-400/5 disabled:cursor-not-allowed disabled:opacity-35"
               >
                 <Skull className="h-4 w-4" /> Spawn boss
               </button>
             </div>
             <p className="mt-1.5 text-[9px] leading-relaxed text-slate-500">
-              {canControlSortie
+              {canControlMission
                 ? 'Skip wave clears the current squad; spawn boss summons a Dreadnought.'
-                : 'Start or resume a sortie to use wave and boss controls.'}
+                : 'Start or resume a mission to use wave and boss controls.'}
             </p>
           </section>
 

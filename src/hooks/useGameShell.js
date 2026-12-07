@@ -240,7 +240,7 @@ export function useGameShell() {
   useEffect(() => {
     if (appState !== APP_STATES.PLAYING && appState !== APP_STATES.PAUSED) return undefined;
     // The DEV panel owns Escape while it is open: close the panel without
-    // resuming the sortie underneath it.
+    // resuming the mission underneath it.
     if (devOpen) return undefined;
     const onKeyDown = (event) => {
       if (event.code !== 'Escape' || event.repeat) return;
@@ -403,7 +403,7 @@ export function useGameShell() {
   const handleDevSkipWave = () => {
     if (!devMode) return;
     if (appStateRef.current !== APP_STATES.PLAYING && appStateRef.current !== APP_STATES.PAUSED) {
-      setToast('DEV: start a sortie first');
+      setToast('DEV: start a mission first');
       return;
     }
     const cleared = gameRef.current?.devSkipWave?.();
@@ -412,7 +412,7 @@ export function useGameShell() {
   const handleDevSpawnBoss = () => {
     if (!devMode) return;
     if (appStateRef.current !== APP_STATES.PLAYING && appStateRef.current !== APP_STATES.PAUSED) {
-      setToast('DEV: start a sortie first');
+      setToast('DEV: start a mission first');
       return;
     }
     const spawned = gameRef.current?.devSpawnBoss?.();
@@ -536,7 +536,7 @@ export function useGameShell() {
     setCampaignState(null);
     setRunResult(null);
     // Clear every HUD readout before the new world publishes its first frame;
-    // no previous sortie's hull, boost, ammo or clock can flash through.
+    // no previous mission's hull, boost, ammo or clock can flash through.
     setTelemetry((prev) => ({
       ...prev,
       altitude: '0.0',
@@ -609,7 +609,7 @@ export function useGameShell() {
     transitionAppState(APP_STATES.MENU);
   };
 
-  // A level clear/fail ends the sortie on its own debrief screen. The world is
+  // A level clear/fail ends the mission on its own debrief screen. The world is
   // already unmounted by GAME_OVER; next and retry create a brand-new one.
   const handleResultNext = () => {
     if (!runResult?.nextLevel) return;
@@ -637,7 +637,7 @@ export function useGameShell() {
     setProfile(equipDrone(profileRef.current, droneId));
   };
   const handleSelectMap = (map) => {
-    // Map choice belongs to the menu. A live sortie must be abandoned first.
+    // Map choice belongs to the menu. A live mission must be abandoned first.
     if (inLiveCampaign()) return;
     if (!isMapUnlocked(profileRef.current, map.id, devMode)) {
       const previous = mapUnlockRequirement(profileRef.current, map.id, devMode);
@@ -691,7 +691,7 @@ export function useGameShell() {
       stats: {
         ...profileRef.current.stats,
         // Individual kills were already banked by the flight loop as the relay
-        // snapshots arrived; only the sortie counter belongs here.
+        // snapshots arrived; only the mission counter belongs here.
         runs: (profileRef.current.stats?.runs ?? 0) + 1,
       },
     };

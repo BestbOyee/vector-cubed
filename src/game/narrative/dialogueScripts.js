@@ -15,7 +15,7 @@ import { PRIORITY } from './TransmissionQueue.js';
 const line = (speaker, text, priority = PRIORITY.TACTICAL) => ({ speaker, text, priority });
 
 export const TRIGGERS = {
-  SORTIE_START: 'SORTIE_START',
+  MISSION_START: 'MISSION_START',
   WAVE_CLEAR: 'WAVE_CLEAR',
   BOSS_SPAWN: 'BOSS_SPAWN',
   BOSS_ENRAGE: 'BOSS_ENRAGE',
@@ -34,7 +34,7 @@ export const BARK_TRIGGERS = {
 
 export const MISSION_SCRIPTS = {
   verdant: {
-    SORTIE_START: [
+    MISSION_START: [
       line(
         'ANVIL',
         `Liftoff confirmed. Keep your throttle smooth through the tree canopy, Stray. Watch for patrol blips on your radar.`
@@ -94,7 +94,7 @@ export const MISSION_SCRIPTS = {
   },
 
   canyon: {
-    SORTIE_START: [
+    MISSION_START: [
       line(
         'ANVIL',
         `Signal is shielded by the rock. Stay below canyon rim level, Stray. Use the gorge turns to break line of sight.`
@@ -164,7 +164,7 @@ export const MISSION_SCRIPTS = {
   },
 
   dust: {
-    SORTIE_START: [
+    MISSION_START: [
       line(
         'ANVIL',
         `Visibility is terrible out here. The dust will pulse through your sensor feeds. Trust your radar compass.`
@@ -244,7 +244,7 @@ export const MISSION_SCRIPTS = {
   },
 
   flooded: {
-    SORTIE_START: [
+    MISSION_START: [
       line(
         'ANVIL',
         `Watch your altitude over the water, Stray. Skimming the waves kicks up foam, but if you hit the drink, your battery packs will short out instantly.`
@@ -297,7 +297,7 @@ export const MISSION_SCRIPTS = {
   },
 
   jungle: {
-    SORTIE_START: [
+    MISSION_START: [
       line(
         'ANVIL',
         `Searchlights are auto-tracking your nose pod. Toggle your Visor with 'V' if you lose targets in the dark.`
@@ -358,7 +358,7 @@ export const MISSION_SCRIPTS = {
   },
 
   arctic: {
-    SORTIE_START: [
+    MISSION_START: [
       line(
         'ANVIL',
         `Keep those motors hot, Stray! The cold air is dense—your lift will feel heavy on the throttle.`
@@ -406,7 +406,7 @@ export const MISSION_SCRIPTS = {
   },
 
   volcanic: {
-    SORTIE_START: [
+    MISSION_START: [
       line(
         'ANVIL',
         `Look at that heat shimmer! The lava channel is carved right through the middle. Stay high when crossing the fissure!`
@@ -484,7 +484,7 @@ export const MISSION_SCRIPTS = {
   },
 
   storm: {
-    SORTIE_START: [
+    MISSION_START: [
       line(
         'ANVIL',
         `Winds are gusting over forty knots! The lightning flashes will kick your camera exposure—keep your orientation on the monolith!`
@@ -537,7 +537,7 @@ export const MISSION_SCRIPTS = {
   },
 
   cyber: {
-    SORTIE_START: [
+    MISSION_START: [
       line(
         'ANVIL',
         `Look at those towers... Humanity built all this, and then abandoned it to machines. The Mega-Tower is in the center, Stray. Stay fast between the buildings!`
@@ -610,7 +610,7 @@ export const MISSION_SCRIPTS = {
   },
 
   orbital: {
-    SORTIE_START: [
+    MISSION_START: [
       line(
         'ANVIL',
         `Vacuum seal holding. Low gravity confirmed. Throttle response is hyper-sensitive. Good hunting, Stray.`

@@ -17,7 +17,7 @@ const THREAT_TONE = {
 };
 
 /**
- * Pre-sortie tactical dossier. Opens from the deploy tab (level picker and the
+ * Pre-mission tactical dossier. Opens from the deploy tab (level picker and the
  * primary launch button) and only resolves data from the narrative modules —
  * it never starts a run itself, and the deploy handler still owns the world
  * teardown/build. Escape and a backdrop click abort.
@@ -47,14 +47,14 @@ export default function MissionBriefing({ map, level, onDeploy, onAbort }) {
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Pre-sortie tactical briefing"
+        aria-label="Pre-mission tactical briefing"
         className="hud-panel hud-cut hud-scroll max-h-[90vh] w-full max-w-2xl overflow-y-auto"
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header className="flex items-start justify-between gap-3 border-b border-slate-800/80 bg-gradient-to-r from-cyan-950/40 to-slate-950/20 px-4 py-3">
           <div className="min-w-0">
             <div className="font-mono text-[9px] font-bold uppercase tracking-[0.26em] text-cyan-400">
-              // Pre-Sortie Dossier
+              // Pre-Mission Dossier
             </div>
             <h2 className="mt-1 truncate text-lg font-black tracking-tight text-slate-100">
               {chapter?.label ?? map.name}
@@ -160,7 +160,7 @@ export default function MissionBriefing({ map, level, onDeploy, onAbort }) {
             onClick={onDeploy}
             className="flex items-center gap-2 rounded-lg bg-cyan-500 px-5 py-2.5 font-mono text-[10px] font-black uppercase tracking-[0.2em] text-gray-950 transition-colors hover:bg-cyan-400"
           >
-            <Play className="h-3.5 w-3.5" /> Deploy Sortie
+            <Play className="h-3.5 w-3.5" /> Deploy
           </button>
         </footer>
       </div>

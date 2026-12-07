@@ -902,7 +902,7 @@ export class EnvironmentManager {
     }
   }
 
-  /** Restore every turret and trap for a fresh sortie on the same world. */
+  /** Restore every turret and trap for a fresh mission on the same world. */
   reset() {
     for (const turret of this.turrets) {
       turret.alive = true;

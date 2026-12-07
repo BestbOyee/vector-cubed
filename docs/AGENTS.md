@@ -656,17 +656,16 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       wave 1/3 → 2/3, AEGIS-01 summon, damage guards and top-up with no console errors.
 
 ### Sky Collapse & campaign timeline — ✅ completed 2026-12-06
-- [x] Room-code Battle Royale relay (`server/battleRoyale.js`, `ws`): five-character rooms, host launch,
-      2–32 pilots, 20 Hz client transforms, 15 Hz snapshots, server-owned clock/ring/health/eliminations
+- [x] Room-code Battle Royale, serverless: `src/game/royaleRooms.js` is the room engine (five-character
+      codes, 2–32 pilots, clock/ring/health/eliminations/cache claims) and the pilot who creates a
+      room runs it in their browser (`src/network/PeerRoyale.js`, PeerJS signalling + WebRTC data
+      channels). 20 Hz client transforms, 15 Hz host snapshots. No relay process, port or deployment:
+      a static `dist/` is enough. The host's tab must stay open; guests are marked `allowCreate: false`
 - [x] Sky Collapse run: 320 m carrier insertion, one life, 4:30 three-phase ion ring (240/120/35 m
       for a 390 m arena; 4/9/15 % hull/s zone damage), 18 procedural nanite caches (shield, overclock,
       ammo), remote low-LOD pilot proxies, radar/target lock/PvP lasers and secondaries, kill feed,
-      spectator orbit with Left/Right pilot cycling, winner payout and dedicated result screen. LAN
-      instructions are in `server/README.md`. Creating a room needs one command: the `inProcessRelay`
-      plugin in `vite.config.js` attaches the same `server/battleRoyale.js` relay to the Vite HTTP
-      server at `/ws`, so dev and preview need no second process, port or proxy. The relay routes
-      upgrades by pathname because `ws`'s `{ server, path }` mode answers Vite's HMR socket with a
-      400. `server/relay.js` is the rooms-only standalone host; it needs nothing but `ws`.
+      spectator orbit with Left/Right pilot cycling, winner payout and dedicated result screen. Room
+      instructions are in `server/README.md`; `server/index.js` now serves accounts only.
 - [x] Story-ordered campaign timeline on Launch: chapter order (Verdant → Canyon → Dust → Flooded →
       Jungle → Arctic → Volcanic → Storm → Cyber → Orbital), act dividers, threat/progress pips. Each
       later arena requires the previous operation at 5/5; DEV and existing own progress bypass the gate.
@@ -681,14 +680,15 @@ the last pilot. On the dead browser, the compact spectator overlay read `SPECTAT
 ArrowRight changed it to `SPECTATING CHARLIE`; the kill feed showed `CHARLIE»ALPHA[LASER]`. The
 layout test generated 18 unique caches covering all three types, hid a claimed cache and disposed
 cleanly. Timeline checks unlocked Canyon after `campaign.verdant = 5` and Dust after adding
-`campaign.canyon = 5`; no console errors. In-process relay verified 2026-12-06: with nothing
-listening on 8787, `npm run dev` logged `[royale] in-process room relay on /ws` and the browser
-created room `Z5VV9`; Vite HMR still connected after the pathname-based upgrade routing, and the
-Express host still created room `J37XT` on 8787. Build passes. Not covered: 32-pilot load/spatial snapshot budget, WAN/NAT
-traversal, reconnect-after-refresh, weapon-specific railgun pods or salvage orbs.
+`campaign.canyon = 5`; no console errors. Serverless pass 2026-12-06: `dist/` served by
+`python3 -m http.server` (no relay, nothing on 8787), two clean Chrome profiles created/joined
+`L5N5D` and reported `2/32 LINKED`, **Launch** delivered `matchStart` to both, and both HUDs reached
+`ALIVE 2/2`; instrumented logs showed snapshot → hook 2/2 → HUD 2/2 on both sides. Build passes.
+Not covered: 32-pilot load/spatial snapshot budget, WAN/NAT traversal, reconnect-after-refresh,
+weapon-specific railgun pods or salvage orbs.
 
 ### Next steps (start here)
-1. **Sky Collapse polish (M).** Add reconnect/room rejoin, server-side projectile validation and
+1. **Sky Collapse polish (M).** Add host-side projectile validation, reconnect/room rejoin and
    distance-banded snapshots before calling the mode competitive; then load-test a full 32-pilot room.
 2. **Secondary tuning and upgrades (M).** The rack is real, but all five modes share the same
    trigger path and there are no per-secondary upgrades. Tune Swarm/Torpedo against the Dreadnought,
@@ -761,7 +761,8 @@ haze), D (visor optics, FLIR/NVG, damage glitch, lead pipper) shipped 2026-12-03
 
 ### Deferred / do not start
 - Matchmaking, persistent/ranked rooms, hosted leaderboards and anti-cheat services. Sky Collapse is
-  an in-memory room-code relay (`server/` + Vite `/ws` proxy); it is not a competitive backend.
+  peer-to-peer: the host's browser is the authority and the host tab must stay open; it is not a
+  competitive backend.
 - Gamepad/flight-stick support and HUD color-theme tokenization
 - TypeScript migration, state-management library, CSS framework change
 - Any asset pipeline

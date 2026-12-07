@@ -642,7 +642,7 @@ export function useWorld({
     // One broadphase for the drone, camera and combat: built with the map.
     physics.setPropColliders(activeMapBuilt.colliders);
 
-    // Procedural audio graph for this sortie. Building it here (rather than in
+    // Procedural audio graph for this mission. Building it here (rather than in
     // GameSession) ties the AudioContext to the world: it is created only when
     // the session mounts after a deploy and is closed by this effect's cleanup.
     // `init` is async only insofar as it resolves immediately; every cue guards

@@ -785,8 +785,8 @@ export default function HUD({
                 <button
                   type="button"
                   onClick={onPause}
-                  title="Pause sortie"
-                  aria-label="Pause sortie"
+                  title="Pause mission"
+                  aria-label="Pause mission"
                   className="flex items-center justify-center rounded border border-slate-700/60 bg-slate-800/50 p-1 text-slate-300 transition-colors hover:bg-slate-700 hover:text-white"
                 >
                   <Pause className="h-3 w-3" />
@@ -821,9 +821,9 @@ export default function HUD({
                   </span>
                   <span className="text-slate-300">{campaign.remaining} left</span>
                   <span
-                    data-sortie-timer
+                    data-mission-timer
                     className="hud-num font-bold text-cyan-200"
-                    title="Sortie time"
+                    title="Mission time"
                   >
                     {formatMissionTime(telemetry.missionTime)}
                   </span>
