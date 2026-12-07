@@ -361,7 +361,7 @@ comms context. `muteOnBlur` mutes both graphs until focus returns.
   MENU/HANGAR/GAME_OVER unmounts it, so there is no canvas, render loop, input listener, physics
   tick or audio context behind the menu. Never reintroduce a live menu backdrop or a home-screen
   Return/Resume action; Resume belongs only to the in-flight pause menu.
-- A level start is a fresh sortie. `handleDeploy` creates a new run id, remounting `GameSession` and
+- A level start is a fresh mission. `handleDeploy` creates a new run id, remounting `GameSession` and
   rebuilding the world; `useFlightLoop` then calls `startCampaign`, which resets
   `AbilityManager` and `CombatManager.resetForRun(physics)` **before** constructing the
   `CampaignRun`; reset hull, magazine, secondary rack, cooldowns, score/kills, pending damage, hazard
@@ -387,7 +387,7 @@ comms context. `muteOnBlur` mutes both graphs until focus returns.
 - Pausing is not teardown. Esc transitions `PLAYING ↔ PAUSED`; the world stays mounted but the
   flight loop skips simulation, rendering and input, and the run clock freezes. Restart and abandon
   both leave PAUSED through a full teardown (`handleRestartRun` / `handleAbandon`).
-- A finished sortie is not a menu return. `useFlightLoop.endRun` records the result, parks the run
+- A finished mission is not a menu return. `useFlightLoop.endRun` records the result, parks the run
   (`campaignRun = null`, no respawn) and sets `GAME_OVER`; that unmounts `GameSession` and disposes
   the world. `LevelResultScreen` owns next-level / retry / command, and all three paths build a new
   run/world or return to MENU. Never resume a world from the debrief.
@@ -462,7 +462,7 @@ comms context. `muteOnBlur` mutes both graphs until focus returns.
   (below the compass, above the reticle, `pointer-events-none`). Keep the strip out of the reticle
   band and keep mission beats in `src/game/narrative/dialogueScripts.js`; bark cooldowns and variant
   cycling belong to the director.
-- The pre-sortie dossier is menu-only and must not own deployment. `MissionBriefing` renders through
+- The pre-mission dossier is menu-only and must not own deployment. `MissionBriefing` renders through
   a `document.body` portal (the home container's scroll/backdrop-filter would clip a plain fixed
   child), calls `onDeploy` → the existing `handleDeploy`, and never mounts a world. Keep both campaign
   launch paths — level tiles and the primary button — going through the dossier; Abort/Escape only
@@ -602,7 +602,7 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       orbit/strafe AI, three-bolt volleys, 50 % enrage, dedicated HUD bar and radar pip, +450 bounty
 - [x] Best-run records (2026-12-05): campaign clear time per map/level and endless survival time
       per map (kills alongside), persisted in `profile.records` and shown on deploy + debrief
-- [x] Fresh-sortie reset (2026-12-06): every campaign level, endless run, restart and retry builds a
+- [x] Fresh-mission reset (2026-12-06): every campaign level, endless run, restart and retry builds a
       new keyed GameSession, restores hull/ammo/missiles/boost/ability/score/kills and starts its
       own timer; cruise hangar/menu has no live world at all
 

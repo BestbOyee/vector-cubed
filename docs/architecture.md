@@ -50,7 +50,7 @@ stylesheet (13.5 kB gzip; the exact size moves with what Tailwind scans).
 │   │   ├── narrative/
 │   │   │   ├── CharacterEmblem.jsx # 32 px procedural faction SVGs (anvil/eye/falcon/laurel/hex)
 │   │   │   ├── RadioCommsBox.jsx   # in-flight strip: emblem, oscilloscope, typewriter, priority, timer
-│   │   │   ├── MissionBriefing.jsx # pre-sortie dossier portal: objective, hazards, handler, target
+│   │   │   ├── MissionBriefing.jsx # pre-mission dossier portal: objective, hazards, handler, target
 │   │   │   └── IntelDossierTab.jsx # INTEL archive: op debriefs, personnel dossiers, intercepts
 │   │   ├── PauseMenu.jsx        # in-flight Resume / Restart / Abandon; only place Resume exists
 │   │   ├── HUD.jsx              # crosshair, compass tape, radio comms, hull, telemetry, radar, map overlay, campaign + boss strip
@@ -138,13 +138,13 @@ stylesheet (13.5 kB gzip; the exact size moves with what Tailwind scans).
 | Lighting | ✅ | Per-map sun angle/colour/intensity, hemisphere bounce, exposure, three cascaded shadow maps out to 500 m and a visible procedural sun disc |
 | Ground detail | ✅ | One instanced pool of tufts/pebbles/drifts/shards wrapped around the drone (72 m, 2 400 instances), snapped to `getHeightAt`, edge-faded, no colliders |
 | Post-processing | ✅ | EffectComposer: HDR render → half-res GTAO → camera motion smear → thresholded bloom → ACES/sRGB OutputPass → boost speed smear + fringing + split-tone + grain + vignette on a flat (undistorted) lens, on a 4× MSAA half-float target |
-| Audio | ✅ | Procedural Web Audio: acceleration-reactive rotor, wind, lasers/hits/explosions/impacts, thunder, proximity warning, all 10 per-map ambience beds and a 5-bus mixer; contexts live only inside a sortie and are closed on teardown |
+| Audio | ✅ | Procedural Web Audio: acceleration-reactive rotor, wind, lasers/hits/explosions/impacts, thunder, proximity warning, all 10 per-map ambience beds and a 5-bus mixer; contexts live only inside a mission and are closed on teardown |
 | HUD | ✅ | Compass tape, hull percentage, telemetry, afterburner gauge, reticle ammo/active-reload bar, secondary selector with charge pips and lock bar, captionless colour pipper, radar with long-range threat arrows and the world-projected tactical map work |
 | Flight assists | ✅ | STAB/ACRO on `G` (auto-level default, ACRO holds attitude). Altitude hold was removed 2026-12-06: it fought the stick and duplicated a throttle skill |
 | Game loop | ✅ | Five-level campaign per arena (2–3 waves of 3–5, extraction at the (0,0) beacon, Dreadnought finale), endless survival, three-hull runs |
 | Campaign route | ✅ | Home renders the ten operations in chapter order (not `MAPS` order) across three acts. Each arena after Verdant requires the previous operation at 5/5; DEV and a save that already has progress on that arena bypass the gate. Locked nodes are disabled and the shell rejects locked selections |
 | Sky Collapse (Battle Royale) | ✅ Room relay | Up to 32 pilots join by five-character room code, dive from 320 m, one life, a 4:30 shrinking ion ring, 18 seeded nanite caches (shield/overclock/ammo), PvP laser/secondary damage, kill feed, spectator orbit with pilot cycling and last-standing payout. Server owns room/clock/ring/health/cache claims; clients own flight and projectile detection |
-| Narrative | ✅ Complete | Cast, chapter dossiers, dialogue scripts, the priority-FIFO `TransmissionQueue` and a per-sortie `NarrativeDirector`; the radio strip and synthesized squelch are live, mission triggers (launch, wave clear, boss spawn/enrage/defeat, extraction) and reactive barks fire, and the level-5 plate names the arena's Dreadnought. Campaign launches open a pre-sortie dossier with DEPLOY/ABORT, and the INTEL tab shows operation debriefs, personnel files and intercepts unlocked by persisted arena clears |
+| Narrative | ✅ Complete | Cast, chapter dossiers, dialogue scripts, the priority-FIFO `TransmissionQueue` and a per-mission `NarrativeDirector`; the radio strip and synthesized squelch are live, mission triggers (launch, wave clear, boss spawn/enrage/defeat, extraction) and reactive barks fire, and the level-5 plate names the arena's Dreadnought. Campaign launches open a pre-mission dossier with DEPLOY/ABORT, and the INTEL tab shows operation debriefs, personnel files and intercepts unlocked by persisted arena clears |
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
 | Accounts & sync | ✅ Optional | Username/password JWT auth on a companion Express/SQLite server; local-first profile, guest backup, 5 s debounced cloud saves plus run-end/beforeunload flushes; a local-only `DEV` / `DEV` test account bypasses the server entirely |
 | Home menu | ✅ | Full-viewport shell (no `max-w-5xl` cap) with responsive 4/6/8 padding, seven tabs, story-ordered campaign timeline, Royale lobby and a garage that previews the equipped airframe's own two secondary hardpoints; a local DEV tools panel covers invulnerability, time scale, wave/boss control and coin top-up |
@@ -448,7 +448,7 @@ marks the shorelines. Water and foam are transparent, write no depth, and render
 
 ### 4.6 Audio — procedural Web Audio — `src/audio/`
 
-The sortie graph is built by `useWorld` with the world and owned by the live `GameSession`.
+The mission graph is built by `useWorld` with the world and owned by the live `GameSession`.
 `EngineSound` creates one `AudioContext`, a master gain and four buses (engine, weapons, atmosphere,
 avionics); the settings mixer drives all five levels live. No context exists on the menu. On world
 teardown `audio.dispose()` stops the oscillators and ambience timer and closes the context, and
@@ -496,15 +496,15 @@ chrome). The centred crosshair, 220 px damage arc and full-screen overlays are v
   speaker's procedural emblem and palette, an 8-bar CSS oscilloscope, a scanline sweep and a
   remaining-time bar, and writes the 28 ms/char typewriter straight to the DOM from its own rAF.
   The `TransmissionQueue` is created per `GameSession` and advanced by `useFlightLoop` (`delta`,
-  paused with the simulation). A `NarrativeDirector` per campaign sortie maps `SORTIE_START`,
+  paused with the simulation). A `NarrativeDirector` per campaign mission maps `MISSION_START`,
   wave clears, boss spawn/enrage/defeat and extraction to the scripts, and throttles the reactive
   hull-low (18 s), collision (5 s), ability and hull-lost barks. The level-5 plate reads the arena's
   named Dreadnought from `campaignChapters.js`.
-- **Pre-sortie dossier & INTEL (2026-12-06):** campaign launches (a level tile or the primary
-  `LAUNCH SORTIE`) open `MissionBriefing` instead of deploying immediately. It is portaled to
+- **Pre-mission dossier & INTEL (2026-12-06):** campaign launches (a level tile or the primary
+  `LAUNCH`) open `MissionBriefing` instead of deploying immediately. It is portaled to
   `document.body` so the home screen's scroll/blur container cannot clip it, renders the chapter's
   operation, threat, objective, hazards, handler transcript and level-5 Dreadnought, and exposes
-  explicit `DEPLOY SORTIE` / `ABORT` (Escape or a backdrop click also aborts). It does not own a
+  explicit `DEPLOY` / `ABORT` (Escape or a backdrop click also aborts). It does not own a
   run: Deploy calls the existing `handleDeploy`, so the world is still built by `GameSession` only.
   The INTEL tab (`IntelDossierTab`) lists all ten operations with cleared/boss-down state, the five
   personnel dossiers, and ten intercepts. There is no second save: `lore.js` derives unlocks from
@@ -864,7 +864,7 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   survival with `endless: true`: waves never stop, size grows every other wave (cap 6), health +12 %
   and difficulty +0.08 per wave (speed cap 1.6), there is no extraction, and only the three-hull rule
   ends the run. Endless pays 20 coins per kill; campaign pays 20 + 10×level.
-- **Fresh sortie:** a launch creates a new run id, remounts `GameSession` and rebuilds the world;
+- **Fresh mission:** a launch creates a new run id, remounts `GameSession` and rebuilds the world;
   `startCampaign` then calls `AbilityManager.reset()` and `CombatManager.resetForRun(physics)`
   before constructing `CampaignRun`. This restores hull, gun magazine, secondary
   charges/selection, laser/secondary cooldowns, active-reload bonus, score/kills, pending damage,
@@ -872,7 +872,7 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   enemies and in-flight missiles are cleared. Because the reset precedes the run constructor,
   `startKills` begins at zero and a new level on the same map cannot inherit the previous level's
   health or stats. New worlds also reset the HUD telemetry before the first publish, including the
-  `00:00.00` sortie clock, hull, ammo, boost and position.
+  `00:00.00` mission clock, hull, ammo, boost and position.
 - **Run records**: `CampaignRun` accumulates `elapsed` in `update` and reports the run's own
   `kills` (`combat.kills − startKills`) with its COMPLETE/FAILED event. `recordRun` writes a
   campaign record only for a completed extraction (fastest time wins) and an endless record for any
@@ -911,7 +911,7 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
 - **Economy**: kills pay 20 + 10×level in campaign (endless pays 20), paid on the frame the kill
   counter advances; level clears pay 150 + 100×(level−1), plus a 450 boss bounty on level 5;
   achievements pay once. `HUD` shows the mode, coin balance, live level/wave/remaining strip,
-  `00:00.00` sortie clock and a pause button;
+  `00:00.00` mission clock and a pause button;
   the loadout tab lists only owned airframes.
 - **Garage** (`src/game/upgrades.js`, home tab `GARAGE`): three modules per owned airframe — Plating
   (+10 % hull/level), Weapon Core (+12 % damage/level) and Motors (+6 % max thrust/level) — five
@@ -1021,7 +1021,7 @@ third-party identity exists.
   saves the current guest profile, writes `drone-combat-dev-v1`, switches `authUser` to a local
   `{ username: 'DEV', dev: true }` object, and adopts `createDevProfile()`: 999,999,999 coins, all
   six airframes, every module at level 5, all five paints, all ten arenas at 5/5, 999 kills / 50
-  sorties / 50 clears and all 14 awards. `AuthModal` exempts the three-character password from the
+  missions / 50 clears and all 14 awards. `AuthModal` exempts the three-character password from the
   normal 6-character rule. The flag survives reload; the Profile-save effect skips
   `scheduleProfileSync` while dev mode is active, and cloud pulls are skipped too. Logout removes the
   marker and restores the guest backup; Reset rebuilds the dev profile instead of clearing it. This
@@ -1066,7 +1066,7 @@ Controls, Graphics, Camera, Audio, HUD & Access and Data.
 - **Audio**: five live buses (master, engine, weapons, atmosphere, avionics) plus `muteOnBlur`.
   Changes reach the running `EngineSound` instance through `useWorld.applySettings`; master ×
   avionics also scales the radio squelch. The screen states that every voice is synthesized in the
-  browser and applies live during a sortie.
+  browser and applies live during a mission.
 - **Data**: export the profile as clipboard JSON (download fallback), import a JSON file through
   `normalizeProfile`, and wipe a career only after typing `RESET`. Settings survive a career wipe.
 
@@ -1123,7 +1123,7 @@ Verified 2026-12-06 in muted headless Chrome at 1440×900 with the server stoppe
 INTEL showed 10/10 operations and 5/5 dossiers. All six garage racks matched their expected pairs
 and hid the modes they do not carry. In flight, the Goliath read `Q · FLAK`, `1·2` and switched to
 EMP; the Titan read `Q · TORPEDO` and switched to Flak; firing drew the ammo pips down. The DEV
-panel's 2× setting advanced the sortie timer 1.96 s → 3.95 s over equal real-time windows, skip wave
+panel's 2× setting advanced the mission timer 1.96 s → 3.95 s over equal real-time windows, skip wave
 moved the level-5 HUD from `WAVE 1/3` to `WAVE 2/3`, spawn boss produced the `AEGIS-01 "IRON
 WARDEN"` bar, and invulnerability blocked collision and hazard damage in a direct manager check
 (1000 → 1000, then 1000 → 748 with it off). Top-up restored a zeroed wallet to 999,999,999. Reload
@@ -1225,12 +1225,12 @@ railgun/flak loot, salvage orbs, and 32-pilot load validation. The full-room sna
   `GAME_OVER`, unmounting the world before `LevelResultScreen` appears. Its actions are next level,
   retry and command; none resumes the finished simulation.
 - **Sandbox removal:** the old free-flight mode, its home card and `startSandbox` API were removed.
-  Home now offers Campaign and Endless; the primary action reads `LAUNCH SORTIE`.
+  Home now offers Campaign and Endless; the primary action reads `LAUNCH`.
 - **Home navigation:** the header has no Return/Resume button. The tabs are Launch, Royale, Shop,
   Garage, Intel, Awards and Settings, with guest account onboarding directly below the header.
-  Campaign launches open the pre-sortie dossier first; Endless and the Royale room launch start
+  Campaign launches open the pre-mission dossier first; Endless and the Royale room launch start
   immediately. The Launch tab's arena picker is a story-ordered timeline, not a free catalog.
-- **Achievements:** 14 one-time awards, adding Exterminator (100 kills), Veteran (25 sorties),
+- **Achievements:** 14 one-time awards, adding Exterminator (100 kills), Veteran (25 missions),
   Squadron Builder (4 airframes), Overclocked (module level 5), Arena Tour (clear 3 arenas), Boss
   Breaker (clear level 5) and Marathon (5-minute Endless run).
 - **Favicon:** `public/vector3.svg` is the cyan Vector³ cube with an amber V, linked by `index.html`.
@@ -1247,7 +1247,7 @@ achievement predicate test unlocked all seven new awards exactly once; build pas
 Verified again 2026-12-06 (narrative Phase 4): the menu still had zero canvases and no
 Return/Resume text; the tabs read Launch/Royale/Shop/Garage/Intel/Awards/Settings. The Launch button
 opened the dossier for OP: WAKE-UP CALL with objective, hazards, Anvil transcript and `AEGIS-01`
-Dreadnought target, still with zero canvases; Abort returned to the menu. Deploy Sortie mounted the
+Dreadnought target, still with zero canvases; Abort returned to the menu. Deploy mounted the
 canvas and removed the home screen. Seeding `campaign {verdant:1, canyon:5, dust:1, jungle:2}` and
 reloading showed `4/10` ops, ECHO-9/Kestrel/Halcyon dossiers, `COLOSSUS — DREADNOUGHT DOWN`, the
 four cleared intercepts and locked hints for the rest; the Canyon Desert level-5 dossier showed
