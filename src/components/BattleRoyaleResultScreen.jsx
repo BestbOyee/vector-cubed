@@ -90,6 +90,27 @@ export default function BattleRoyaleResultScreen({ result, mapName, onCommand })
             <Stat icon={Coins} label="Payout" value={`+${result.reward ?? 0}`} tone="text-amber-300" />
           </div>
 
+          <div className="mt-3 space-y-1 rounded-lg border border-slate-800/70 bg-slate-950/40 px-3 py-2 font-mono text-[9px] uppercase tracking-wider">
+            <div className="flex items-center justify-between">
+              <span className="text-slate-500">Placement bonus</span>
+              <span className="hud-num text-amber-200">+{result.placementBonus ?? result.reward ?? 0}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-500">Kill bonus ({result.kills ?? 0} × 25)</span>
+              <span className="hud-num text-amber-200">+{result.killBonus ?? 0}</span>
+            </div>
+            <div className="flex items-center justify-between">
+              <span className="text-slate-500">No-storm bonus</span>
+              <span className={`hud-num ${result.stormBonus ? 'text-emerald-300' : 'text-slate-600'}`}>
+                +{result.stormBonus ?? 0}
+              </span>
+            </div>
+            <div className="flex items-center justify-between border-t border-slate-800/80 pt-1">
+              <span className="text-slate-400">Total salvage</span>
+              <span className="hud-num text-sm font-black text-amber-300">{result.reward ?? 0}</span>
+            </div>
+          </div>
+
           <div className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-slate-800/70 bg-slate-950/40 px-3 py-2 font-mono text-[9px] uppercase tracking-wider">
             <span className="text-slate-500">Match time</span>
             <span className="hud-num font-bold text-cyan-200">{formatRunTime(result.time)}</span>

@@ -698,7 +698,12 @@ export function useGameShell() {
       : end.standings.length;
     const won = end.winner?.id === battleRoyale.selfId;
     const kills = self?.kills ?? 0;
-    const reward = won ? 750 : Math.max(40, (end.standings.length - placement + 1) * 40 + kills * 25);
+    // Debrief salvage, itemised the way the result screen prints it: placement,
+    // confirmed kills, and a clean-run bonus for never touching storm damage.
+    const placementBonus = won ? 750 : Math.max(40, (end.standings.length - placement + 1) * 40);
+    const killBonus = kills * 25;
+    const stormBonus = self?.clean === false ? 0 : 200;
+    const reward = placementBonus + killBonus + stormBonus;
     const nextProfile = {
       ...profileRef.current,
       coins: profileRef.current.coins + reward,
@@ -718,6 +723,9 @@ export function useGameShell() {
       total: end.standings.length,
       kills,
       reward,
+      placementBonus,
+      killBonus,
+      stormBonus,
       time: end.elapsed,
       mapId: battleRoyale.match?.room?.mapId ?? selectedMap.id,
       winnerCallsign: end.winner?.callsign ?? 'NO SURVIVOR',

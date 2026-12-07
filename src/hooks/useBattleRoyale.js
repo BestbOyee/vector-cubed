@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BattleRoyaleClient } from '../network/BattleRoyaleClient';
-import { cacheLabel } from '../game/LootManager';
+import { cacheLabel, cacheTier } from '../game/LootManager';
 
 const LIVE_INTERVAL_MS = 250;
 const FEED_LIMIT = 5;
@@ -21,6 +21,13 @@ const EMPTY_LIVE = {
   localAlive: true,
   respawnIn: 0,
   lives: 0,
+  ceiling: 250,
+  ceilingActive: false,
+  pings: [],
+  bots: 0,
+  rigTier: 0,
+  rigLabel: 'Stock',
+  rigColor: '#e2e8f0',
 };
 
 /**
@@ -92,17 +99,29 @@ export function useBattleRoyale() {
           localAlive: Boolean(self?.alive),
           respawnIn: self?.respawnIn ?? 0,
           lives: self?.lives ?? 0,
+          ceiling: message.zone.ceiling ?? 0,
+          ceilingActive: Boolean(message.zone.ceilingActive),
+          pings: message.players
+            .filter((player) => player.pinging && player.id !== client.selfId)
+            .map((player) => player.callsign),
+          bots: message.players.filter((player) => player.isBot).length,
+          rigTier: self?.rigTier ?? 0,
+          rigLabel: cacheTier(self?.rigTier ?? 0).label,
+          rigColor: cacheTier(self?.rigTier ?? 0).color,
         });
       } else if (message.type === 'pickup') {
         const id = ++noticeSeq.current;
         setNotice({
           id,
           label: cacheLabel(message.cacheType),
-          detail: message.cacheType === 'shield'
-            ? `+300 hull · ${Math.round(message.health)}/${Math.round(message.maxHealth)}`
-            : message.cacheType === 'overclock'
-              ? 'Boost fully recharged'
-              : 'Magazine and secondary topped up',
+          detail: `${
+            message.cacheType === 'shield'
+              ? `+300 hull · ${Math.round(message.health)}/${Math.round(message.maxHealth)}`
+              : message.cacheType === 'overclock'
+                ? 'Boost fully recharged'
+                : 'Magazine and secondary topped up'
+          } · ${cacheTier(message.rigTier ?? message.tier ?? 0).label} rig`,
+          tier: message.rigTier ?? message.tier ?? 0,
           callsign: message.callsign,
           self: message.playerId === client.selfId,
           cacheType: message.cacheType,
@@ -124,25 +143,38 @@ export function useBattleRoyale() {
         });
         setLive((previous) => ({ ...previous, alive: message.remaining }));
       } else if (message.type === 'supplyDrop') {
-        const entry = {
-          id: message.id,
-          kind: message.kind,
-          label: cacheLabel(message.kind),
-          x: message.x,
-          z: message.z,
-        };
-        setSupplyDrop(entry);
-        pushFeed({
-          id: `drop-${message.id}`,
-          killer: 'CARRIER',
-          victim: `${cacheLabel(message.kind).toUpperCase()} DROP`,
-          weapon: 'SUPPLY',
-          selfKill: false,
-          selfDeath: false,
-        });
-        setTimeout(() => {
-          setSupplyDrop((previous) => (previous?.id === entry.id ? null : previous));
-        }, 8000);
+        // Wreckage is announced by the same packet but is not a staged drop: no
+        // banner, just a line in the feed so the plume is worth flying through.
+        if (message.wreck) {
+          pushFeed({
+            id: `wreck-${message.id}`,
+            killer: 'WRECK',
+            victim: `${cacheLabel(message.kind).toUpperCase()} SCRAP`,
+            weapon: 'SIPHON',
+            selfKill: false,
+            selfDeath: false,
+          });
+        } else {
+          const entry = {
+            id: message.id,
+            kind: message.kind,
+            label: cacheLabel(message.kind),
+            x: message.x,
+            z: message.z,
+          };
+          setSupplyDrop(entry);
+          pushFeed({
+            id: `drop-${message.id}`,
+            killer: 'CARRIER',
+            victim: `${cacheLabel(message.kind).toUpperCase()} DROP`,
+            weapon: 'SUPPLY',
+            selfKill: false,
+            selfDeath: false,
+          });
+          setTimeout(() => {
+            setSupplyDrop((previous) => (previous?.id === entry.id ? null : previous));
+          }, 8000);
+        }
       } else if (message.type === 'respawn') {
         if (message.playerId === client.selfId) {
           setLocalEliminated(false);
@@ -168,6 +200,27 @@ export function useBattleRoyale() {
             selfDeath: false,
           });
         }
+      } else if (message.type === 'aegis') {
+        const id = ++noticeSeq.current;
+        setNotice({
+          id,
+          label: 'AEGIS OVERRIDE',
+          detail: 'Two hunter-killers deployed on the storm fringe',
+          callsign: 'AEGIS',
+          self: false,
+          cacheType: 'aegis',
+        });
+        pushFeed({
+          id: `aegis-${id}`,
+          killer: 'AEGIS',
+          victim: 'HUNTER-KILLERS',
+          weapon: 'DEPLOYED',
+          selfKill: false,
+          selfDeath: false,
+        });
+        setTimeout(() => {
+          setNotice((previous) => (previous?.id === id ? null : previous));
+        }, 4500);
       } else if (message.type === 'matchEnd') {
         setMatchEnd(message);
         setRoom(message.room);
@@ -216,6 +269,12 @@ export function useBattleRoyale() {
     clientRef.current.startMatch();
   }, []);
 
+  // Host-only lobby setting: fill the room with AI pilots so a solo or
+  // two-pilot lobby still launches as a full match.
+  const setAiFill = useCallback((aiFill) => {
+    clientRef.current.send({ type: 'settings', aiFill: Boolean(aiFill) });
+  }, []);
+
   // The room survives a match, so the result screen can hand the pilot back to
   // the lobby still linked: the host launches and everyone drops again.
   const backToRoom = useCallback(() => {
@@ -261,6 +320,7 @@ export function useBattleRoyale() {
     createRoom,
     joinRoom,
     startMatch,
+    setAiFill,
     backToRoom,
     leaveRoom,
   };

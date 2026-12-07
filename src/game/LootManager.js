@@ -33,6 +33,26 @@ export function cacheLabel(type) {
   return CACHE_TYPES[type]?.name ?? 'Nanite Cache';
 }
 
+/**
+ * Rarity ladder for the Battle Royale rig. Tier travels with each cache and with
+ * every staged supply drop; the room pays the hull and the extra life, the local
+ * airframe applies the gun side (see `CombatManager.applyRigTier`).
+ */
+export const CACHE_TIERS = [
+  { key: 'STOCK', label: 'Stock', color: '#e2e8f0' },
+  { key: 'REFINED', label: 'Refined', color: '#10b981' },
+  { key: 'MILITARY', label: 'Military', color: '#06b6d4' },
+  { key: 'APEX', label: 'Apex', color: '#8b5cf6' },
+  { key: 'ORBITAL', label: 'Orbital', color: '#f59e0b' },
+];
+
+export function cacheTier(tier) {
+  return CACHE_TIERS[Math.max(0, Math.min(CACHE_TIERS.length - 1, Math.round(Number(tier) || 0)))];
+}
+
+// Seeded roll so every client agrees on which float is worth diving for.
+const TIER_ROLL = [0, 1, 1, 2, 2, 3, 4];
+
 function mulberry32(seed) {
   let value = seed >>> 0;
   return () => {
@@ -63,6 +83,7 @@ function makeLayout(arenaRadius, seed, count = 18) {
       x: Math.cos(angle) * radius,
       z: Math.sin(angle) * radius,
       phase: random() * Math.PI * 2,
+      tier: TIER_ROLL[index % TIER_ROLL.length],
     });
   }
   return layout;
@@ -120,7 +141,9 @@ export function createLootField(scene, {
       getHeightAt(entry.x, entry.z + 9),
       getHeightAt(entry.x, entry.z - 9)
     );
-    const y = Math.max(48, ground + 34);
+    // Seeded caches float above the high ground; a wreck is announced by the
+    // room with its own altitude so it lands where the hull actually died.
+    const y = Number.isFinite(entry.y) ? entry.y : Math.max(48, ground + 34);
     const beamHeight = Math.max(8, y - ground);
     const materials = materialsByType[entry.type];
 
@@ -173,15 +196,17 @@ export function createLootField(scene, {
      * the relay still adjudicates the first claim of its id, so a drop costs one
      * small packet instead of a second loot system.
      */
-    spawnDrop({ id, type, x, z }) {
+    spawnDrop({ id, type, tier, x, y, z }) {
       if (!id || picked.has(id)) return null;
       const cache = buildCache({
         id,
         type,
         x,
+        y,
         z,
         phase: Math.random() * Math.PI * 2,
         scale: 1.4,
+        tier: Math.max(0, Math.min(4, Math.round(Number(tier) || 0))),
       });
       caches.push(cache);
       return cache;

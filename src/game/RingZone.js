@@ -72,15 +72,54 @@ export function createRingZone(scene, { arenaRadius = 390, radius = 0, cx = 0, c
   mesh.renderOrder = 4;
   scene.add(mesh);
 
+  // The storm is a cylinder with a lid: a faint ion sheet plus a bright rim at
+  // the current ceiling, so the altitude limit is legible from inside the ring.
+  const ceilingGeometry = new THREE.CircleGeometry(1, 96);
+  const ceilingMaterial = new THREE.MeshBasicMaterial({
+    color: '#22d3ee',
+    transparent: true,
+    opacity: 0.06,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    toneMapped: false,
+  });
+  const ceilingMesh = new THREE.Mesh(ceilingGeometry, ceilingMaterial);
+  ceilingMesh.name = 'ion-ceiling';
+  ceilingMesh.rotation.x = -Math.PI / 2;
+  ceilingMesh.frustumCulled = false;
+  ceilingMesh.renderOrder = 3;
+  scene.add(ceilingMesh);
+
+  const ceilingRimGeometry = new THREE.TorusGeometry(1, 0.0025, 6, 96);
+  const ceilingRimMaterial = new THREE.MeshBasicMaterial({
+    color: '#7dd3fc',
+    transparent: true,
+    opacity: 0.5,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    toneMapped: false,
+  });
+  const ceilingRim = new THREE.Mesh(ceilingRimGeometry, ceilingRimMaterial);
+  ceilingRim.rotation.x = -Math.PI / 2;
+  ceilingRim.frustumCulled = false;
+  ceilingRim.renderOrder = 3;
+  scene.add(ceilingRim);
+
   let currentRadius = radius || arenaRadius * 0.9;
   let currentX = cx;
   let currentZ = cz;
+  let currentCeiling = 250;
   let elapsed = 0;
   let danger = false;
 
   function applyTransform() {
     mesh.scale.set(currentRadius, RING_HEIGHT, currentRadius);
     mesh.position.set(currentX, RING_CENTER_Y, currentZ);
+    ceilingMesh.scale.set(currentRadius, currentRadius, 1);
+    ceilingMesh.position.set(currentX, currentCeiling, currentZ);
+    ceilingRim.scale.set(currentRadius, currentRadius, 1);
+    ceilingRim.position.set(currentX, currentCeiling, currentZ);
   }
   applyTransform();
 
@@ -94,6 +133,11 @@ export function createRingZone(scene, { arenaRadius = 390, radius = 0, cx = 0, c
         currentRadius += (zone.radius - currentRadius) * blend;
         currentX += ((zone.cx ?? 0) - currentX) * blend;
         currentZ += ((zone.cz ?? 0) - currentZ) * blend;
+        if (Number.isFinite(zone.ceiling)) {
+          currentCeiling += (zone.ceiling - currentCeiling) * blend;
+        }
+        ceilingMaterial.opacity = zone.ceilingActive === false ? 0.03 : 0.06 + 0.05 * (material.uniforms.uDanger.value);
+        ceilingRimMaterial.opacity = zone.ceilingActive === false ? 0.22 : 0.5;
         danger = isDanger;
         material.uniforms.uDanger.value += ((danger ? 1 : 0) - material.uniforms.uDanger.value) * Math.min(1, delta * 5);
       }
@@ -106,10 +150,19 @@ export function createRingZone(scene, { arenaRadius = 390, radius = 0, cx = 0, c
     get radius() {
       return currentRadius;
     },
+    get ceiling() {
+      return currentCeiling;
+    },
     dispose() {
       scene.remove(mesh);
+      scene.remove(ceilingMesh);
+      scene.remove(ceilingRim);
       geometry.dispose();
       material.dispose();
+      ceilingGeometry.dispose();
+      ceilingMaterial.dispose();
+      ceilingRimGeometry.dispose();
+      ceilingRimMaterial.dispose();
     },
   };
 }

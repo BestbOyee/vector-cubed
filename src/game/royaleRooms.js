@@ -12,7 +12,35 @@ const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ZONE_TICK_MS = 500;
 const DEFAULT_HULL = 1000;
 const MAX_HIT_DAMAGE = 120;
-const DROP_ALTITUDE = 320;
+// Orbital insertion: a 450 m plunge with a visible flare window, not a spawn.
+const DROP_ALTITUDE = 450;
+// The ceiling cannot bite during the dive, or the drop itself would be lethal.
+const CEILING_GRACE_SECONDS = 14;
+const CAMP_PING_MS = 6000;
+const CAMP_PING_MOVE = 4;
+// AI fill: a solo or two-pilot room launches as a real eight-pilot match. The
+// bots are ordinary room players — the host simulates their flight and their
+// shots inside the same authority loop, so proxies, radar, damage and the kill
+// feed need no special case.
+const AI_FILL_TARGET = 8;
+const BOT_CALLSIGNS = ['VULTURE', 'KESTREL', 'WARDEN', 'NOMAD', 'CINDER', 'TALON', 'RAZOR', 'HALCYON'];
+const BOT_PROFILES = {
+  scrapper: { speed: 34, preferred: 95, accuracy: 0.2, altitude: 120 },
+  predator: { speed: 42, preferred: 52, accuracy: 0.3, altitude: 95 },
+  ace: { speed: 48, preferred: 44, accuracy: 0.42, altitude: 70 },
+};
+const BOT_PROFILE_ORDER = ['scrapper', 'predator', 'ace'];
+const BOT_DRONES = ['quad-standard', 'nano-speed', 'hex-heavy'];
+// Rig ladder: a cache above the pilot's current tier upgrades the airframe.
+// Hull is paid by the room (it owns maxHealth); the gun side is applied locally
+// by `CombatManager.applyRigTier` when the claim comes back.
+const RIG_HULL_BONUS = 200;
+const RIG_ORBITAL_TIER = 4;
+// Aegis pressure: a match that stops producing damage gets two hunter-killers
+// dropped on the storm fringe rather than letting everyone hover.
+const AEGIS_STALL_MS = 20000;
+const AEGIS_MIN_ELAPSED = 25;
+const AEGIS_COOLDOWN_MS = 45000;
 const CACHE_TYPES = new Set(['shield', 'overclock', 'ammo']);
 // A room of two to four pilots is the normal classroom match, and there a first
 // kill would end the game and park everyone else on the spectator camera. Those
@@ -32,11 +60,14 @@ const SUPPLY_DROP_TYPES = ['shield', 'overclock', 'ammo'];
 // Phase windows in seconds for a full 32-pilot room. Radius is a fraction of the
 // arena's play radius; the ring centre eases toward `finalX/finalZ` over the same
 // timeline. The collapse lands on 240 m / 120 m / 35 m for a 390 m arena at 4:30.
+// `ceil` is the ion ceiling in metres: the storm that closes in also comes
+// down, so hovering above the fight stops being a strategy and dogfights are
+// pushed into the canyons and under the canopy.
 const ZONE_PHASES = [
-  { key: 'STABLE', start: 0, end: 20, from: 1, to: 1, dps: 4 },
-  { key: 'COLLAPSE I', start: 20, end: 120, from: 1, to: 0.6154, dps: 4 },
-  { key: 'COLLAPSE II', start: 120, end: 210, from: 0.6154, to: 0.3077, dps: 9 },
-  { key: 'FINAL VORTEX', start: 210, end: 270, from: 0.3077, to: 0.0897, dps: 15 },
+  { key: 'STABLE', start: 0, end: 20, from: 1, to: 1, dps: 4, ceil: 250 },
+  { key: 'COLLAPSE I', start: 20, end: 120, from: 1, to: 0.6154, dps: 4, ceil: 170 },
+  { key: 'COLLAPSE II', start: 120, end: 210, from: 0.6154, to: 0.3077, dps: 9, ceil: 110 },
+  { key: 'FINAL VORTEX', start: 210, end: 270, from: 0.3077, to: 0.0897, dps: 15, ceil: 40 },
 ];
 
 // The 4:30 timeline is paced for a full map. A classroom room of three pilots
@@ -108,6 +139,8 @@ function zoneAt(room, now = Date.now()) {
     cz: room.finalZ * centerProgress,
     phase: phase.key,
     damagePerSecond: phase.dps,
+    ceiling: phase.ceil,
+    ceilingActive: elapsed >= CEILING_GRACE_SECONDS,
     closing: phase.from !== phase.to,
     nextChangeIn: Math.max(0, Math.ceil(phase.end - elapsed)),
     finalRadius,
@@ -147,6 +180,17 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       respawnIn: player.alive || !player.respawnAt
         ? 0
         : Math.max(0, Math.ceil((player.respawnAt - Date.now()) / 1000)),
+      isBot: Boolean(player.isBot),
+      rigTier: player.rigTier ?? 0,
+      // No-storm bonus: a pilot who never touched the wall or the lid.
+      clean: !player.stormHit,
+      // An inactive hull broadcasts its own position: camping is punished by
+      // being visible, not by an invisible damage rule.
+      pinging: Boolean(
+        player.room.state === 'playing' &&
+        player.alive &&
+        Date.now() - player.movedAt > CAMP_PING_MS
+      ),
       isHost: player.id === player.room.hostId,
     };
   }
@@ -159,6 +203,8 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       arenaRadius: room.arenaRadius,
       maxPilots: MAX_PILOTS,
       state: room.state,
+      aiFill: room.aiFill !== false,
+      botCount: room.bots?.length ?? 0,
       players: [...room.players.values()].map(publicPlayer),
     };
   }
@@ -227,6 +273,9 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     room.state = 'lobby';
     for (const player of room.players.values()) {
       player.alive = true;
+      player.maxHealth = player.baseMaxHealth;
+      player.rigTier = 0;
+      player.stormHit = false;
       player.health = player.maxHealth;
       player.kills = 0;
       player.lives = 1;
@@ -242,6 +291,22 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     victim.eliminatedAt = at;
     const killer = attackerId ? room.players.get(attackerId) : null;
     if (killer && killer !== victim && killer.alive) killer.kills += 1;
+
+    // Vulture wreckage: the hull's remaining scrap hangs in the air where it
+    // died for a moment, so the pilot who wins the duel can scoop it by flying
+    // through instead of stopping to loot.
+    room.wreckSeq = (room.wreckSeq ?? 0) + 1;
+    broadcast(room, {
+      type: 'supplyDrop',
+      id: `wreck-${room.matchId}-${room.wreckSeq}`,
+      kind: 'ammo',
+      wreck: true,
+      x: victim.x,
+      // The scrap hangs just below the current lid, never inside the storm.
+      y: Math.max(15, Math.min(victim.y, zoneAt(room, at).ceiling)),
+      z: victim.z,
+      elapsed: Math.max(0, (at - room.startedAt) / 1000),
+    });
 
     const secondChance = room.respawns && victim.lives > 1 && !victim.gone;
     if (secondChance) {
@@ -310,6 +375,8 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
   function applyDamage(room, target, amount, attackerId, source, at = now()) {
     if (!target.alive || room.state !== 'playing') return;
     const damage = clampNumber(amount, 1, source === 'zone' ? 500 : MAX_HIT_DAMAGE, 1);
+    room.lastDamageAt = at;
+    if (source === 'zone' || source === 'ceiling') target.stormHit = true;
     target.health = Math.max(0, target.health - damage);
     broadcast(room, {
       type: 'damage',
@@ -352,6 +419,16 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       lives: 1,
       respawnAt: 0,
       gone: false,
+      isBot: false,
+      botProfile: null,
+      botCooldown: 0,
+      hunter: false,
+      baseMaxHealth: hull,
+      rigTier: 0,
+      stormHit: false,
+      movedAt: Date.now(),
+      lastX: 0,
+      lastZ: 0,
       x: 0,
       y: DROP_ALTITUDE,
       z: 0,
@@ -367,8 +444,41 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     };
   }
 
+  /**
+   * Keep the room at `AI_FILL_TARGET` combatants. Bots are ordinary players: the
+   * host drives their flight and their shots in this same tick, so the relay
+   * packet, the radar, the kill feed and the standings need no bot branch.
+   */
+  function syncBots(room) {
+    const humans = [...room.players.values()].filter((player) => !player.isBot).length;
+    const wanted = room.aiFill === false || humans >= AI_FILL_TARGET
+      ? 0
+      : AI_FILL_TARGET - humans;
+
+    while (room.bots.length > wanted) {
+      const bot = room.bots.pop();
+      room.players.delete(bot.id);
+    }
+    while (room.bots.length < wanted) {
+      const index = room.bots.length;
+      const bot = createPlayer(null, {
+        callsign: BOT_CALLSIGNS[index % BOT_CALLSIGNS.length],
+        droneId: BOT_DRONES[index % BOT_DRONES.length],
+        hull: 900 + index * 40,
+      }, room);
+      bot.isBot = true;
+      bot.botProfile = BOT_PROFILE_ORDER[index % BOT_PROFILE_ORDER.length];
+      bot.botCooldown = 0.9 + Math.random() * 1.4;
+      room.players.set(bot.id, bot);
+      room.bots.push(bot);
+    }
+  }
+
   function startMatch(room, at = now()) {
-    if (room.state !== 'lobby' || room.players.size < 2) return;
+    if (room.state !== 'lobby') return;
+    if (room.players.size < (room.aiFill === false ? 2 : 1)) return;
+    syncBots(room);
+    if (room.players.size < 2) return;
     room.state = 'playing';
     room.startedAt = at;
     room.matchId = nextMatchId++;
@@ -377,8 +487,11 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     room.pickedCaches = new Set();
     room.lastZoneAt = at;
     room.lastSnapshotAt = at;
+    room.lastBotAt = at;
     const roster = [...room.players.values()];
-    room.respawns = roster.length <= RESPAWN_MAX_PILOTS;
+    // Second drops are about keeping *people* flying; filling a room with bots
+    // should not silently take the extra life away from a small human lobby.
+    room.respawns = roster.filter((player) => !player.isBot).length <= RESPAWN_MAX_PILOTS;
     room.zonePhases = zonePhasesFor(roster.length);
     const dropCount = roster.length <= 4 ? 2 : SUPPLY_DROP_FRACTIONS.length;
     const matchLength = room.zonePhases[room.zonePhases.length - 1].end;
@@ -386,6 +499,8 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       id: `drop-${room.matchId}-${index}`,
       at: Math.round(matchLength * fraction),
       kind: SUPPLY_DROP_TYPES[index % SUPPLY_DROP_TYPES.length],
+      // Staged drops are worth the trip: Military or better, escalating.
+      tier: Math.min(4, 2 + index),
       announced: false,
       x: 0,
       z: 0,
@@ -408,6 +523,9 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       player.vx = 0;
       player.vy = -24;
       player.vz = 0;
+      player.maxHealth = player.baseMaxHealth;
+      player.rigTier = 0;
+      player.stormHit = false;
       player.health = player.maxHealth;
       player.alive = true;
       player.kills = 0;
@@ -451,6 +569,12 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       finalX: 0,
       finalZ: 0,
       pickedCaches: new Set(),
+      wreckSeq: 0,
+      lastDamageAt: 0,
+      lastAegisAt: 0,
+      aiFill: payload.aiFill !== false,
+      bots: [],
+      lastBotAt: 0,
       lastZoneAt: 0,
       lastSnapshotAt: 0,
       respawns: false,
@@ -509,7 +633,9 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     }
 
     if (room.hostId === player.id) {
-      room.hostId = room.players.keys().next().value;
+      // Host duty must land on a person, never on a bot.
+      const nextHuman = [...room.players.values()].find((entry) => !entry.isBot);
+      room.hostId = nextHuman?.id ?? room.players.keys().next().value;
     }
 
     if (room.state === 'playing') {
@@ -566,6 +692,19 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
         }
         startMatch(room);
         return;
+      case 'settings': {
+        if (player.id !== room.hostId) {
+          send(connection, { type: 'error', error: 'HOST_ONLY' });
+          return;
+        }
+        if (typeof message.aiFill === 'boolean') room.aiFill = message.aiFill;
+        // Toggling in the lobby should show the effect immediately: the fill is
+        // added or cleared now, so the roster the host is looking at is the
+        // roster that launches.
+        if (room.state === 'lobby') syncBots(room);
+        broadcast(room, { type: 'lobby', room: publicRoom(room) });
+        return;
+      }
       case 'state': {
         if (room.state !== 'playing' || !player.alive) return;
         player.x = clampNumber(message.x, -1000, 1000, player.x);
@@ -578,6 +717,13 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
         player.vy = clampNumber(message.vy, -100, 100, 0);
         player.vz = clampNumber(message.vz, -100, 100, 0);
         player.lastStateAt = now();
+        // A hull that has not displaced 4 m in six seconds is broadcasting its
+        // position to every radar in the room.
+        if (Math.hypot(player.x - player.lastX, player.z - player.lastZ) > CAMP_PING_MOVE) {
+          player.movedAt = player.lastStateAt;
+        }
+        player.lastX = player.x;
+        player.lastZ = player.z;
         return;
       }
       case 'hit': {
@@ -605,10 +751,26 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
         if (cacheType === 'shield') {
           player.health = Math.min(player.maxHealth, player.health + 300);
         }
+
+        // Rig ladder. The client knows the tier of the crate it flew through;
+        // the room clamps it and pays the parts that must be authoritative:
+        // extra hull now, an extra life at Orbital.
+        const tier = Math.round(clampNumber(message.tier, 0, 4, 0));
+        if (tier > player.rigTier) {
+          player.rigTier = tier;
+          if (tier >= 1) {
+            player.maxHealth = player.baseMaxHealth + RIG_HULL_BONUS;
+            player.health = Math.min(player.maxHealth, player.health + RIG_HULL_BONUS);
+          }
+          if (tier >= RIG_ORBITAL_TIER) player.lives += 1;
+        }
+
         broadcast(room, {
           type: 'pickup',
           cacheId,
           cacheType,
+          tier,
+          rigTier: player.rigTier,
           playerId: player.id,
           callsign: player.callsign,
           health: player.health,
@@ -629,13 +791,135 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     for (const player of room.players.values()) {
       if (!player.alive) continue;
       const distance = Math.hypot(player.x - zone.cx, player.z - zone.cz);
-      if (distance <= zone.radius) continue;
+      // The storm is a cylinder with a lid. Above the ceiling is outside it, so
+      // sky-camping burns exactly like camping the old edge of the ring.
+      const overCeiling = zone.ceilingActive && player.y > zone.ceiling;
+      if (distance <= zone.radius && !overCeiling) continue;
       // Zone percentages scale with the joined airframe's hull, exactly like
       // the HUD's "% hull/s" label. A 1000-hull chassis loses 40 hull/s in
       // phase 1 and 150 hull/s in the final vortex.
       const damage = player.maxHealth * (zone.damagePerSecond / 100) * (ZONE_TICK_MS / 1000);
-      applyDamage(room, player, damage, null, 'zone', at);
+      applyDamage(room, player, overCeiling ? damage * 1.6 : damage, null, overCeiling ? 'ceiling' : 'zone', at);
     }
+  }
+
+  // ---------------------------------------------------------------- bot pilots
+  // Deliberately cheap: one nearest-target solve, a straight-line steer and one
+  // shot roll per cooldown. Six bots cost a few hypot() calls per tick, which is
+  // what makes AI fill safe on a Chromebook.
+  function updateBots(room, at) {
+    const delta = Math.min(0.5, Math.max(0, (at - room.lastBotAt) / 1000));
+    room.lastBotAt = at;
+    if (!room.bots.length || delta <= 0) return;
+    const zone = zoneAt(room, at);
+
+    for (const bot of room.bots) {
+      if (!bot.alive || bot.gone) continue;
+      const profile = BOT_PROFILES[bot.botProfile] ?? BOT_PROFILES.predator;
+      // Hunter-killers are the same pilot with sharper eyes and a longer stride.
+      const speed = profile.speed + (bot.hunter ? 8 : 0);
+      const accuracy = profile.accuracy + (bot.hunter ? 0.14 : 0);
+      let target = null;
+      let bestScore = Infinity;
+      for (const other of room.players.values()) {
+        if (other === bot || !other.alive) continue;
+        const distance = Math.hypot(other.x - bot.x, other.z - bot.z);
+        // Humans are the point of the mode; other bots are only a fallback.
+        const score = distance - (other.isBot ? 70 : 0);
+        if (score < bestScore) {
+          bestScore = score;
+          target = other;
+        }
+      }
+
+      let dirX = 0;
+      let dirZ = 0;
+      if (target) {
+        const dx = target.x - bot.x;
+        const dz = target.z - bot.z;
+        const distance = Math.hypot(dx, dz) || 1;
+        if (distance > profile.preferred) {
+          dirX = dx / distance;
+          dirZ = dz / distance;
+        } else {
+          // Inside its preferred range a bot orbits instead of ramming, which
+          // reads as a dogfight rather than a collision course.
+          dirX = -dz / distance;
+          dirZ = dx / distance;
+        }
+      }
+
+      const outward = Math.hypot(bot.x - zone.cx, bot.z - zone.cz);
+      if (outward > zone.radius * 0.78) {
+        dirX += ((zone.cx - bot.x) / (outward || 1)) * 1.8;
+        dirZ += ((zone.cz - bot.z) / (outward || 1)) * 1.8;
+      }
+
+      const length = Math.hypot(dirX, dirZ) || 1;
+      bot.x = clampNumber(bot.x + (dirX / length) * speed * delta, -1000, 1000, bot.x);
+      bot.z = clampNumber(bot.z + (dirZ / length) * speed * delta, -1000, 1000, bot.z);
+      const wantedAltitude = Math.max(25, Math.min(profile.altitude, zone.ceiling - 15));
+      bot.y += (wantedAltitude - bot.y) * Math.min(1, delta * 1.2);
+      bot.vx = (dirX / length) * speed;
+      bot.vy = 0;
+      bot.vz = (dirZ / length) * speed;
+      bot.yaw = target
+        ? Math.atan2(-(target.x - bot.x), -(target.z - bot.z))
+        : Math.atan2(-dirX, -dirZ);
+      bot.lastStateAt = at;
+      bot.movedAt = at;
+
+      bot.botCooldown -= delta;
+      if (!target || bot.botCooldown > 0) continue;
+      bot.botCooldown = 1.05 + Math.random() * 0.95;
+      const distance = Math.hypot(target.x - bot.x, target.z - bot.z);
+      if (distance > 170) continue;
+      // Same fairness rule as the campaign AI: a manoeuvring pilot is harder to
+      // hit, so a jink is the counterplay and a bot never lands every shot.
+      const lateral = Math.hypot(target.vx ?? 0, target.vz ?? 0);
+      const evasive = Math.min(1, lateral / 55);
+      const chance = accuracy * (1 - distance / 220) * (1 - evasive * 0.65);
+      if (Math.random() > chance) continue;
+      applyDamage(room, target, 35 + Math.random() * 45, bot.id, 'AI CANNON', at);
+    }
+  }
+
+  /**
+   * Aegis override: two automated interceptors enter from the storm fringe and
+   * hunt. They are ordinary room players, so they show up on radar, take damage
+   * and die like anyone else — the director only decides when to drop them.
+   */
+  function spawnHunters(room, at) {
+    const zone = zoneAt(room, at);
+    for (let i = 0; i < 2; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const bot = createPlayer(null, {
+        callsign: 'HUNTER',
+        droneId: BOT_DRONES[i % BOT_DRONES.length],
+        hull: 1100,
+      }, room);
+      bot.isBot = true;
+      bot.hunter = true;
+      bot.botProfile = 'ace';
+      bot.botCooldown = 0.4 + i * 0.3;
+      bot.x = zone.cx + Math.cos(angle) * zone.radius * 0.95;
+      bot.z = zone.cz + Math.sin(angle) * zone.radius * 0.95;
+      bot.y = Math.max(25, Math.min(140, zone.ceiling - 15));
+      bot.alive = true;
+      bot.health = bot.maxHealth;
+      bot.lives = 1;
+      bot.respawnAt = 0;
+      bot.spawn = { x: bot.x, y: bot.y, z: bot.z, yaw: 0 };
+      room.players.set(bot.id, bot);
+      room.bots.push(bot);
+    }
+    room.lastAegisAt = at;
+    broadcast(room, {
+      type: 'aegis',
+      message: 'TARGET STAGNATION DETECTED',
+      remaining: livePlayers(room).length,
+      elapsed: Math.max(0, (at - room.startedAt) / 1000),
+    });
   }
 
   // 15 Hz is the target, but a full 32-pilot roster is ~7 kB per snapshot and
@@ -662,6 +946,8 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
         if (at >= player.respawnAt) respawnPlayer(room, player, at);
       }
       if (room.state !== 'playing') continue;
+      updateBots(room, at);
+      if (room.state !== 'playing') continue;
       const elapsed = (at - room.startedAt) / 1000;
       for (const drop of room.drops) {
         if (drop.announced || elapsed < drop.at) continue;
@@ -677,11 +963,25 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
           type: 'supplyDrop',
           id: drop.id,
           kind: drop.kind,
+          tier: drop.tier,
           x: drop.x,
           z: drop.z,
           remaining: livePlayers(room).length,
           elapsed,
         });
+      }
+      // Aegis override: nobody has taken damage for 20 s and at least three hulls
+      // are still up, so the fight has stalled. Two hunters enter from the storm
+      // fringe and chase the healthiest hulls into the open.
+      const anyoneHurt = at - (room.lastDamageAt || room.startedAt) <= AEGIS_STALL_MS;
+      const recentlyDeployed = at - (room.lastAegisAt || 0) <= AEGIS_COOLDOWN_MS;
+      if (
+        elapsed > AEGIS_MIN_ELAPSED &&
+        livePlayers(room).length >= 3 &&
+        !anyoneHurt &&
+        !recentlyDeployed
+      ) {
+        spawnHunters(room, at);
       }
       if (at - room.lastSnapshotAt >= snapshotInterval(room)) {
         room.lastSnapshotAt = at;

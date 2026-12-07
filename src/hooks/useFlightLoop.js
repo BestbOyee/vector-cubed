@@ -178,6 +178,10 @@ export function useFlightLoop({
                 if (self) {
                   combatManager.kills = self.kills;
                   combatManager.score = self.kills * 250;
+                  // The room owns maxHealth (rig tiers add hull), so the local
+                  // pool has to follow it or a rig pilot would die client-side
+                  // before their hull was actually gone.
+                  if (self.maxHealth > 0) combatManager.playerMaxHealth = self.maxHealth;
                   if (!self.alive) {
                     brLocalEliminated = true;
                     combatManager.forcePlayerEliminated();
@@ -200,8 +204,17 @@ export function useFlightLoop({
                 } else {
                   combatManager.markRemoteEliminated(message.victimId);
                 }
+                // Kill siphon: hull, magazine, secondary rack and boost are
+                // topped up so the winner can fight whoever arrives next.
+                if (message.killerId === brSelfId) {
+                  combatManager.applyKillSiphon(physics);
+                }
               } else if (message.type === 'pickup') {
                 lootField?.markPicked(message.cacheId);
+                if (message.playerId === brSelfId) {
+                  if (Number.isFinite(message.rigTier)) combatManager.applyRigTier(message.rigTier);
+                  if (message.maxHealth > 0) combatManager.playerMaxHealth = message.maxHealth;
+                }
               } else if (message.type === 'supplyDrop') {
                 // The room picked the spot inside the live ring; every client
                 // builds the same crate from that one packet.
@@ -336,7 +349,7 @@ export function useFlightLoop({
           combatManager.autoRespawn = false;
           combatManager.allowPlayerRespawn = false;
           combatManager.devInvulnerable = Boolean(devRef?.current?.invulnerable);
-          const spawn = brMatch?.spawn ?? { x: 0, y: 320, z: 0, yaw: 0 };
+          const spawn = brMatch?.spawn ?? { x: 0, y: 450, z: 0, yaw: 0 };
           physics.position.set(spawn.x, spawn.y, spawn.z);
           physics.velocity.set(0, -24, 0);
           physics.rotation.set(-0.5, spawn.yaw ?? 0, 0);
@@ -345,6 +358,7 @@ export function useFlightLoop({
           combatManager.playerHealth = combatManager.playerMaxHealth;
           combatManager.kills = 0;
           combatManager.score = 0;
+          combatManager.applyRigTier(0);
           lastKills = 0;
           brElapsed = Math.max(0, (Date.now() - (brMatch?.startedAt ?? Date.now())) / 1000);
           setCampaignState(null);
@@ -460,7 +474,11 @@ export function useFlightLoop({
               lastCachePickupAt = now;
               lootField.markPicked(cache.id);
               combatManager.applyNaniteCache(cache.type, physics);
-              brClient?.sendPickup(cache.id, cache.type);
+              // The crate's rarity upgrades the rig. Applied locally for the same
+              // frame, then reconciled against the room's confirmed tier in the
+              // pickup broadcast (which also carries the authoritative hull).
+              combatManager.applyRigTier(cache.tier ?? 0);
+              brClient?.sendPickup(cache.id, cache.type, cache.tier ?? 0);
             }
           }
         }

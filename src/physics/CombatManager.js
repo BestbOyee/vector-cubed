@@ -809,6 +809,12 @@ export class CombatManager {
     // Magazine state: firing consumes one round; an empty magazine blocks the
     // trigger and starts a reload, and KeyR starts one manually when not full.
     this.magSize = this.playerWeapon.magSize;
+    // Baseline for the Battle Royale rig ladder: upgrades multiply these, and
+    // resetting the rig must return to the airframe's own numbers, not to the
+    // last tier the pilot held.
+    this.baseMagSize = this.magSize;
+    this.baseWeaponSpeed = this.playerWeapon.speed;
+    this.rigTier = 0;
     this.reloadDuration = this.playerWeapon.reloadTime;
     this.ammo = this.magSize;
     this.reloadTimer = 0;
@@ -1211,6 +1217,49 @@ export class CombatManager {
       return true;
     }
     return false;
+  }
+
+  /**
+   * Battle Royale rig ladder. The room owns which tier a pilot has reached (it
+   * also pays the hull and the extra life); this applies the gun side of it so
+   * a higher-tier cache visibly changes how the aircraft shoots.
+   *   2 · Military  +25 % magazine
+   *   3 · Apex      +20 % bolt velocity on top
+   *   4 · Orbital   unchanged gun, the extra life is the reward
+   */
+  applyRigTier(tier) {
+    const rank = Math.max(0, Math.min(4, Math.round(Number(tier) || 0)));
+    if (rank === this.rigTier) return false;
+    this.rigTier = rank;
+    this.magSize = Math.round(this.baseMagSize * (rank >= 2 ? 1.25 : 1));
+    this.ammo = Math.min(this.ammo, this.magSize);
+    this.playerWeapon.speed = this.baseWeaponSpeed * (rank >= 3 ? 1.2 : 1);
+    this.playerLaserSpeed = this.playerWeapon.speed;
+    return true;
+  }
+
+  /**
+   * Kill siphon: winning a duel leaves the winner combat-ready rather than
+   * halfway through a reload when the next pilot arrives.
+   */
+  applyKillSiphon(playerPhysics) {
+    if (this.isPlayerDead) return false;
+    this.playerHealth = Math.min(
+      this.playerMaxHealth,
+      this.playerHealth + this.playerMaxHealth * 0.35
+    );
+    this.ammo = this.magSize;
+    this.isReloading = false;
+    this.reloadTimer = 0;
+    this.secondaryAmmo = this.secondaryModes.map((mode, index) =>
+      Math.min(mode.ammo, (this.secondaryAmmo[index] ?? 0) + 1)
+    );
+    if (playerPhysics) {
+      playerPhysics.boostGauge = 1;
+      playerPhysics.boostCooldown = 0;
+      playerPhysics.boostReady = true;
+    }
+    return true;
   }
 
   // Shared damage entry points for environment effects: enemies keep the same

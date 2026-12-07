@@ -147,7 +147,7 @@ stylesheet (13.5 kB gzip; the exact size moves with what Tailwind scans).
 | Flight assists | ✅ | STAB/ACRO on `G` (auto-level default, ACRO holds attitude). Altitude hold was removed 2026-12-06: it fought the stick and duplicated a throttle skill |
 | Game loop | ✅ | Five-level campaign per arena (2–3 waves of 3–5, extraction at the (0,0) beacon, Dreadnought finale), endless survival, three-hull runs |
 | Campaign route | ✅ | Home renders the ten operations in chapter order (not `MAPS` order) across three acts. Each arena after Verdant requires the previous operation at 5/5; DEV and a save that already has progress on that arena bypass the gate. Locked nodes are disabled and the shell rejects locked selections |
-| Sky Collapse (Battle Royale) | ✅ Browser-hosted rooms | Up to 32 pilots join by five-character room code, dive from 320 m, one or two lives (rooms of four or fewer grant a second drop), a shrinking ion ring paced to the lobby size, 18 seeded nanite caches plus timed supply drops (shield/overclock/ammo), PvP laser/secondary damage, kill feed, spectator orbit with pilot cycling and last-standing payout. The host's browser owns room/clock/ring/health/cache claims and relays over a public MQTT broker on `wss` 443 (or an optional same-origin Cloudflare Worker, `server/cloudflare/`), so school Chromebooks join; clients own flight and projectile detection. The room survives the match, and the host can relaunch it |
+| Sky Collapse (Battle Royale) | ✅ Browser-hosted rooms | Up to 32 pilots join by five-character room code, drop from 450 m, one or two lives (rooms of four or fewer grant a second drop), a 3D ion storm that shrinks and whose ceiling descends to 40 m, lobby-paced timeline, 18 seeded nanite caches plus timed supply drops (shield/overclock/ammo), kill siphon, camper pings, toggleable AI fill to eight combatants, an Aegis hunter-killer override for stalled matches, a five-tier rig ladder fed by cache rarity, PvP laser/secondary damage, kill feed, spectator orbit with pilot cycling and itemised salvage payout. The host's browser owns room/clock/ring/health/cache claims and relays over a public MQTT broker on `wss` 443 (or an optional same-origin Cloudflare Worker, `server/cloudflare/`), so school Chromebooks join; clients own flight and projectile detection. The room survives the match, and the host can relaunch it |
 | Narrative | ✅ Complete | Cast, chapter dossiers, dialogue scripts, the priority-FIFO `TransmissionQueue` and a per-mission `NarrativeDirector`; the radio strip and synthesized squelch are live, mission triggers (launch, wave clear, boss spawn/enrage/defeat, extraction) and reactive barks fire, and the level-5 plate names the arena's Dreadnought. Campaign launches open a pre-mission dossier with DEPLOY/ABORT, and the INTEL tab shows operation debriefs, personnel files and intercepts unlocked by persisted arena clears |
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
 | Accounts & sync | ✅ Optional | Username/password JWT auth on a companion Express/SQLite server; local-first profile, guest backup, 5 s debounced cloud saves plus run-end/beforeunload flushes; a local-only `DEV` / `DEV` test account bypasses the server entirely |
@@ -1227,8 +1227,51 @@ re-join, no new code.
 Zone phases: stable for 20 s, collapse I to 240 m at 120 s, collapse II to 120 m at 210 s and the
 final 35 m vortex at 270 s (values are fractions of a 390 m arena, so smaller arenas scale down). The
 centre eases toward a seeded final point. Zone damage is 4 %, 9 % and 15 % of the joined airframe's
-hull per second, applied server-side every 500 ms. Pilots spawn at 320 m with a −24 m/s dive; there is
-no slow carrier countdown, the lobby itself is the hold.
+hull per second, applied server-side every 500 ms. Pilots spawn at 450 m with a −24 m/s dive, so the
+insertion is a controllable plunge (pitch down to arrive first, flare with the airbrake to trade
+altitude for range) rather than a passive drop; there is no slow carrier countdown, the lobby itself
+is the hold.
+
+**The ceiling.** The storm is a cylinder with a lid. Each phase also carries `ceil` in metres — 250 /
+170 / 110 / 40 — and `zoneAt` exposes it with `ceilingActive`, which stays false for the first 14 s so
+the orbital drop is never lethal. `applyZoneDamage` treats `y > ceil` as outside the ring and burns it
+at 1.6× the phase rate, so hovering above the fight stops working the moment the lid starts coming
+down. `RingZone` draws the lid: an additive ion sheet plus a bright rim that ease toward the live
+radius, centre and ceiling, and the HUD shows `Ceiling N m` with an "above the ion ceiling" warning.
+
+**Kill siphon and camper pings.** A confirmed kill restores 35 % hull, refills the magazine, adds one
+secondary round and resets boost (`CombatManager.applyKillSiphon`), so the winner of a duel is not
+caught mid-reload by the next arrival. Hulls that have not displaced 4 m in six seconds are flagged
+`pinging` in the snapshot; the HUD prints them as an *inertial blip*, which punishes camping by making
+it visible instead of by a hidden damage rule.
+
+**AI fill.** `syncBots` keeps a room at eight combatants unless the host turns fill off: the host's
+lobby has a toggle, the setting rides in `room.aiFill`, and bots are ordinary room players created
+with no connection. `updateBots` flies them inside the same authority tick — nearest-target solve,
+orbit at their preferred range, pull back inside 78 % of the ring, hold altitude under the ceiling and
+roll one shot per ~1.5 s at 35–80 damage with the same manoeuvre penalty the campaign AI uses. They
+appear through the normal proxy layer, damage the normal health pool, feed the normal kill feed and
+count in the normal standings, so nothing downstream needed a bot branch. Three personalities
+(scrapper, predator, ace) differ in speed, preferred range and accuracy; a solo human can launch and
+get a full match, and the fill shrinks by one for each human who joins.
+
+**Rig ladder.** Caches and staged drops carry a rarity tier (`LootManager.CACHE_TIERS`: Stock, Refined,
+Military, Apex, Orbital), seeded per index so every client agrees which float is worth the dive. A
+claim above the pilot's current tier upgrades the rig: the room pays +200 max hull and, at Orbital, an
+extra life; `CombatManager.applyRigTier` handles the gun side (+25 % magazine at Military, +20 % bolt
+velocity at Apex). The local tier is applied optimistically on contact and reconciled from the room's
+`pickup` broadcast, which also carries the authoritative hull — snapshots sync `playerMaxHealth` so a
+rigged pilot cannot die client-side before their hull is gone. Rigs reset to Stock between matches.
+
+**Aegis override.** `room.lastDamageAt` feeds a director in the tick: 25 s into the match, if three or
+more hulls are alive and nobody has taken damage for 20 s, `spawnHunters` drops two hunter-killers on
+the storm fringe (ace profile +8 m/s and +14 % accuracy, 1100 hull) and broadcasts `aegis`, which the
+HUD prints as "Aegis override" and the feed logs. 45 s cooldown, and hunters are ordinary room players
+so they can be shot down like anyone else.
+
+**Debrief salvage.** `matchEnd` standings carry `clean` (never took zone or ceiling damage).
+`useGameShell` pays placement + 25 per kill + a 200 no-storm bonus and passes the itemised breakdown to
+the result screen, which prints Placement / Kill / No-storm / Total salvage instead of one payout.
 
 **Nanite caches.** `LootManager.js` seeds 18 cache positions from the match id, samples the local
 terrain (plus four neighbours) and floats a colored core, two rotating rings and a vertical beam
@@ -1259,6 +1302,12 @@ announces `supplyDrop` with a position drawn inside the live ring. Every client 
 locally with `LootManager.spawnDrop` — same geometry pool as a seeded cache, scaled 1.4× — and the
 claim is the existing `pickup` message, so a drop costs one small packet rather than a second loot
 system. The HUD shows an amber banner until it is claimed or 8 s pass; the feed logs the deployment.
+
+**Vulture wreckage.** Every elimination also broadcasts a `supplyDrop` with `wreck: true` at the
+death point, clamped below the current ceiling. It is the same crate path — a client-side
+`spawnDrop`, an existing `pickup` claim — so the winner can scoop the loser's scrap by flying through
+the plume rather than stopping to hover over the ground. Wrecks are logged in the feed as `SIPHON` and
+never raise the supply banner.
 
 **Client.** `BattleRoyaleClient` keeps one relay session across the home→session transition;
 `useBattleRoyale` subscribes for lobby/room/zone/feed/result state. `useWorld` builds `RingZone` and

@@ -294,6 +294,12 @@ export default function HUD({
       brLive?.radius > 0 &&
       Math.hypot(telemetry.position.x - brLive.cx, telemetry.position.z - brLive.cz) > brLive.radius
   );
+  const brOverCeiling = Boolean(
+    brActive &&
+      brLive?.ceilingActive &&
+      brLive?.ceiling > 0 &&
+      telemetry.position.y > brLive.ceiling
+  );
   const brZonePercent = brActive && brLive?.radius
     ? Math.min(100, (brLive.radius / arenaRadius) * 100)
     : 0;
@@ -379,8 +385,16 @@ export default function HUD({
             <Skull className="h-3 w-3" /> {brLive?.kills ?? 0} kills
           </span>
           <span className="h-4 w-px bg-slate-700" />
-          <span className={brOutside ? 'text-amber-300' : 'text-cyan-300'}>
+          <span className={brOutside || brOverCeiling ? 'text-amber-300' : 'text-cyan-300'}>
             {brLive?.phase ?? 'STABLE'} · {brClock}
+          </span>
+          <span className="h-4 w-px bg-slate-700" />
+          <span className={brOverCeiling ? 'text-amber-300' : 'text-slate-400'}>
+            Ceiling {brLive?.ceiling ?? 0} m
+          </span>
+          <span className="h-4 w-px bg-slate-700" />
+          <span style={{ color: brLive?.rigColor ?? '#e2e8f0' }}>
+            Rig {brLive?.rigLabel ?? 'Stock'}
           </span>
         </div>
       )}
@@ -391,13 +405,31 @@ export default function HUD({
         </div>
       )}
 
+      {brActive && brOverCeiling && !brOutside && !brEliminated && (
+        <div className="pointer-events-none fixed left-1/2 top-[138px] z-30 -translate-x-1/2 rounded-lg border border-amber-400/50 bg-amber-400/15 px-4 py-1.5 text-center font-mono text-[10px] font-black uppercase tracking-[0.2em] text-amber-200 shadow-[0_0_24px_rgba(251,191,36,0.2)]">
+          Above the ion ceiling · descend below {brLive?.ceiling ?? 0} m
+        </div>
+      )}
+
+      {brActive && brLive?.pings?.length > 0 && !brEliminated && (
+        <div className="pointer-events-none fixed left-1/2 top-[170px] z-20 -translate-x-1/2 font-mono text-[8px] font-bold uppercase tracking-[0.18em] text-cyan-400/80">
+          Inertial blip · {brLive.pings.slice(0, 3).join(' · ')}
+        </div>
+      )}
+
       {brActive && brNotice && !brEliminated && (
         <div className="pointer-events-none fixed bottom-24 left-1/2 z-30 -translate-x-1/2 rounded-lg border border-cyan-500/30 bg-slate-950/85 px-4 py-2 text-center font-mono uppercase tracking-[0.14em] text-slate-300 shadow-[0_0_24px_rgba(34,211,238,0.12)] backdrop-blur-sm">
           <div className="text-[9px] font-black text-cyan-300">
-            {brNotice.self ? 'Nanite cache acquired' : `${brNotice.callsign} collected a cache`}
+            {brNotice.cacheType === 'aegis'
+              ? 'Aegis override'
+              : brNotice.self
+                ? 'Nanite cache acquired'
+                : `${brNotice.callsign} collected a cache`}
           </div>
           <div className="mt-0.5 text-[8px] text-slate-400">
-            {brNotice.label} · {brNotice.detail}
+            {brNotice.cacheType === 'aegis'
+              ? brNotice.detail
+              : `${brNotice.label} · ${brNotice.detail}`}
           </div>
         </div>
       )}

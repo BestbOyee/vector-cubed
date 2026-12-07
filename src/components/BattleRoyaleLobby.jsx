@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Bot,
   Check,
   Copy,
   Crown,
@@ -61,6 +62,11 @@ function PilotRow({ pilot, selfId }) {
             </span>
           )}
           {pilot.isHost && <Crown className="h-3 w-3 shrink-0 text-amber-300" />}
+          {pilot.isBot && (
+            <span className="rounded bg-slate-700/70 px-1 py-px font-mono text-[7px] font-black uppercase tracking-wider text-slate-300">
+              AI
+            </span>
+          )}
         </div>
         <div className="font-mono text-[8px] uppercase tracking-wider text-slate-500">
           {pilot.alive ? `${Math.round(pilot.health)} hull` : 'Eliminated'}
@@ -118,7 +124,9 @@ export default function BattleRoyaleLobby({
   const connected = battleRoyale.status === 'connecting';
   const error = errorCopy(battleRoyale.error);
   const pilots = room?.players ?? [];
-  const canStart = battleRoyale.isHost && pilots.length >= 2;
+  const aiFill = room?.aiFill !== false;
+  // With AI fill on, one pilot is a valid lobby: the room fills itself to eight.
+  const canStart = battleRoyale.isHost && (pilots.length >= 2 || aiFill);
   const mapName = useMemo(() => {
     const map = selectedMap;
     return map?.name ?? 'Verdant Park';
@@ -189,10 +197,10 @@ export default function BattleRoyaleLobby({
             </span>
           </div>
           <p className="mt-3 max-w-xl text-[12px] leading-relaxed text-slate-400">
-            Up to 32 pilots dive from a 320 m carrier hold into the ion ring. The
-            electromagnetic wall collapses in three phases until only one pilot is
-            still transmitting. Rooms of two to four get a second drop — one extra
-            life — so the first kill does not end the round.
+            Up to 32 pilots drop from 450 m into the ion ring. The wall collapses in
+            three phases and its ceiling descends with it, so climbing above the
+            fight is not a strategy. Rooms of two to four get a second drop — one
+            extra life — and AI fill tops the lobby up to eight combatants.
           </p>
           <div className="mt-4 grid grid-cols-3 gap-2">
             {[
@@ -412,6 +420,22 @@ export default function BattleRoyaleLobby({
               </div>
             </div>
 
+            <button
+              type="button"
+              onClick={() => battleRoyale.setAiFill?.(!aiFill)}
+              disabled={!battleRoyale.isHost}
+              className={`flex items-center justify-between rounded-xl border px-3 py-2 font-mono text-[9px] font-bold uppercase tracking-wider transition-colors ${
+                aiFill
+                  ? 'border-cyan-500/30 bg-cyan-500/10 text-cyan-200'
+                  : 'border-slate-800 bg-slate-950/40 text-slate-500'
+              } ${battleRoyale.isHost ? 'hover:border-cyan-500/50' : 'cursor-not-allowed opacity-70'}`}
+            >
+              <span className="flex items-center gap-1.5">
+                <Bot className="h-3.5 w-3.5" /> AI fill
+              </span>
+              <span>{aiFill ? 'On · fills to 8 bots and pilots' : 'Off · human pilots only'}</span>
+            </button>
+
             <div className="grid grid-cols-[1fr_auto] gap-2">
               <button
                 type="button"
@@ -422,7 +446,9 @@ export default function BattleRoyaleLobby({
                 <Play className="h-4 w-4" />
                 {battleRoyale.isHost
                   ? pilots.length < 2
-                    ? 'Need one more pilot'
+                    ? aiFill
+                      ? 'Launch solo vs AI'
+                      : 'Need one more pilot'
                     : `Launch ${pilots.length} pilots`
                   : 'Host launches the match'}
               </button>
