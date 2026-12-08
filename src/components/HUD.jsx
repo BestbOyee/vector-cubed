@@ -438,7 +438,7 @@ export default function HUD({
         />
       )}
 
-      {brActive && !brEliminated && Number(telemetry.altitude) > 300 && (brLive?.elapsed ?? 0) < 20 && (
+      {brActive && !brEliminated && Number(telemetry.altitude) > 150 && (brLive?.elapsed ?? 0) < 20 && (
         <div className="pointer-events-none fixed left-1/2 top-[196px] z-20 -translate-x-1/2 rounded-md border border-cyan-400/30 bg-slate-950/70 px-3 py-1 text-center font-mono text-[9px] font-black uppercase tracking-[0.2em] text-cyan-200 shadow-[0_0_18px_rgba(2,6,23,0.6)]">
           Orbital insertion · {Math.round(Number(telemetry.altitude))} m · airbrake to flare
         </div>

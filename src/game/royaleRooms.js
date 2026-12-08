@@ -23,10 +23,18 @@ const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ZONE_TICK_MS = 500;
 const DEFAULT_HULL = 1000;
 const MAX_HIT_DAMAGE = 120;
-// Orbital insertion: a 450 m plunge with a visible flare window, not a spawn.
+// Orbital insertion: a long plunge with a visible flare window, not a spawn.
+// The dive has to start *under* the ion lid, because spawning above the storm
+// ceiling put every pilot outside the safe volume from the first frame.
 const DROP_ALTITUDE = 450;
+const DROP_LID_MARGIN = 20;
+const DROP_MIN_ALTITUDE = 30;
 // The ceiling cannot bite during the dive, or the drop itself would be lethal.
 const CEILING_GRACE_SECONDS = 14;
+// A small lobby's compressed timeline drops the lid mid-dive, so each drop
+// carries its own short window too. It ends as soon as the pilot is under the
+// lid, which keeps a late second drop from hovering above a low ceiling.
+const INSERTION_GRACE_MS = 20000;
 const CAMP_PING_MS = 6000;
 const CAMP_PING_MOVE = 4;
 // AI fill: a solo or two-pilot room launches as a real eight-pilot match. The
@@ -128,6 +136,16 @@ export function makeRoomCode(taken = () => false) {
     if (!taken(code)) return code;
   }
   throw new Error('ROOM_CODE_EXHAUSTED');
+}
+
+/**
+ * Entry altitude for a drop: low enough to start inside the storm cylinder,
+ * high enough to keep the flare-window plunge. A late second drop comes in
+ * under the lowered lid instead of above it.
+ */
+function insertionAltitude(zone) {
+  const ceiling = Number.isFinite(zone?.ceiling) ? zone.ceiling : DROP_ALTITUDE;
+  return Math.max(DROP_MIN_ALTITUDE, Math.min(DROP_ALTITUDE, ceiling - DROP_LID_MARGIN));
 }
 
 function zoneAt(room, now = Date.now()) {
@@ -355,8 +373,9 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     player.alive = true;
     player.health = Math.max(1, Math.round(player.maxHealth * RESPAWN_HULL_FACTOR));
     player.respawnAt = 0;
+    player.ceilingGraceUntil = at + INSERTION_GRACE_MS;
     player.x = x;
-    player.y = DROP_ALTITUDE;
+    player.y = insertionAltitude(zone);
     player.z = z;
     player.yaw = Math.atan2(-x, -z);
     player.pitch = -0.5;
@@ -443,6 +462,7 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       modules: [],
       cacheHeal: SHIELD_HEAL,
       stormHit: false,
+      ceilingGraceUntil: 0,
       movedAt: Date.now(),
       lastX: 0,
       lastZ: 0,
@@ -527,6 +547,8 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     const startRadius = room.arenaRadius * 0.9;
     const spawnRadius = Math.min(220, startRadius * 0.46);
     const baseAngle = Math.random() * Math.PI * 2;
+    const zone = zoneAt(room, at);
+    const dropAltitude = insertionAltitude(zone);
 
     roster.forEach((player, index) => {
       const angle = baseAngle + (index / roster.length) * Math.PI * 2;
@@ -534,7 +556,7 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       const z = Math.sin(angle) * spawnRadius;
       const yaw = Math.atan2(-x, -z);
       player.x = x;
-      player.y = DROP_ALTITUDE;
+      player.y = dropAltitude;
       player.z = z;
       player.yaw = yaw;
       player.pitch = -0.5;
@@ -547,6 +569,7 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       player.modules = [];
       player.cacheHeal = SHIELD_HEAL;
       player.stormHit = false;
+      player.ceilingGraceUntil = at + INSERTION_GRACE_MS;
       player.health = player.maxHealth;
       player.alive = true;
       player.kills = 0;
@@ -557,7 +580,6 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       player.lastStateAt = at;
     });
 
-    const zone = zoneAt(room, at);
     for (const player of roster) {
       send(player.connection, {
         type: 'matchStart',
@@ -873,7 +895,11 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       // The storm is a cylinder with a lid. Above the ceiling is outside it, so
       // sky-camping burns exactly like camping the old edge of the ring.
       const overCeiling = zone.ceilingActive && player.y > zone.ceiling;
-      if (distance <= zone.radius && !overCeiling) continue;
+      // Once the pilot is under the lid the insertion is over; the grace only
+      // ever covers the descent itself.
+      if (zone.ceilingActive && !overCeiling) player.ceilingGraceUntil = 0;
+      const insertionGrace = overCeiling && at < (player.ceilingGraceUntil ?? 0);
+      if (distance <= zone.radius && (!overCeiling || insertionGrace)) continue;
       // Zone percentages scale with the joined airframe's hull, exactly like
       // the HUD's "% hull/s" label. A 1000-hull chassis loses 40 hull/s in
       // phase 1 and 150 hull/s in the final vortex.

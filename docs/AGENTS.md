@@ -698,6 +698,16 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       the host answered) instead of a generic `blocked`, and `MqttRelay` retries without the `mqtt`
       subprotocol on a fast rejection, defers CONNECT out of `onopen`, and retries a failed write —
       Safari closes the socket when a write races the open and every broker fails identically.
+- [x] Insertion under the lid and a steady spectator (2026-12-07): drops now enter at
+      `insertionAltitude(zone)` — 450 m capped 20 m below the live ceiling — and each drop stamps a
+      20 s `ceilingGraceUntil` that clears as soon as the pilot is under the lid. Entering at 450 m
+      through a 250 m lid charged a gliding insertion 1.6× ceiling damage from the 14 s arm (32
+      hull per tick while still well inside the safe radius) and set `stormHit`, spending the 200
+      clean-run bonus before the first input; a second drop late in a match had no grace at all.
+      The spectator orbit now focuses the survivor's proxy hull (eased to render rate) instead of
+      the raw 15 Hz packet, pulls in when terrain crosses the sightline, clamps above the ground,
+      drops the death-speed FOV, and ArrowLeft from no target picks the last survivor rather than
+      the second-to-last.
 - [x] Story-ordered campaign timeline on Launch: chapter order (Verdant → Canyon → Dust → Flooded →
       Jungle → Arctic → Volcanic → Storm → Cyber → Orbital), act dividers, threat/progress pips. Each
       later arena requires the previous operation at 5/5; DEV and existing own progress bypass the gate.
@@ -729,6 +739,18 @@ rate probe: Shiftr 60/60 at 15 Hz, HiveMQ 125/125, Mosquitto 125/125, EMQX only 
 the list). `mqtt.eclipseprojects.io` (the only documented 443 sandbox) is unreachable. Build passes
 at 1,491 kB (414 kB gzip). Not covered: a real school-network Chromebook, TLS-inspecting filters,
 32-pilot relay load.
+
+Insertion/spectator pass 2026-12-07: a bundled room-engine harness (host + AI fill to eight, injected
+clock) reproduced the bug first — a 12 m/s insertion took 32 ceiling damage per 500 ms tick from the
+moment `ceilingActive` armed while still 270 m up, hull 1000 → 872, `stormHit` true — then passed with
+the fix: the same dive from the new 230 m entry took zero ceiling or wall damage at 60/24/12/8 m/s and
+kept a 1000-hull clean sheet; a pilot hovering above the lid still took its first ceiling hit at the
+20 s grace boundary, so the immunity is not permanent; a forced elimination at t≈30 s produced a
+second drop at 150 m under the 170 m collapse-I lid. The orbit helper passed a Node check: open-air
+shots sit 26 m out and 11 m up with the look-at on the hull, a 40 m ridge across the sightline pulled
+the camera in to the 6 m minimum, and 400 randomised focus/terrain pairs never dropped below 2 m of
+clearance, never left the 6–26 m radius band and produced no NaNs. Not covered: the spectator camera
+was not watched in a live match, so its smoothness is unverified by eye.
 
 ### Next steps (start here)
 1. **Sky Collapse polish (M).** Add host-side projectile validation, reconnect/room rejoin and

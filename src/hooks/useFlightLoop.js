@@ -6,6 +6,7 @@ import { BARK_TRIGGERS, TRIGGERS } from '../game/narrative/dialogueScripts';
 import { bestRun, recordKills, recordRun } from '../game/profile';
 import { flushProfileSync } from '../services/auth';
 import { updateTerrainShaders } from '../utils/terrainMaterial';
+import { placeSpectatorCamera } from '../utils/spectatorCamera';
 import {
   BEACON_ARMED_COLOR,
   BEACON_COLOR,
@@ -255,7 +256,12 @@ export function useFlightLoop({
           if (alive.length === 0) return;
           const current = alive.findIndex((pilot) => pilot.id === spectatorId);
           const step = event.key === 'ArrowRight' ? 1 : -1;
-          spectatorId = alive[(current + step + alive.length) % alive.length].id;
+          // With no current target yet, left starts at the last pilot instead
+          // of wrapping to the second-to-last one.
+          const next = current < 0
+            ? (step > 0 ? 0 : alive.length - 1)
+            : (current + step + alive.length) % alive.length;
+          spectatorId = alive[next].id;
           event.preventDefault();
         };
         window.addEventListener('keydown', handleSpectatorKey);
@@ -383,6 +389,8 @@ export function useFlightLoop({
 
         // Camera spring-damper + FOV-on-speed state
         const cameraVelocity = new THREE.Vector3();
+        // Spectator orbit focus, reused every frame (see the post-death camera).
+        const spectatorFocus = new THREE.Vector3();
         const cameraNear = [];
         const FOV_SPEED_FACTOR = 0.6;
         const FOV_SPEED_RANGE = 32;
@@ -905,9 +913,12 @@ export function useFlightLoop({
                         }
 
                         // Battle Royale spectator: once the local hull is gone,
-                        // orbit the nearest surviving pilot instead of freezing
-                        // on the wreck. Snapshots are already interpolated by the
-                        // proxy layer; the camera only needs a slow cinematic arc.
+                        // orbit a surviving pilot instead of freezing on the
+                        // wreck. Snapshots arrive at 15 Hz, so the focus comes
+                        // from the proxy mesh — it has already eased those
+                        // packets to render rate, and the camera then sits on
+                        // the same hull the player is watching instead of
+                        // stepping a few metres ahead of it every packet.
                         if (isBattleRoyale && combatManager.isPlayerDead) {
                           const alive = (brClient?.remotePlayers ?? []).filter((pilot) => pilot.alive);
                           let survivor = alive.find((pilot) => pilot.id === spectatorId);
@@ -926,16 +937,14 @@ export function useFlightLoop({
                             }, null);
                             spectatorId = survivor?.id ?? null;
                           }
-                          const focus = survivor
-                            ? new THREE.Vector3(survivor.x, survivor.y, survivor.z)
-                            : physics.position.clone();
-                          const orbitAngle = elapsed * 0.16;
-                          camera.position.set(
-                            focus.x + Math.cos(orbitAngle) * 26,
-                            focus.y + 11,
-                            focus.z + Math.sin(orbitAngle) * 26
-                          );
-                          camera.lookAt(focus.x, focus.y + 0.8, focus.z);
+                          if (survivor) {
+                            const proxy = remotePilotLayer?.entries?.find((entry) => entry.id === survivor.id);
+                            if (proxy?.mesh?.visible) spectatorFocus.copy(proxy.mesh.position);
+                            else spectatorFocus.set(survivor.x, survivor.y, survivor.z);
+                          } else {
+                            spectatorFocus.copy(physics.position);
+                          }
+                          placeSpectatorCamera(camera, spectatorFocus, elapsed * 0.16, groundGetHeightAt);
                           cameraVelocity.set(0, 0, 0);
                           currentBank = 0;
                         }
@@ -952,8 +961,10 @@ export function useFlightLoop({
                           cameraShake.energy = 0;
                         }
 
-                        // FOV-on-speed
-                        const droneSpeedForFov = physics.velocity.length();
+                        // FOV-on-speed. A destroyed hull keeps its last
+                        // velocity while the spectator camera flies, which
+                        // would park the lens at the death-speed zoom.
+                        const droneSpeedForFov = combatManager.isPlayerDead ? 0 : physics.velocity.length();
                         const baseFov = prefs.fov ?? 60;
                         const targetFov = prefs.speedFov === false
                           ? baseFov

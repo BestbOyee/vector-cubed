@@ -124,6 +124,7 @@ stylesheet (13.5 kB gzip; the exact size moves with what Tailwind scans).
 │       ├── buildings.js         # instanced box blocks + multi-sphere building colliders
 │       ├── atmosphere.js        # player-following particles/clouds/stars/mist/lightning + PMREM env
 │       ├── remoteDrone.js       # low-LOD opponent proxies, rotor discs, procedural callsign tags
+│       ├── spectatorCamera.js   # post-elimination orbit: proxy-hull focus, terrain pull-in, floor clamp
 │       ├── water.js             # 293 lines: river ribbon, dual-scroll ripples, depth tint, foam banks
 │       └── skyDome.js           # shader sky dome: gradient, horizon band, sun disc + halo
 ```
@@ -150,7 +151,7 @@ stylesheet (13.5 kB gzip; the exact size moves with what Tailwind scans).
 | Flight assists | ✅ | STAB/ACRO on `G` (auto-level default, ACRO holds attitude). Altitude hold was removed 2026-12-06: it fought the stick and duplicated a throttle skill |
 | Game loop | ✅ | Five-level campaign per arena (2–3 waves of 3–5, extraction at the (0,0) beacon, Dreadnought finale), endless survival, three-hull runs |
 | Campaign route | ✅ | Home renders the ten operations in chapter order (not `MAPS` order) across three acts. Each arena after Verdant requires the previous operation at 5/5; DEV and a save that already has progress on that arena bypass the gate. Locked nodes are disabled and the shell rejects locked selections |
-| Sky Collapse (Battle Royale) | ✅ Browser-hosted rooms | Up to 32 pilots join by five-character room code, drop from 450 m, one or two lives (rooms of four or fewer grant a second drop), a 3D ion storm that shrinks and whose ceiling descends to 40 m, lobby-paced timeline, 18 seeded nanite caches plus timed supply drops (shield/overclock/ammo), kill siphon, camper pings, toggleable AI fill to eight combatants, an Aegis hunter-killer override for stalled matches, a five-tier weapon ladder plus two collectable module slots (mixed builds), PvP laser/secondary damage, kill feed, spectator orbit with pilot cycling and itemised salvage payout. The host's browser owns room/clock/ring/health/cache claims and relays over a public MQTT broker on `wss` 443 (or an optional same-origin Cloudflare Worker, `server/cloudflare/`), so school Chromebooks join; clients own flight and projectile detection. The room survives the match, and the host can relaunch it |
+| Sky Collapse (Battle Royale) | ✅ Browser-hosted rooms | Up to 32 pilots join by five-character room code, drop in under the ion lid, one or two lives (rooms of four or fewer grant a second drop), a 3D ion storm that shrinks and whose ceiling descends to 40 m, lobby-paced timeline, 18 seeded nanite caches plus timed supply drops (shield/overclock/ammo), kill siphon, camper pings, toggleable AI fill to eight combatants, an Aegis hunter-killer override for stalled matches, a five-tier weapon ladder plus two collectable module slots (mixed builds), PvP laser/secondary damage, kill feed, spectator orbit with pilot cycling and itemised salvage payout. The host's browser owns room/clock/ring/health/cache claims and relays over a public MQTT broker on `wss` 443 (or an optional same-origin Cloudflare Worker, `server/cloudflare/`), so school Chromebooks join; clients own flight and projectile detection. The room survives the match, and the host can relaunch it |
 | Narrative | ✅ Complete | Cast, chapter dossiers, dialogue scripts, the priority-FIFO `TransmissionQueue` and a per-mission `NarrativeDirector`; the radio strip and synthesized squelch are live, mission triggers (launch, wave clear, boss spawn/enrage/defeat, extraction) and reactive barks fire, and the level-5 plate names the arena's Dreadnought. Campaign launches open a pre-mission dossier with DEPLOY/ABORT, and the INTEL tab shows operation debriefs, personnel files and intercepts unlocked by persisted arena clears |
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
 | Accounts & sync | ✅ Optional | Username/password JWT auth on a companion Express/SQLite server; local-first profile, guest backup, 5 s debounced cloud saves plus run-end/beforeunload flushes; a local-only `DEV` / `DEV` test account bypasses the server entirely |
@@ -252,6 +253,12 @@ only dropped a bouncing sphere. `H` altitude hold was removed in the same pass.
   (`physics.rotation.z × 0.16`, clamped, smoothed at 4/s). It changes only the up vector — the
   look-at target and heading stay yaw-only — and FPV has no bank. The cap was chosen so the horizon
   stays readable; human feel was not judged in the headless pass.
+- Spectator (Battle Royale, after elimination): `utils/spectatorCamera.js` orbits the watched
+  pilot's proxy hull at a 26 m radius and 11 m height, `0.16 rad/s`. The focus is the proxy's render
+  position, not the room packet, so the shot moves at render rate instead of stepping at 15 Hz and
+  never frames a point the visible hull has not reached. Six sightline samples pull the orbit in to
+  6 m when terrain crosses it, then a 2 m floor clamp; the death-speed FOV is dropped back to base so
+  a fast death does not leave the spectator stuck at the wide lens.
 - Shake: firing adds `0.12` to an energy value, a bolt hit `0.45`, a collision `0.7` (capped at 0.9).
   It decays at `e^(-9δ)` and is applied **after** `lookAt` as a random rotation offset of
   `±0.012 rad × energy` (roll weighted 1.4×). The look-at target is never moved, so this does not
@@ -1281,17 +1288,20 @@ re-join, no new code.
 Zone phases: stable for 20 s, collapse I to 240 m at 120 s, collapse II to 120 m at 210 s and the
 final 35 m vortex at 270 s (values are fractions of a 390 m arena, so smaller arenas scale down). The
 centre eases toward a seeded final point. Zone damage is 4 %, 9 % and 15 % of the joined airframe's
-hull per second, applied server-side every 500 ms. Pilots spawn at 450 m with a −24 m/s dive, so the
-insertion is a controllable plunge (pitch down to arrive first, flare with the airbrake to trade
-altitude for range) rather than a passive drop, and the HUD prints an "Orbital insertion · N m ·
-airbrake to flare" line while the hull is still above 300 m; there is no slow carrier countdown, the lobby itself
-is the hold.
+hull per second, applied server-side every 500 ms. Pilots enter at `insertionAltitude(zone)` — 450 m
+capped 20 m under the live lid — with a −24 m/s dive, so the insertion is a controllable plunge
+(pitch down to arrive first, flare with the airbrake to trade altitude for range) rather than a
+passive drop, and the HUD prints an "Orbital insertion · N m · airbrake to flare" line while the hull
+is still above 150 m; there is no slow carrier countdown, the lobby itself is the hold.
 
 **The ceiling.** The storm is a cylinder with a lid. Each phase also carries `ceil` in metres — 250 /
-170 / 110 / 40 — and `zoneAt` exposes it with `ceilingActive`, which stays false for the first 14 s so
-the orbital drop is never lethal. `applyZoneDamage` treats `y > ceil` as outside the ring and burns it
-at 1.6× the phase rate, so hovering above the fight stops working the moment the lid starts coming
-down. `RingZone` draws the lid: an additive ion sheet plus a bright rim that ease toward the live
+170 / 110 / 40 — and `zoneAt` exposes it with `ceilingActive`, which stays false for the first 14 s.
+Every drop also stamps `ceilingGraceUntil` (20 s), cleared the moment the pilot is under the lid,
+because a small lobby's compressed timeline brings the lid down mid-dive: spawning above the lid
+meant a gliding insertion was burned at 1.6× from 14 s while still inside the safe radius, and the
+no-storm bonus was spent before the first turn. `applyZoneDamage` treats `y > ceil` as outside the
+ring and burns it at 1.6× the phase rate, so hovering above the fight stops working the moment the
+lid starts coming down. `RingZone` draws the lid: an additive ion sheet plus a bright rim that ease toward the live
 radius, centre and ceiling, and the HUD shows `Ceiling N m` with an "above the ion ceiling" warning.
 
 **Kill siphon and camper pings.** A confirmed kill restores 35 % hull, refills the magazine, adds one
@@ -1364,9 +1374,9 @@ authority owns the one-shot claim and shield result.
 **Second drops.** A first kill used to end a two-pilot room and park the loser on the spectator
 camera. When a match starts with four or fewer pilots, every pilot gets `RESPAWN_LIVES` (two). An
 elimination spends one, announces `respawnIn: 8`, and skips `finishMatch` — a pending second drop
-still counts as being in the match. Eight seconds later the room revives the pilot 70 % hull, 320 m
-up, inside the live ring (`Math.sqrt(random) * radius * 0.7` keeps the entry point evenly spread), and
-broadcasts `respawn`; the flight loop clears `isPlayerDead` via `CombatManager.revivePlayer` and snaps
+still counts as being in the match. Eight seconds later the room revives the pilot at 70 % hull in
+`insertionAltitude(zone)` — under the current lid and inside the live ring
+(`Math.sqrt(random) * radius * 0.7` keeps the entry point evenly spread) — and broadcasts `respawn`; the flight loop clears `isPlayerDead` via `CombatManager.revivePlayer` and snaps
 the physics body to the announced point so the next state packet does not drag everyone's copy of that
 pilot across the map. Leaving the room sets `gone`, so a forfeit is never re-dropped. A 20-pilot room
 keeps the single life.
@@ -1395,8 +1405,12 @@ unchanged. Remote hits call `onRemoteHit` → `hit`; the authority applies cappe
 it. Local collision and map hazards call `onSelfDamage`; incoming network damage calls
 `applyNetworkDamage` and disables the normal 3 s respawn. `useFlightLoop` streams the local transform, updates the ring/proxies/cache
 pulses from snapshots, mirrors kills, and switches the chase camera to a slow orbit around the nearest
-surviving pilot after elimination; ArrowLeft/ArrowRight cycle the target while the compact death
-panel names the pilot being watched. `matchEnd` waits until at most one pilot is alive, then banks the
+surviving pilot after elimination. The orbit reads its focus from that pilot's proxy mesh rather than
+the raw room packet — the proxy has already eased the 15 Hz snapshots to render rate, so the shot no
+longer steps a few metres every packet and no longer frames a point ahead of the hull on screen — and
+it pulls in along the sightline when terrain crosses it, with a floor clamp, exactly like the chase
+camera. ArrowLeft/ArrowRight cycle the target while the compact death panel names the pilot being
+watched. `matchEnd` waits until at most one pilot is alive, then banks the
 placement payout and mounts `BattleRoyaleResultScreen`.
 
 **Campaign timeline.** `campaignTimeline.js` maps the chapter order from
