@@ -714,6 +714,12 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       Bots now carry `distance + 90`, so a human is the default target and a bot only wins when no
       living human is within 90 m of its own distance; the fallback still lets the fill finish a
       match after the last pilot is out.
+- [x] AI pressure tuned (2026-12-07): once the fill actually hunted, all seven AI pilots fired on the
+      human at the same time and a parked hull died in 18 s. Only the two closest bots to a human now
+      hold a firing clearance (hunters exempt, so the Aegis override still escalates) and the rest keep
+      closing until a slot frees, and a jink now removes up to 80 % of a bot's accuracy instead of
+      65 %. Three room sims per case: parked dies in ~48 s (22 dps, was ~18 s / 57 dps), a 120 m orbit
+      at 35 m/s in ~63 s (16 dps, was 29 s / 36 dps), the same orbit at 50 m/s in ~128 s (8 dps).
 - [x] Story-ordered campaign timeline on Launch: chapter order (Verdant → Canyon → Dust → Flooded →
       Jungle → Arctic → Volcanic → Storm → Cyber → Orbital), act dividers, threat/progress pips. Each
       later arena requires the previous operation at 5/5; DEV and existing own progress bypass the gate.
@@ -762,7 +768,10 @@ AI-fire pass 2026-12-07: the room harness now lands 30 AI hits and kills a parke
 hits still fall between bots when they are the closer target), where the pre-fix run landed 0 hits on
 the pilot and 27 between bots. In headless Chrome (solo host + AI fill, a Node spectator keeping the
 guest bridge alive) the damage packets arrived as `source: "AI CANNON"`, 38–77 per hit, and the HUD
-tracked the room's health down 100 → 91 → 73 → 50 → 27 %. PvP was re-checked in the same harness: a
+tracked the room's health down 100 → 91 → 73 → 50 → 27 %. The pressure tune was measured with a
+room harness that flies the pilot on a 120 m orbit with real state packets, so the bots' evasive term
+sees lateral speed: 18–19 hits per hull in every case, but 57 → 22 dps parked, 36 → 16 dps at 35 m/s
+and 8 dps at 50 m/s. PvP was re-checked in the same harness: a
 Node guest's five 120-damage `hit` packets took the host 1000 → 400 (HUD 100 → 40 %), and a
 host+guest Chrome pair both lost hull and respawned at 70 %. Not covered: a browser-to-browser laser
 shot (hit registration on the shooter's side) was not replayed.

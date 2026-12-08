@@ -42,6 +42,11 @@ const CAMP_PING_MOVE = 4;
 // shots inside the same authority loop, so proxies, radar, damage and the kill
 // feed need no special case.
 const AI_FILL_TARGET = 8;
+// AI pressure: one pilot should never eat every gun in the lobby at once. Only
+// the two closest AI pilots may fire on a given human; the rest keep closing in
+// and take the next open slot when a shooter dies or falls behind. Hunters (the
+// Aegis override) ignore the cap, so a stalled match still escalates.
+const BOT_FIRING_SLOTS = 2;
 const BOT_CALLSIGNS = ['VULTURE', 'KESTREL', 'WARDEN', 'NOMAD', 'CINDER', 'TALON', 'RAZOR', 'HALCYON'];
 const BOT_PROFILES = {
   scrapper: { speed: 34, preferred: 95, accuracy: 0.2, altitude: 120 },
@@ -918,6 +923,24 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     if (!room.bots.length || delta <= 0) return;
     const zone = zoneAt(room, at);
 
+    // Firing clearances for this tick, keyed by human id. Recomputed from live
+    // positions, so the slot follows the closest bot as the fight moves.
+    const firingSlots = new Map();
+    for (const human of room.players.values()) {
+      if (human.isBot || !human.alive) continue;
+      const guns = room.bots
+        .filter((bot) => bot.alive && !bot.gone)
+        .map((bot) => ({ bot, distance: Math.hypot(bot.x - human.x, bot.z - human.z) }))
+        .filter((entry) => entry.distance <= 170)
+        .sort((a, b) => a.distance - b.distance);
+      const allowed = new Set();
+      for (const { bot } of guns) {
+        if (allowed.size >= BOT_FIRING_SLOTS && !bot.hunter) continue;
+        allowed.add(bot.id);
+      }
+      firingSlots.set(human.id, allowed);
+    }
+
     for (const bot of room.bots) {
       if (!bot.alive || bot.gone) continue;
       const profile = BOT_PROFILES[bot.botProfile] ?? BOT_PROFILES.predator;
@@ -981,14 +1004,19 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
 
       bot.botCooldown -= delta;
       if (!target || bot.botCooldown > 0) continue;
-      bot.botCooldown = 1.05 + Math.random() * 0.95;
       const distance = Math.hypot(target.x - bot.x, target.z - bot.z);
       if (distance > 170) continue;
+      // Hold fire until a slot opens, without spending the cooldown: the bot is
+      // already lined up and fires as soon as the director clears it.
+      if (!target.isBot && !firingSlots.get(target.id)?.has(bot.id)) continue;
+      bot.botCooldown = 1.05 + Math.random() * 0.95;
       // Same fairness rule as the campaign AI: a manoeuvring pilot is harder to
       // hit, so a jink is the counterplay and a bot never lands every shot.
       const lateral = Math.hypot(target.vx ?? 0, target.vz ?? 0);
       const evasive = Math.min(1, lateral / 55);
-      const chance = accuracy * (1 - distance / 220) * (1 - evasive * 0.65);
+      // Jinking is the counterplay, so it has to be worth more than a trim: a
+      // pilot crossing at 55 m/s is five times harder to hit than a hovering one.
+      const chance = accuracy * (1 - distance / 220) * (1 - evasive * 0.8);
       if (Math.random() > chance) continue;
       applyDamage(room, target, 35 + Math.random() * 45, bot.id, 'AI CANNON', at);
     }

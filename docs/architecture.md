@@ -1317,7 +1317,12 @@ orbit at their preferred range, pull back inside 78 % of the ring, hold altitude
 roll one shot per ~1.5 s at 35–80 damage with the same manoeuvre penalty the campaign AI uses. The
 solve adds a 90 m penalty to bot targets, so the fill hunts the humans (the mode's point) and only
 turns on each other when no human is within that margin — scoring bots *lower* instead let the whole
-fill duel itself and left the player untouched, so no AI shot ever reduced the hull. They
+fill duel itself and left the player untouched, so no AI shot ever reduced the hull. Pressure is
+clearance-based: only the two closest AI pilots to a human may open fire, the rest keep closing and
+pick up the next open slot when a shooter dies or falls behind, so seven bots cannot turn one pilot
+into a firing squad. Hunter-killers ignore the clearance, so the Aegis override still escalates. A
+jink removes up to 80 % of a bot's accuracy, which is what makes a crossing run pay off: a parked
+hull dies in about 45 s, a 35 m/s orbit in about a minute, a 50 m/s crossing in about two. They
 appear through the normal proxy layer, damage the normal health pool, feed the normal kill feed and
 count in the normal standings, so nothing downstream needed a bot branch. Three personalities
 (scrapper, predator, ace) differ in speed, preferred range and accuracy; a solo human can launch and
