@@ -114,6 +114,7 @@ export const DEFAULT_SETTINGS = {
   // Procedural audio mixer. Each bus is live in EngineSound; master also
   // scales the radio squelch (master × avionics).
   audioMaster: 0.8,
+  audioMusic: 0.7,
   audioEngine: 0.8,
   audioWeapons: 0.8,
   audioAtmosphere: 0.7,

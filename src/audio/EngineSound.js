@@ -185,6 +185,17 @@ export default class EngineSound {
     this.beatDepth.connect(this.rotorTone.gain);
     this.beatLFO.start();
 
+    // Blade flutter: a slow 5–9 Hz lift instead of the old 40 Hz chop. It reads
+    // as rotating machinery under load, not as a buzz.
+    this.chopLFO = ctx.createOscillator();
+    this.chopLFO.type = 'sine';
+    this.chopLFO.frequency.value = 5.4;
+    this.chopDepth = ctx.createGain();
+    this.chopDepth.gain.value = 0.04;
+    this.chopLFO.connect(this.chopDepth);
+    this.chopDepth.connect(this.rotorTone.gain);
+    this.chopLFO.start();
+
     const bladeGain = (value) => {
       const gain = ctx.createGain();
       gain.gain.value = value;
@@ -215,10 +226,67 @@ export default class EngineSound {
 
     this.rotorFilter.connect(this.rotorTone);
     this.rotorTone.connect(this.rotorGain);
-    this.rotorGain.connect(this.engineBus);
+
+    // Wider-than-mono placement, drifting slowly. A rotor that sits dead-centre
+    // at a fixed level is half of why a held throttle sounds synthetic.
+    this.rotorPan = typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
+    if (this.rotorPan) {
+      this.rotorPan.pan.value = 0;
+      this.rotorGain.connect(this.rotorPan);
+      this.rotorPan.connect(this.engineBus);
+      this.panLFO = ctx.createOscillator();
+      this.panLFO.type = 'sine';
+      this.panLFO.frequency.value = 0.067;
+      this.panDepth = ctx.createGain();
+      this.panDepth.gain.value = 0.22;
+      this.panLFO.connect(this.panDepth);
+      this.panDepth.connect(this.rotorPan.pan);
+      this.panLFO.start();
+    } else {
+      this.rotorGain.connect(this.engineBus);
+    }
 
     this._rotorOscillators = [this.oscA, this.oscB, this.bodyOsc, this.harmonicOsc];
     for (const osc of this._rotorOscillators) osc.start();
+
+    // Slow pitch drift, two incommensurate rates: a few cents of wander at
+    // 0.11 Hz and 0.23 Hz. The blade note breathes even at a fixed throttle
+    // instead of sitting on one dead frequency — the core drone complaint.
+    this.driftLFO = ctx.createOscillator();
+    this.driftLFO.type = 'sine';
+    this.driftLFO.frequency.value = 0.11;
+    this.driftDepth = ctx.createGain();
+    this.driftDepth.gain.value = 9;
+    this.driftLFO.connect(this.driftDepth);
+    for (const osc of this._rotorOscillators) this.driftDepth.connect(osc.detune);
+    this.driftLFO.start();
+
+    this.wobbleLFO = ctx.createOscillator();
+    this.wobbleLFO.type = 'sine';
+    this.wobbleLFO.frequency.value = 0.23;
+    this.wobbleDepth = ctx.createGain();
+    this.wobbleDepth.gain.value = 5;
+    this.wobbleLFO.connect(this.wobbleDepth);
+    this.wobbleDepth.connect(this.oscB.detune);
+    this.wobbleDepth.connect(this.bodyOsc.detune);
+    this.wobbleLFO.start();
+
+    // Load growl: a band-limited half-rate saw that only opens up when the
+    // airframe is actually working. It adds harmonics under acceleration and
+    // cleans up at cruise, so power has a texture change, not just a volume one.
+    this.growlOsc = ctx.createOscillator();
+    this.growlOsc.type = 'sawtooth';
+    this.growlOsc.frequency.value = this.idleFreq * 0.5;
+    this.growlFilter = ctx.createBiquadFilter();
+    this.growlFilter.type = 'lowpass';
+    this.growlFilter.frequency.value = 260;
+    this.growlFilter.Q.value = 1.4;
+    this.growlGain = ctx.createGain();
+    this.growlGain.gain.value = 0;
+    this.growlOsc.connect(this.growlFilter);
+    this.growlFilter.connect(this.growlGain);
+    this.growlGain.connect(this.rotorGain);
+    this.growlOsc.start();
 
     // Motor whine: a faint high sine that rises with throttle, high-passed so
     // it reads as electrical detail instead of a whistle.
@@ -277,6 +345,17 @@ export default class EngineSound {
     this.windDepth.connect(this.windTone.gain);
     this.windLFO.start();
 
+    // A second gust LFO at a different rate: two incommensurate periods make
+    // the wind wander instead of pulsing on one metronome.
+    this.windLFO2 = ctx.createOscillator();
+    this.windLFO2.type = 'sine';
+    this.windLFO2.frequency.value = 0.043;
+    this.windDepth2 = ctx.createGain();
+    this.windDepth2.gain.value = 0.09;
+    this.windLFO2.connect(this.windDepth2);
+    this.windDepth2.connect(this.windTone.gain);
+    this.windLFO2.start();
+
     this.windSource.connect(this.windFilter);
     this.windFilter.connect(this.windTone);
     this.windTone.connect(this.windGain);
@@ -310,7 +389,14 @@ export default class EngineSound {
     const pitchLoad = Math.max(-1, Math.min(1, Number(load) || 0));
     const speedNorm = clamp(airspeed / 40);
 
-    const targetFreq = this.idleFreq + t * (this.maxFreq - this.idleFreq) + pitchLoad * 18;
+    // Airspeed adds a little blade pitch on top of throttle: diving without
+    // touching power still changes the note, so the engine is tied to what the
+    // airframe is doing rather than to one key.
+    const targetFreq =
+      this.idleFreq +
+      t * (this.maxFreq - this.idleFreq) +
+      pitchLoad * 18 +
+      speedNorm * 14;
     const targetVol = this.idleVolume + t * (this.maxVolume - this.idleVolume);
 
     this.oscA.frequency.setTargetAtTime(targetFreq, now, smoothing);
@@ -328,6 +414,17 @@ export default class EngineSound {
     );
     this.beatLFO.frequency.setTargetAtTime(0.7 + t * 1.5, now, smoothing);
     this.rotorGain.gain.setTargetAtTime(targetVol, now, smoothing);
+
+    this.growlOsc.frequency.setTargetAtTime(targetFreq * 0.5, now, smoothing);
+    this.growlFilter.frequency.setTargetAtTime(230 + t * 210, now, smoothing);
+    const growl = Math.max(0, (t - 0.32) / 0.68);
+    this.growlGain.gain.setTargetAtTime(growl * growl * 0.09, now, smoothing);
+
+    // Flutter quickens and deepens with power; drift opens up in the same way.
+    this.chopLFO.frequency.setTargetAtTime(4.6 + t * 4.4 + speedNorm * 0.9, now, smoothing);
+    this.chopDepth.gain.setTargetAtTime(0.024 + t * 0.05 + speedNorm * 0.022, now, smoothing);
+    this.driftDepth.gain.setTargetAtTime(6 + t * 5, now, smoothing);
+    this.windLFO2.frequency.setTargetAtTime(0.04 + speedNorm * 0.05, now, smoothing);
 
     // Low-passed wash instead of a bright band: white noise through a 2–3 kHz
     // band is the hiss that fatigues long sessions. Air sits under the rotor;
@@ -680,8 +777,14 @@ export default class EngineSound {
       for (const osc of this._rotorOscillators ?? []) osc.stop();
       this.whineOsc?.stop();
       this.beatLFO?.stop();
+      this.chopLFO?.stop();
+      this.driftLFO?.stop();
+      this.wobbleLFO?.stop();
+      this.growlOsc?.stop();
+      this.panLFO?.stop();
       this.airSource?.stop();
       this.windLFO?.stop();
+      this.windLFO2?.stop();
       this.windSource?.stop();
     } catch {
       // oscillators may already be stopped

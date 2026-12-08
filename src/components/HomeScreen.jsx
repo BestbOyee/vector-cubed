@@ -1454,6 +1454,7 @@ export default function HomeScreen({
                   </div>
                   {[
                     ['Master volume', 'audioMaster'],
+                    ['Hangar music', 'audioMusic'],
                     ['Engine & rotor', 'audioEngine'],
                     ['Weapons & combat', 'audioWeapons'],
                     ['Atmosphere & weather', 'audioAtmosphere'],

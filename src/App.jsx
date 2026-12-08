@@ -8,12 +8,15 @@ import BattleRoyaleResultScreen from './components/BattleRoyaleResultScreen';
 import AuthModal from './components/AuthModal';
 import DevPanel from './components/DevPanel';
 import { APP_STATES, useGameShell } from './hooks/useGameShell';
+import { useMenuMusic } from './hooks/useMenuMusic';
 
 export default function App() {
   const shell = useGameShell();
   const onHome = shell.appState === APP_STATES.MENU || shell.appState === APP_STATES.HANGAR;
   const inSession =
     shell.appState === APP_STATES.PLAYING || shell.appState === APP_STATES.PAUSED;
+
+  useMenuMusic({ active: onHome, settings: shell.settings });
 
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-gray-950 font-sans select-none">

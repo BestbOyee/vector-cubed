@@ -39,11 +39,13 @@ stylesheet (13.5 kB gzip; the exact size moves with what Tailwind scans).
 │   │   ├── useWorld.js          # 1292 lines: scene/renderer/post chain, map + player build, input, dispose
 │   │   ├── useFlightLoop.js     # animation frame, campaign/Battle Royale lifecycle, camera, HUD push
 │   │   ├── useBattleRoyale.js   # room-code lobby state, room events, live roster/ring/feed
-│   │   └── useGameShell.js      # state machine, profile, economy, DEV access, run/deploy/pause handlers
+│   │   ├── useGameShell.js      # state machine, profile, economy, DEV access, run/deploy/pause handlers
+│   │   └── useMenuMusic.js      # arms/stops the hangar score on gesture, follows master × music, muteOnBlur
 │   ├── main.jsx
 │   ├── index.css
 │   ├── audio/
 │   │   ├── EngineSound.js       # Web Audio: rotor/wind, weapons, 10 ambience beds, thunder, warnings, mixer
+│   │   ├── MenuMusic.js         # hangar score: procedural 4-chord ambient loop, reverb + delay
 │   │   └── RadioAudio.js        # comms squelch: 880/1760 Hz open chirp + high-passed close pop
 │   ├── components/
 │   │   ├── GameSession.jsx      # owns world + flight loop + HUD; keyed remount per run
@@ -464,18 +466,31 @@ marks the shorelines. Water and foam are transparent, write no depth, and render
 
 The mission graph is built by `useWorld` with the world and owned by the live `GameSession`.
 `EngineSound` creates one `AudioContext`, a master gain and four buses (engine, weapons, atmosphere,
-avionics); the settings mixer drives all five levels live. No context exists on the menu. On world
-teardown `audio.dispose()` stops the oscillators and ambience timer and closes the context, and
-`disposeRadioAudio()` closes the comms context, so returning home leaves zero live contexts.
+avionics); the settings mixer drives all five levels live. The menu has its own, much smaller graph
+(see **Menu score** below); nothing else is constructed outside a session. On world teardown
+`audio.dispose()` stops the oscillators and ambience timer and closes the context, and
+`disposeRadioAudio()` closes the comms context, so leaving a mission leaves only the parked,
+suspended menu context.
 
-- **Rotor/wind (reworked 2026-12-07):** the blade tone is a sine pair detuned by a few cents
-  (70→230 Hz) over a sine body octave and a quiet triangle second harmonic, through a throttle-driven
-  lowpass (420→1.9 kHz) and a sub-2 Hz tremolo that lets the two rotors beat. A faint high-passed
-  sine adds motor whine, and two low-passed noise layers add air wash (throttle/airspeed) and wind
-  (airspeed). The old saw pair plus 16–56 Hz gain chop swung the level negative at idle and was the
+- **Rotor/wind (reworked 2026-12-07, second pass):** the blade tone is a sine pair detuned by a few
+  cents (70→230 Hz) over a sine body octave and a quiet triangle second harmonic, through a
+  throttle-driven lowpass (420→1.9 kHz) and a sub-2 Hz tremolo that lets the two rotors beat. A faint
+  high-passed sine adds motor whine, and two low-passed noise layers add air wash (throttle/airspeed)
+  and wind (airspeed). Two more fixes target the "one static tone" feel: two incommensurate LFOs
+  (0.11 Hz / 0.23 Hz, 5–14 cents) drift blade pitch so a held throttle still breathes, and a 4.6–9 Hz
+  flutter (4–12 % depth) replaces lift with motion. A half-rate band-limited saw growl opens above
+  32 % throttle, and the rotor drifts slowly across the stereo field. A second, slower gust LFO
+  (0.043 Hz) keeps the wind from pulsing on one period, and airspeed now adds blade pitch as well as
+  volume. The old saw pair plus 16–56 Hz gain chop swung the level negative at idle and was the
   constant buzz; a −5 dB high shelf at 2.6 kHz warms the engine bus. `useFlightLoop` passes throttle,
   airspeed and a smoothed acceleration load, so the note rises under acceleration and settles when
   the airframe unloads.
+- **Menu score:** `src/audio/MenuMusic.js` is a singleton loop mounted by `useMenuMusic` while
+  `App` is on MENU/HANGAR. It plays Am9–Fmaj7–Cmaj7–G6 (two bars each at 82 BPM) with a sine/triangle
+  pad, sub bass, an eighth-note pluck arpeggio through a dotted echo, a soft pulse and an occasional
+  shaker, all through a generated convolution reverb and limiter. No samples. It obeys
+  `audioMaster × audioMusic`, mutes on blur with the rest of the game, fades out on deploy and
+  suspends its context after the tail; the engine graph remains the only mission audio.
 - **Weapons:** player and enemy laser chirps, a hull-hit tone (45 ms retrigger guard), explosion
   noise + sub-bass, and a surface-impact thump. `CombatManager` receives an optional `audio` sink and
   still runs headlessly without one.
@@ -491,7 +506,10 @@ teardown `audio.dispose()` stops the oscillators and ambience timer and closes t
 Verified 2026-12-07 with audio muted: a browser-side analyser rendered the new rotor at idle /
 cruise / full (RMS ≈ 0.013 / 0.12 / 0.21, peak 0.44, no clipping), measured the blade layer at a
 296 Hz centroid with 0.4 % of its energy above 2.5 kHz, and the live mission ran with zero console
-errors. Not judged by ear; the timbre still needs a human listen.
+errors. In the second pass the same harness held throttle at 0.7 / 24 m/s and measured 26 % RMS
+variation at the rotor tone with growl at 0.028, flutter at 0.072 and 9.5 cents of drift; the menu
+loop ran with 5 onsets over 6 s, RMS 0.022 mean (std 0.012), peak 0.11 on a 0.28 bus, and deploying
+suspended it. Not judged by ear; the timbre still needs a human listen.
 
 Verified 2026-12-06 with test audio muted: a stub-context Node harness covered the five bus levels,
 rotor/acceleration pitch, every one-shot and all ten ambience tracks. In headless Chrome, the menu

@@ -10,8 +10,8 @@ this file is how to work on it and what to do next.
 
 1. **NO EXTERNAL ASSETS.** No `.gltf`, `.obj`, `.fbx`, `.png`, `.jpg`, `.mp3`, `.wav`, icon fonts or
    fetched textures/fonts in `src/`. Geometry is Three.js primitives and procedural deformation;
-   textures come from `src/utils/proceduralTextures.js`; audio from `src/audio/EngineSound.js` and
-   `src/audio/RadioAudio.js` via the Web Audio API. No samples, ever.
+   textures come from `src/utils/proceduralTextures.js`; audio from `src/audio/EngineSound.js`,
+   `src/audio/MenuMusic.js` and `src/audio/RadioAudio.js` via the Web Audio API. No samples, ever.
 2. **READ BEFORE PATCHING.** Never produce a diff for a file whose current contents you have not
    seen in this session. If it is missing from context, open it (or ask for it) first. Do not guess
    line numbers, constants or function signatures.
