@@ -929,8 +929,13 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       for (const other of room.players.values()) {
         if (other === bot || !other.alive) continue;
         const distance = Math.hypot(other.x - bot.x, other.z - bot.z);
-        // Humans are the point of the mode; other bots are only a fallback.
-        const score = distance - (other.isBot ? 70 : 0);
+        // Humans are the point of the mode; other bots are only a fallback. The
+        // bias has to push bots *up* the score, not down: discounting them made
+        // the fill duel itself and leave the player untouched for the whole
+        // match, so incoming fire never happened. A bot still wins when no human
+        // is within 90 m of its own distance (finishing a match after the last
+        // pilot dies).
+        const score = distance + (other.isBot ? 90 : 0);
         if (score < bestScore) {
           bestScore = score;
           target = other;

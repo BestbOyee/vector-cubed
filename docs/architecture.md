@@ -1314,7 +1314,10 @@ it visible instead of by a hidden damage rule.
 lobby has a toggle, the setting rides in `room.aiFill`, and bots are ordinary room players created
 with no connection. `updateBots` flies them inside the same authority tick — nearest-target solve,
 orbit at their preferred range, pull back inside 78 % of the ring, hold altitude under the ceiling and
-roll one shot per ~1.5 s at 35–80 damage with the same manoeuvre penalty the campaign AI uses. They
+roll one shot per ~1.5 s at 35–80 damage with the same manoeuvre penalty the campaign AI uses. The
+solve adds a 90 m penalty to bot targets, so the fill hunts the humans (the mode's point) and only
+turns on each other when no human is within that margin — scoring bots *lower* instead let the whole
+fill duel itself and left the player untouched, so no AI shot ever reduced the hull. They
 appear through the normal proxy layer, damage the normal health pool, feed the normal kill feed and
 count in the normal standings, so nothing downstream needed a bot branch. Three personalities
 (scrapper, predator, ace) differ in speed, preferred range and accuracy; a solo human can launch and

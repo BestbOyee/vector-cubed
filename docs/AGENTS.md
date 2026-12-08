@@ -708,6 +708,12 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       the raw 15 Hz packet, pulls in when terrain crosses the sightline, clamps above the ground,
       drops the death-speed FOV, and ArrowLeft from no target picks the last survivor rather than
       the second-to-last.
+- [x] AI fill engages the player (2026-12-07): the bot target solve scored other bots as
+      `distance - 70` — the opposite of its own "humans first" comment — so the fill dueled itself and
+      a parked pilot took no AI fire at all (0 hits in a 60 s room sim with four bots inside 170 m).
+      Bots now carry `distance + 90`, so a human is the default target and a bot only wins when no
+      living human is within 90 m of its own distance; the fallback still lets the fill finish a
+      match after the last pilot is out.
 - [x] Story-ordered campaign timeline on Launch: chapter order (Verdant → Canyon → Dust → Flooded →
       Jungle → Arctic → Volcanic → Storm → Cyber → Orbital), act dividers, threat/progress pips. Each
       later arena requires the previous operation at 5/5; DEV and existing own progress bypass the gate.
@@ -751,6 +757,15 @@ shots sit 26 m out and 11 m up with the look-at on the hull, a 40 m ridge across
 the camera in to the 6 m minimum, and 400 randomised focus/terrain pairs never dropped below 2 m of
 clearance, never left the 6–26 m radius band and produced no NaNs. Not covered: the spectator camera
 was not watched in a live match, so its smoothness is unverified by eye.
+
+AI-fire pass 2026-12-07: the room harness now lands 30 AI hits and kills a parked pilot in 60 s (13
+hits still fall between bots when they are the closer target), where the pre-fix run landed 0 hits on
+the pilot and 27 between bots. In headless Chrome (solo host + AI fill, a Node spectator keeping the
+guest bridge alive) the damage packets arrived as `source: "AI CANNON"`, 38–77 per hit, and the HUD
+tracked the room's health down 100 → 91 → 73 → 50 → 27 %. PvP was re-checked in the same harness: a
+Node guest's five 120-damage `hit` packets took the host 1000 → 400 (HUD 100 → 40 %), and a
+host+guest Chrome pair both lost hull and respawned at 70 %. Not covered: a browser-to-browser laser
+shot (hit registration on the shooter's side) was not replayed.
 
 ### Next steps (start here)
 1. **Sky Collapse polish (M).** Add host-side projectile validation, reconnect/room rejoin and
