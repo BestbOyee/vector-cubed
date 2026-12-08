@@ -1,7 +1,6 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { DRONES } from './config/dronesConfig';
 import { MAPS } from './config/mapsConfig';
-import GameSession from './components/GameSession';
 import HomeScreen from './components/HomeScreen';
 import LevelResultScreen from './components/LevelResultScreen';
 import BattleRoyaleResultScreen from './components/BattleRoyaleResultScreen';
@@ -9,6 +8,11 @@ import AuthModal from './components/AuthModal';
 import DevPanel from './components/DevPanel';
 import { APP_STATES, useGameShell } from './hooks/useGameShell';
 import { useMenuMusic } from './hooks/useMenuMusic';
+
+// The world — three.js, all ten map modules and the flight loop — is only
+// reachable through GameSession, so it loads on deploy instead of on the home
+// screen. The entry chunk used to be 1.5 MB of eager three.js.
+const GameSession = lazy(() => import('./components/GameSession'));
 
 export default function App() {
   const shell = useGameShell();
@@ -21,7 +25,20 @@ export default function App() {
   return (
     <div className="relative w-screen h-screen overflow-hidden bg-gray-950 font-sans select-none">
       {inSession && shell.run && (
-        <GameSession key={shell.run.id} shell={shell} run={shell.run} />
+        <Suspense
+          fallback={
+            <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-2 bg-gray-950">
+              <span className="font-mono text-[10px] font-black uppercase tracking-[0.32em] text-cyan-400">
+                Spooling airframe
+              </span>
+              <span className="font-mono text-[9px] uppercase tracking-wider text-slate-600">
+                {shell.run.mode === 'battleRoyale' ? 'Linking the ion ring' : 'Loading the arena'}
+              </span>
+            </div>
+          }
+        >
+          <GameSession key={shell.run.id} shell={shell} run={shell.run} />
+        </Suspense>
       )}
 
       {onHome && (

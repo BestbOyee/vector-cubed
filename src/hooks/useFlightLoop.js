@@ -144,7 +144,9 @@ export function useFlightLoop({
 
         // 9. Animation & Physics Loop
         let animationFrameId;
-        const clock = new THREE.Clock();
+        // Timer instead of Clock: Clock is deprecated in r186. `update()` runs
+        // once per frame, so the delta and the elapsed time in a frame agree.
+        const clock = new THREE.Timer();
 
         // Campaign state lives for the lifetime of this world: the run is
         // created when a level is launched from the home screen. Kills and
@@ -459,6 +461,7 @@ export function useFlightLoop({
       // the pause overlay is the only thing that can resume it.
       if (appStateRef.current !== 'PLAYING') return;
       const timeScale = devRef?.current?.timeScale ?? 1;
+      clock.update();
       const delta = Math.min(clock.getDelta(), 0.1) * timeScale;
       // DEV tools: the flag is pushed every frame so toggling it while paused
       // takes effect on the first resumed frame without rebuilding the world.
@@ -729,7 +732,7 @@ export function useFlightLoop({
         flame.position.z = -0.62 - (0.36 * (flameScale - 1)) / 2;
       });
 
-      const elapsed = clock.getElapsedTime();
+      const elapsed = clock.getElapsed();
 
       // Muzzle flash bleeds onto the front arms for 60 ms per shot; the flash
       // ball and its pooled light live in CombatManager.

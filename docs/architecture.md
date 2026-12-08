@@ -17,8 +17,10 @@ flight model owns everything that moves.
 
 Stack: **React 18.3 · Three.js 0.186 · Vite 5.4 · Tailwind CSS 4** (via `@tailwindcss/vite`) ·
 lucide-react icons. Plain JavaScript, JSX, no TypeScript, no test runner, no linter config.
-Production bundle is a single ~1,495 kB chunk (416 kB gzip) plus an ~83 kB
-stylesheet (13.5 kB gzip; the exact size moves with what Tailwind scans).
+Production build now ships two JS chunks: a ~774 kB entry (223 kB gzip) plus an
+~792 kB `GameSession` chunk (217 kB gzip) that carries three.js, the flight loop and all ten map
+modules and only loads on deploy, because the world is reached through `GameSession` and nothing else.
+Plus an ~83 kB stylesheet (13.5 kB gzip; the exact size moves with what Tailwind scans).
 
 ---
 
@@ -1979,7 +1981,7 @@ enemy burst, regen timing, each ability in a live fight and the per-frame flight
 
 | # | Area | Defect | Location |
 |---|---|---|---|
-| 1 | Bundle | Single ~1,225 kB chunk, three.js included eagerly | build output |
+| 1 | Bundle | Split now, but each half still trips Vite's 500 kB warning: the 774 kB entry is react-dom plus the lucide icon set, and `GameSession` is 792 kB of three.js + ten maps. Worth a three.js vendor chunk and per-icon imports before more map content. | build output |
 
 Ordered by "how badly they break the current experience", not file order.
 
@@ -2328,7 +2330,10 @@ visible; C needs new hooks; E needs CSM and a light-budget answer.
   cross 2,000. Add the spatial hash before that, not after the frame rate drops.
 - **StrictMode:** dev mounts effects twice; without the Phase 0 cleanup guard you get two renderers,
   two audio contexts and doubled AI.
-- **Single-chunk bundle:** already ~1,221 kB (332 kB gzip). Code-split before adding more map content.
+- **Bundle halves:** the world loads on deploy now (774 kB entry, 792 kB `GameSession` chunk), but both
+  are over the 500 kB mark. Add a three.js vendor chunk and per-icon lucide imports before more map
+  content, and never import a map module or the flight loop from the home screen again — that would
+  pull three.js back into the entry chunk.
 - **CSM material opt-in:** a lit material created after `applyCsmToScene` renders with three cascade
   lights and no cascade split — it looks up to 3× too bright, not just shadowless. Add new lit
   materials before that pass, or register them with `csm.setupMaterial` (with the hook composed, not

@@ -436,7 +436,9 @@ export function useWorld({
     });
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // PCFSoftShadowMap was removed in r186: setting it logged a deprecation
+    // warning and silently fell back to PCFShadowMap anyway.
+    renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     const baseExposure = selectedMap.exposure ?? 1.25;
     renderer.toneMappingExposure = baseExposure;

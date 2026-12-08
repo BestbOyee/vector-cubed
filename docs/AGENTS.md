@@ -813,6 +813,21 @@ fill and the room applies exactly that; clicking Ace stored `aiDifficulty: "ace"
 passes at 1,556 kB (434 kB gzip). Not covered: humans who shoot back, a full 8-human lobby (no bots,
 so nothing to scale), and any feel judgement from an actual human pilot.
 
+Bug sweep 2026-12-08: every home tab (Launch, Royale, Shop, Garage, Intel, Awards, Settings), every
+settings section, a campaign briefing → deploy → 12 s of real flight → pause → resume, and a royale
+room → launch → fly → pause → leave were driven in muted headless Chrome while console errors,
+exceptions and any `NaN` / `undefined` / `Infinity` / `[object Object]` text were collected: the only
+console noise was two three.js deprecation warnings. Fixed: `renderer.shadowMap.type` was set to
+`PCFSoftShadowMap`, removed in r186 — the setting was being ignored and silently downgraded to
+`PCFShadowMap`; and the flight loop now uses `THREE.Timer` (`clock.update()` once per frame, then
+`getDelta()` / `getElapsed()`) instead of the deprecated `THREE.Clock`. Re-ran the same sweep plus a
+30 s royale flight: zero warnings, zero errors, and flight behaves identically (speed 17.4 → 20.8 m/s,
+altitude 228 → 134 m, 60 fps). Also closed the only entry in the known-defect table: `GameSession` is
+`React.lazy` now, so three.js and the maps load on deploy instead of on the home screen — build went
+from one 1,556 kB chunk to a 774 kB entry + 792 kB session chunk; campaign and royale both launched
+through the new Suspense boundary with no errors. Not covered: shop purchase/equip, garage upgrades,
+auth, settings import/export, dev panel, result screens.
+
 ### Next steps (start here)
 1. **Sky Collapse polish (M).** Add host-side projectile validation, reconnect/room rejoin and
    distance-banded snapshots before calling the mode competitive; then load-test a full 32-pilot room.
