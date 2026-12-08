@@ -468,9 +468,14 @@ avionics); the settings mixer drives all five levels live. No context exists on 
 teardown `audio.dispose()` stops the oscillators and ambience timer and closes the context, and
 `disposeRadioAudio()` closes the comms context, so returning home leaves zero live contexts.
 
-- **Rotor/wind:** two detuned sawtooths (70→230 Hz) with an LFO blade chop and a throttle-driven
-  lowpass, plus speed-driven wind noise. `useFlightLoop` passes throttle, airspeed and a smoothed
-  acceleration load, so the note rises under acceleration and settles when the airframe unloads.
+- **Rotor/wind (reworked 2026-12-07):** the blade tone is a sine pair detuned by a few cents
+  (70→230 Hz) over a sine body octave and a quiet triangle second harmonic, through a throttle-driven
+  lowpass (420→1.9 kHz) and a sub-2 Hz tremolo that lets the two rotors beat. A faint high-passed
+  sine adds motor whine, and two low-passed noise layers add air wash (throttle/airspeed) and wind
+  (airspeed). The old saw pair plus 16–56 Hz gain chop swung the level negative at idle and was the
+  constant buzz; a −5 dB high shelf at 2.6 kHz warms the engine bus. `useFlightLoop` passes throttle,
+  airspeed and a smoothed acceleration load, so the note rises under acceleration and settles when
+  the airframe unloads.
 - **Weapons:** player and enemy laser chirps, a hull-hit tone (45 ms retrigger guard), explosion
   noise + sub-bass, and a surface-impact thump. `CombatManager` receives an optional `audio` sink and
   still runs headlessly without one.
@@ -482,6 +487,11 @@ teardown `audio.dispose()` stops the oscillators and ambience timer and closes t
 - **Lifecycle/autoplay:** the context is created only after a deploy, all cues early-return before
   `init()`, and `resume()` plus one-shot pointer/key unlock listeners cover autoplay suspension.
   `muteOnBlur` mutes both the engine and radio on window blur and restores them on focus.
+
+Verified 2026-12-07 with audio muted: a browser-side analyser rendered the new rotor at idle /
+cruise / full (RMS ≈ 0.013 / 0.12 / 0.21, peak 0.44, no clipping), measured the blade layer at a
+296 Hz centroid with 0.4 % of its energy above 2.5 kHz, and the live mission ran with zero console
+errors. Not judged by ear; the timbre still needs a human listen.
 
 Verified 2026-12-06 with test audio muted: a stub-context Node harness covered the five bus levels,
 rotor/acceleration pitch, every one-shot and all ten ambience tracks. In headless Chrome, the menu

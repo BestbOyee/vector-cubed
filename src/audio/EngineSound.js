@@ -146,44 +146,109 @@ export default class EngineSound {
       return gain;
     };
     this.engineBus = makeBus(this._mix.engine);
+    // Warm the engine bus: a gentle high shelf shaves the air/wind hiss that
+    // made long sessions fatiguing, without touching the blade tone.
+    this.engineShape = ctx.createBiquadFilter();
+    this.engineShape.type = 'highshelf';
+    this.engineShape.frequency.value = 2600;
+    this.engineShape.gain.value = -5;
+    this.engineBus.disconnect();
+    this.engineBus.connect(this.engineShape);
+    this.engineShape.connect(this.masterGain);
     this.weaponsBus = makeBus(this._mix.weapons);
     this.atmosphereBus = makeBus(this._mix.atmosphere);
     this.avionicsBus = makeBus(this._mix.avionics);
 
-    // Rotor hum: two detuned sawtooths, a lowpass and a blade-chop LFO.
+    // Rotor: a soft blade-pass core, a body octave down and a quiet second
+    // harmonic. Sines/triangles replace the old saw pair, and the fast gain
+    // chop is gone — that swing was the buzz. Two rotors detuned by a few
+    // cents beat slowly against each other instead, so the note breathes like
+    // machinery rather than sitting on one static tone.
     this.rotorGain = ctx.createGain();
     this.rotorGain.gain.value = this.idleVolume;
 
     this.rotorFilter = ctx.createBiquadFilter();
     this.rotorFilter.type = 'lowpass';
-    this.rotorFilter.frequency.value = 400;
-    this.rotorFilter.Q.value = 0.6;
+    this.rotorFilter.frequency.value = 460;
+    this.rotorFilter.Q.value = 0.7;
+
+    // Tremolo stage: base gain 1, nudged by a sub-2 Hz LFO.
+    this.rotorTone = ctx.createGain();
+    this.rotorTone.gain.value = 1;
+
+    this.beatLFO = ctx.createOscillator();
+    this.beatLFO.type = 'sine';
+    this.beatLFO.frequency.value = 0.8;
+    this.beatDepth = ctx.createGain();
+    this.beatDepth.gain.value = 0.05;
+    this.beatLFO.connect(this.beatDepth);
+    this.beatDepth.connect(this.rotorTone.gain);
+    this.beatLFO.start();
+
+    const bladeGain = (value) => {
+      const gain = ctx.createGain();
+      gain.gain.value = value;
+      gain.connect(this.rotorFilter);
+      return gain;
+    };
 
     this.oscA = ctx.createOscillator();
-    this.oscA.type = 'sawtooth';
+    this.oscA.type = 'sine';
     this.oscA.frequency.value = this.idleFreq;
+    this.oscA.connect(bladeGain(0.62));
 
     this.oscB = ctx.createOscillator();
-    this.oscB.type = 'sawtooth';
-    this.oscB.frequency.value = this.idleFreq * 1.015;
-    this.oscB.detune.value = 8 + this.rotorCount;
+    this.oscB.type = 'triangle';
+    this.oscB.frequency.value = this.idleFreq * 1.006;
+    this.oscB.detune.value = 6 + this.rotorCount;
+    this.oscB.connect(bladeGain(0.4));
 
-    this.chopLFO = ctx.createOscillator();
-    this.chopLFO.type = 'sine';
-    this.chopLFO.frequency.value = 18 + this.rotorCount * 2;
+    this.bodyOsc = ctx.createOscillator();
+    this.bodyOsc.type = 'sine';
+    this.bodyOsc.frequency.value = this.idleFreq * 0.5;
+    this.bodyOsc.connect(bladeGain(0.34));
 
-    this.chopDepth = ctx.createGain();
-    this.chopDepth.gain.value = 0.15;
-    this.chopLFO.connect(this.chopDepth);
-    this.chopDepth.connect(this.rotorGain.gain);
+    this.harmonicOsc = ctx.createOscillator();
+    this.harmonicOsc.type = 'triangle';
+    this.harmonicOsc.frequency.value = this.idleFreq * 2.005;
+    this.harmonicOsc.connect(bladeGain(0.1));
 
-    this.oscA.connect(this.rotorFilter);
-    this.oscB.connect(this.rotorFilter);
-    this.rotorFilter.connect(this.rotorGain);
+    this.rotorFilter.connect(this.rotorTone);
+    this.rotorTone.connect(this.rotorGain);
     this.rotorGain.connect(this.engineBus);
-    this.oscA.start();
-    this.oscB.start();
-    this.chopLFO.start();
+
+    this._rotorOscillators = [this.oscA, this.oscB, this.bodyOsc, this.harmonicOsc];
+    for (const osc of this._rotorOscillators) osc.start();
+
+    // Motor whine: a faint high sine that rises with throttle, high-passed so
+    // it reads as electrical detail instead of a whistle.
+    this.whineOsc = ctx.createOscillator();
+    this.whineOsc.type = 'sine';
+    this.whineOsc.frequency.value = this.idleFreq * 4.02;
+    this.whineHighpass = ctx.createBiquadFilter();
+    this.whineHighpass.type = 'highpass';
+    this.whineHighpass.frequency.value = 300;
+    this.whineGain = ctx.createGain();
+    this.whineGain.gain.value = 0.004;
+    this.whineOsc.connect(this.whineHighpass);
+    this.whineHighpass.connect(this.whineGain);
+    this.whineGain.connect(this.rotorGain);
+    this.whineOsc.start();
+
+    // Air wash: band-passed noise around the blade rate, driven by airspeed.
+    this.airSource = ctx.createBufferSource();
+    this.airSource.buffer = this._createNoiseBuffer(2.4);
+    this.airSource.loop = true;
+    this.airFilter = ctx.createBiquadFilter();
+    this.airFilter.type = 'lowpass';
+    this.airFilter.frequency.value = 420;
+    this.airFilter.Q.value = 0.6;
+    this.airGain = ctx.createGain();
+    this.airGain.gain.value = 0.004;
+    this.airSource.connect(this.airFilter);
+    this.airFilter.connect(this.airGain);
+    this.airGain.connect(this.rotorGain);
+    this.airSource.start();
 
     // Wind: looped noise, speed-driven gain and a rising bandpass.
     this.windNoiseBuffer = this._createNoiseBuffer(2);
@@ -192,14 +257,29 @@ export default class EngineSound {
     this.windSource.loop = true;
 
     this.windFilter = ctx.createBiquadFilter();
-    this.windFilter.type = 'bandpass';
+    this.windFilter.type = 'lowpass';
     this.windFilter.frequency.value = 500;
-    this.windFilter.Q.value = 0.8;
+    this.windFilter.Q.value = 0.7;
 
     this.windGain = ctx.createGain();
     this.windGain.gain.value = 0;
+
+    // Gust stage: a slow, shallow tremolo so the wind breathes instead of
+    // sitting on one static hiss. Base gain 1 keeps it from inverting.
+    this.windTone = ctx.createGain();
+    this.windTone.gain.value = 1;
+    this.windLFO = ctx.createOscillator();
+    this.windLFO.type = 'sine';
+    this.windLFO.frequency.value = 0.09;
+    this.windDepth = ctx.createGain();
+    this.windDepth.gain.value = 0.12;
+    this.windLFO.connect(this.windDepth);
+    this.windDepth.connect(this.windTone.gain);
+    this.windLFO.start();
+
     this.windSource.connect(this.windFilter);
-    this.windFilter.connect(this.windGain);
+    this.windFilter.connect(this.windTone);
+    this.windTone.connect(this.windGain);
     this.windGain.connect(this.engineBus);
     this.windSource.start();
 
@@ -226,24 +306,39 @@ export default class EngineSound {
 
     const t = clamp(throttle);
     const now = this.ctx.currentTime;
-    const smoothing = 0.08;
+    const smoothing = 0.07;
     const pitchLoad = Math.max(-1, Math.min(1, Number(load) || 0));
+    const speedNorm = clamp(airspeed / 40);
 
-    const targetFreqA = this.idleFreq + t * (this.maxFreq - this.idleFreq) + pitchLoad * 22;
-    const targetFreqB = targetFreqA * 1.015;
+    const targetFreq = this.idleFreq + t * (this.maxFreq - this.idleFreq) + pitchLoad * 18;
     const targetVol = this.idleVolume + t * (this.maxVolume - this.idleVolume);
-    const targetFilterFreq = 300 + t * 2500 + Math.max(0, pitchLoad) * 500;
-    const targetChopFreq = 16 + this.rotorCount * 2 + t * 40;
 
-    this.oscA.frequency.setTargetAtTime(targetFreqA, now, smoothing);
-    this.oscB.frequency.setTargetAtTime(targetFreqB, now, smoothing);
-    this.rotorFilter.frequency.setTargetAtTime(targetFilterFreq, now, smoothing);
-    this.chopLFO.frequency.setTargetAtTime(targetChopFreq, now, smoothing);
+    this.oscA.frequency.setTargetAtTime(targetFreq, now, smoothing);
+    this.oscB.frequency.setTargetAtTime(targetFreq * 1.006, now, smoothing);
+    this.bodyOsc.frequency.setTargetAtTime(targetFreq * 0.5, now, smoothing);
+    this.harmonicOsc.frequency.setTargetAtTime(targetFreq * 2.005, now, smoothing);
+    this.whineOsc.frequency.setTargetAtTime(targetFreq * 4.02, now, smoothing);
+
+    // The filter stays closed enough to keep the blade tone warm at full
+    // throttle; the old 2.8 kHz ceiling let the saw harmonics bite.
+    this.rotorFilter.frequency.setTargetAtTime(
+      420 + t * 1500 + Math.max(0, pitchLoad) * 320,
+      now,
+      smoothing
+    );
+    this.beatLFO.frequency.setTargetAtTime(0.7 + t * 1.5, now, smoothing);
     this.rotorGain.gain.setTargetAtTime(targetVol, now, smoothing);
 
-    const speedNorm = clamp(airspeed / 40);
-    this.windGain.gain.setTargetAtTime(speedNorm * 0.25, now, smoothing);
-    this.windFilter.frequency.setTargetAtTime(400 + speedNorm * 3000, now, smoothing);
+    // Low-passed wash instead of a bright band: white noise through a 2–3 kHz
+    // band is the hiss that fatigues long sessions. Air sits under the rotor;
+    // wind opens up with speed but never above ~1.9 kHz.
+    this.airFilter.frequency.setTargetAtTime(280 + speedNorm * 1200 + t * 260, now, smoothing);
+    this.airGain.gain.setTargetAtTime(0.004 + t * 0.045 + speedNorm * 0.04, now, smoothing);
+    this.whineGain.gain.setTargetAtTime(0.003 + t * 0.018, now, smoothing);
+
+    this.windGain.gain.setTargetAtTime(speedNorm * 0.14, now, smoothing);
+    this.windFilter.frequency.setTargetAtTime(380 + speedNorm * 1500, now, smoothing);
+    this.windLFO.frequency.setTargetAtTime(0.07 + speedNorm * 0.12, now, smoothing);
   }
 
   setMix(partial = {}) {
@@ -582,9 +677,11 @@ export default class EngineSound {
     this._stopAmbience();
     if (!this.ctx) return;
     try {
-      this.oscA?.stop();
-      this.oscB?.stop();
-      this.chopLFO?.stop();
+      for (const osc of this._rotorOscillators ?? []) osc.stop();
+      this.whineOsc?.stop();
+      this.beatLFO?.stop();
+      this.airSource?.stop();
+      this.windLFO?.stop();
       this.windSource?.stop();
     } catch {
       // oscillators may already be stopped
