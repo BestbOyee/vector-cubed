@@ -825,8 +825,16 @@ console noise was two three.js deprecation warnings. Fixed: `renderer.shadowMap.
 altitude 228 → 134 m, 60 fps). Also closed the only entry in the known-defect table: `GameSession` is
 `React.lazy` now, so three.js and the maps load on deploy instead of on the home screen — build went
 from one 1,556 kB chunk to a 774 kB entry + 792 kB session chunk; campaign and royale both launched
-through the new Suspense boundary with no errors. Not covered: shop purchase/equip, garage upgrades,
-auth, settings import/export, dev panel, result screens.
+through the new Suspense boundary with no errors. A second sweep on the same day covered the rest of
+the home shell with muted headless Chrome and real DOM clicks/form input: shop buy, equip, locked and
+unaffordable states; every Plating level to MAX, paint purchase/apply, persistence across reload and
+per-airframe module isolation after an equip swap; registration through both the guest-upload and
+start-fresh branches, duplicate-callsign and wrong-password errors, logout restoring the guest save,
+session pull after reload, and an import reaching the cloud copy; and the DEV panel's invulnerability
+toggle, 1x/2x speed, Scrap top-up, skip-wave and spawn-boss toasts, Escape keeping the pause menu,
+and DEV logout. 47 checks passed with zero exceptions and zero console errors; no defects were found,
+so nothing needed fixing. Not covered: result screens, the download fallback when the clipboard is
+denied, and the offline auth-server error path.
 
 ### Next steps (start here)
 1. **Sky Collapse polish (M).** Add host-side projectile validation, reconnect/room rejoin and
