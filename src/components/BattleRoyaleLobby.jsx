@@ -15,6 +15,9 @@ import {
   Wifi,
 } from 'lucide-react';
 import { checkRelays } from '../network/relayCheck';
+import { AI_DIFFICULTIES } from '../game/royaleRooms';
+
+const AI_SKILL_ORDER = ['rookie', 'pilot', 'ace'];
 
 const ERROR_COPY = {
   CONNECT_FAILED: 'Could not reach the room relay. Press Test connection to see what this network blocks.',
@@ -128,6 +131,7 @@ export default function BattleRoyaleLobby({
   const error = errorCopy(battleRoyale.error);
   const pilots = room?.players ?? [];
   const aiFill = room?.aiFill !== false;
+  const aiDifficulty = room?.aiDifficulty ?? 'pilot';
   // With AI fill on, one pilot is a valid lobby: the room fills itself to eight.
   const canStart = battleRoyale.isHost && (pilots.length >= 2 || aiFill);
   const mapName = useMemo(() => {
@@ -443,6 +447,36 @@ export default function BattleRoyaleLobby({
               </span>
               <span>{aiFill ? 'On · fills to 8 bots and pilots' : 'Off · human pilots only'}</span>
             </button>
+
+            <div className="flex items-center justify-between px-0.5 font-mono text-[8px] font-bold uppercase tracking-wider text-slate-600">
+              <span>AI skill</span>
+              <span className="text-slate-700">how hard the fill shoots</span>
+            </div>
+
+            <div
+              className={`grid grid-cols-3 gap-1.5 transition-opacity ${
+                aiFill ? 'opacity-100' : 'pointer-events-none opacity-40'
+              }`}
+            >
+              {AI_SKILL_ORDER.map((id) => {
+                const active = aiDifficulty === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => battleRoyale.setAiDifficulty?.(id)}
+                    disabled={!battleRoyale.isHost}
+                    className={`rounded-lg border px-2 py-2 font-mono text-[8px] font-bold uppercase tracking-wider transition-colors ${
+                      active
+                        ? 'border-cyan-500/30 bg-cyan-500/10 text-cyan-200'
+                        : 'border-slate-800 bg-slate-950/40 text-slate-500'
+                    } ${battleRoyale.isHost ? 'hover:border-cyan-500/50' : 'cursor-not-allowed opacity-70'}`}
+                  >
+                    {AI_DIFFICULTIES[id].label}
+                  </button>
+                );
+              })}
+            </div>
 
             <div className="grid grid-cols-[1fr_auto] gap-2">
               <button

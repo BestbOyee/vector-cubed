@@ -42,11 +42,22 @@ const CAMP_PING_MOVE = 4;
 // shots inside the same authority loop, so proxies, radar, damage and the kill
 // feed need no special case.
 const AI_FILL_TARGET = 8;
-// AI pressure: one pilot should never eat every gun in the lobby at once. Only
-// the two closest AI pilots may fire on a given human; the rest keep closing in
-// and take the next open slot when a shooter dies or falls behind. Hunters (the
-// Aegis override) ignore the cap, so a stalled match still escalates.
-const BOT_FIRING_SLOTS = 2;
+// AI difficulty: the host picks a skill preset in the lobby and the room applies
+// it to the bots it simulates, because AI fire is resolved here and never on the
+// client. `slots` caps how many AI guns may work one human at a time — one pilot
+// should never eat every gun in the lobby — and hunters (the Aegis override)
+// ignore it, so a stalled match still escalates. Accuracy is a delta on the
+// profile, damage and cadence are multipliers.
+export const AI_DIFFICULTIES = {
+  rookie: { label: 'Rookie', slots: 1, accuracy: -0.07, damage: 0.65, cadence: 1.4, speed: -6 },
+  pilot: { label: 'Pilot', slots: 2, accuracy: 0, damage: 1, cadence: 1, speed: 0 },
+  ace: { label: 'Ace', slots: 3, accuracy: 0.06, damage: 1.15, cadence: 0.9, speed: 6 },
+};
+const DEFAULT_AI_DIFFICULTY = 'pilot';
+
+function cleanAiDifficulty(value) {
+  return typeof value === 'string' && AI_DIFFICULTIES[value] ? value : DEFAULT_AI_DIFFICULTY;
+}
 const BOT_CALLSIGNS = ['VULTURE', 'KESTREL', 'WARDEN', 'NOMAD', 'CINDER', 'TALON', 'RAZOR', 'HALCYON'];
 const BOT_PROFILES = {
   scrapper: { speed: 34, preferred: 95, accuracy: 0.2, altitude: 120 },
@@ -240,6 +251,7 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       maxPilots: MAX_PILOTS,
       state: room.state,
       aiFill: room.aiFill !== false,
+      aiDifficulty: room.aiDifficulty ?? DEFAULT_AI_DIFFICULTY,
       botCount: room.bots?.length ?? 0,
       players: [...room.players.values()].map(publicPlayer),
     };
@@ -622,6 +634,7 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       lastDamageAt: 0,
       lastAegisAt: 0,
       aiFill: payload.aiFill !== false,
+      aiDifficulty: cleanAiDifficulty(payload.aiDifficulty),
       bots: [],
       lastBotAt: 0,
       lastZoneAt: 0,
@@ -747,6 +760,9 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
           return;
         }
         if (typeof message.aiFill === 'boolean') room.aiFill = message.aiFill;
+        if (typeof message.aiDifficulty === 'string') {
+          room.aiDifficulty = cleanAiDifficulty(message.aiDifficulty);
+        }
         // Toggling in the lobby should show the effect immediately: the fill is
         // added or cleared now, so the roster the host is looking at is the
         // roster that launches.
@@ -922,6 +938,7 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     room.lastBotAt = at;
     if (!room.bots.length || delta <= 0) return;
     const zone = zoneAt(room, at);
+    const tuning = AI_DIFFICULTIES[room.aiDifficulty] ?? AI_DIFFICULTIES[DEFAULT_AI_DIFFICULTY];
 
     // Firing clearances for this tick, keyed by human id. Recomputed from live
     // positions, so the slot follows the closest bot as the fight moves.
@@ -935,7 +952,7 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
         .sort((a, b) => a.distance - b.distance);
       const allowed = new Set();
       for (const { bot } of guns) {
-        if (allowed.size >= BOT_FIRING_SLOTS && !bot.hunter) continue;
+        if (allowed.size >= tuning.slots && !bot.hunter) continue;
         allowed.add(bot.id);
       }
       firingSlots.set(human.id, allowed);
@@ -945,8 +962,8 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       if (!bot.alive || bot.gone) continue;
       const profile = BOT_PROFILES[bot.botProfile] ?? BOT_PROFILES.predator;
       // Hunter-killers are the same pilot with sharper eyes and a longer stride.
-      const speed = profile.speed + (bot.hunter ? 8 : 0);
-      const accuracy = profile.accuracy + (bot.hunter ? 0.14 : 0);
+      const speed = profile.speed + (bot.hunter ? 8 : 0) + tuning.speed;
+      const accuracy = profile.accuracy + (bot.hunter ? 0.14 : 0) + tuning.accuracy;
       let target = null;
       let bestScore = Infinity;
       for (const other of room.players.values()) {
@@ -1009,7 +1026,7 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       // Hold fire until a slot opens, without spending the cooldown: the bot is
       // already lined up and fires as soon as the director clears it.
       if (!target.isBot && !firingSlots.get(target.id)?.has(bot.id)) continue;
-      bot.botCooldown = 1.05 + Math.random() * 0.95;
+      bot.botCooldown = (1.05 + Math.random() * 0.95) * tuning.cadence;
       // Same fairness rule as the campaign AI: a manoeuvring pilot is harder to
       // hit, so a jink is the counterplay and a bot never lands every shot.
       const lateral = Math.hypot(target.vx ?? 0, target.vz ?? 0);
@@ -1018,7 +1035,7 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       // pilot crossing at 55 m/s is five times harder to hit than a hovering one.
       const chance = accuracy * (1 - distance / 220) * (1 - evasive * 0.8);
       if (Math.random() > chance) continue;
-      applyDamage(room, target, 35 + Math.random() * 45, bot.id, 'AI CANNON', at);
+      applyDamage(room, target, (35 + Math.random() * 45) * tuning.damage, bot.id, 'AI CANNON', at);
     }
   }
 

@@ -1318,11 +1318,16 @@ roll one shot per ~1.5 s at 35–80 damage with the same manoeuvre penalty the c
 solve adds a 90 m penalty to bot targets, so the fill hunts the humans (the mode's point) and only
 turns on each other when no human is within that margin — scoring bots *lower* instead let the whole
 fill duel itself and left the player untouched, so no AI shot ever reduced the hull. Pressure is
-clearance-based: only the two closest AI pilots to a human may open fire, the rest keep closing and
-pick up the next open slot when a shooter dies or falls behind, so seven bots cannot turn one pilot
-into a firing squad. Hunter-killers ignore the clearance, so the Aegis override still escalates. A
-jink removes up to 80 % of a bot's accuracy, which is what makes a crossing run pay off: a parked
-hull dies in about 45 s, a 35 m/s orbit in about a minute, a 50 m/s crossing in about two. They
+clearance-based and skill-capped: `AI_DIFFICULTIES` (Rookie, Pilot, Ace) is a lobby control next to
+AI fill, sent as a room `settings` option and echoed in `publicRoom`, because the room resolves the
+fire and a client-side handicap would not touch it. Each preset sets how many AI guns may work one
+human at a time (one, two or three — the rest keep closing and pick up the next open slot when a
+shooter dies or falls behind), plus an accuracy delta, a damage multiplier and the shot cadence, so
+seven bots cannot turn one pilot into a firing squad. Hunter-killers ignore the clearance, so the
+Aegis override still escalates on a stall. A jink removes up to 80 % of a bot's accuracy, which is
+what makes a crossing run pay off: on Pilot a parked hull dies in about 47 s, a 35 m/s orbit in about
+77 s and a 50 m/s crossing in about 108 s, against 117/131/145 s on Rookie and 24/32/59 s on Ace.
+They
 appear through the normal proxy layer, damage the normal health pool, feed the normal kill feed and
 count in the normal standings, so nothing downstream needed a bot branch. Three personalities
 (scrapper, predator, ace) differ in speed, preferred range and accuracy; a solo human can launch and

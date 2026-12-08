@@ -317,6 +317,12 @@ export function useBattleRoyale() {
     clientRef.current.send({ type: 'settings', aiFill: Boolean(aiFill) });
   }, []);
 
+  // Host-only lobby setting: how hard the AI fill shoots. The room simulates
+  // their fire, so the preset is a room option, not a client-side handicap.
+  const setAiDifficulty = useCallback((aiDifficulty) => {
+    clientRef.current.send({ type: 'settings', aiDifficulty });
+  }, []);
+
   // The room survives a match, so the result screen can hand the pilot back to
   // the lobby still linked: the host launches and everyone drops again.
   const backToRoom = useCallback(() => {
@@ -363,6 +369,7 @@ export function useBattleRoyale() {
     joinRoom,
     startMatch,
     setAiFill,
+    setAiDifficulty,
     backToRoom,
     leaveRoom,
   };

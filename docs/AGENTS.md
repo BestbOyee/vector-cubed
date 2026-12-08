@@ -714,6 +714,13 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       Bots now carry `distance + 90`, so a human is the default target and a bot only wins when no
       living human is within 90 m of its own distance; the fallback still lets the fill finish a
       match after the last pilot is out.
+- [x] AI skill exposed (2026-12-07): `AI_DIFFICULTIES` (Rookie / Pilot / Ace) is a host-only lobby
+      row under AI fill, sent as a room `settings` option and echoed back in `publicRoom`, so the
+      authoritative room applies the preset instead of the client. A preset drives the firing
+      clearance (1 / 2 / 3 guns allowed on one human), an accuracy delta, a damage multiplier and the
+      shot cadence; Pilot is the default and Ace is roughly the old all-guns pressure. Death time for
+      one 1000-hull pilot, three room sims per cell: Rookie 117 s parked / 131 s at 35 m/s / 145 s at
+      50 m/s, Pilot 47 / 77 / 108, Ace 24 / 32 / 59.
 - [x] AI pressure tuned (2026-12-07): once the fill actually hunted, all seven AI pilots fired on the
       human at the same time and a parked hull died in 18 s. Only the two closest bots to a human now
       hold a firing clearance (hunters exempt, so the Aegis override still escalates) and the rest keep
@@ -771,7 +778,10 @@ guest bridge alive) the damage packets arrived as `source: "AI CANNON"`, 38–77
 tracked the room's health down 100 → 91 → 73 → 50 → 27 %. The pressure tune was measured with a
 room harness that flies the pilot on a 120 m orbit with real state packets, so the bots' evasive term
 sees lateral speed: 18–19 hits per hull in every case, but 57 → 22 dps parked, 36 → 16 dps at 35 m/s
-and 8 dps at 50 m/s. PvP was re-checked in the same harness: a
+and 8 dps at 50 m/s. The skill control itself was driven in headless Chrome against a live room: the
+lobby opened on Pilot, clicking Ace and then Rookie flipped the active chip through the room
+broadcast, and the page logged no console errors; the same presets were applied through the host
+`settings` message to produce the death-time table. PvP was re-checked in the same harness: a
 Node guest's five 120-damage `hit` packets took the host 1000 → 400 (HUD 100 → 40 %), and a
 host+guest Chrome pair both lost hull and respawned at 70 %. Not covered: a browser-to-browser laser
 shot (hit registration on the shooter's side) was not replayed.
