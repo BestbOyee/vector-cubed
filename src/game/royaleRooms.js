@@ -41,22 +41,38 @@ const CAMP_PING_MOVE = 4;
 // bots are ordinary room players — the host simulates their flight and their
 // shots inside the same authority loop, so proxies, radar, damage and the kill
 // feed need no special case.
-const AI_FILL_TARGET = 8;
+export const AI_FILL_TARGET = 8;
 // AI difficulty: the host picks a skill preset in the lobby and the room applies
 // it to the bots it simulates, because AI fire is resolved here and never on the
 // client. `slots` caps how many AI guns may work one human at a time — one pilot
-// should never eat every gun in the lobby — and hunters (the Aegis override)
-// ignore it, so a stalled match still escalates. Accuracy is a delta on the
-// profile, damage and cadence are multipliers.
+// should never eat every gun in the lobby — and a hunter-killer (the Aegis
+// override) adds one gun on top of it, so a stalled match still escalates
+// without turning into the two strongest hulls in the room firing at once.
+// Accuracy is a delta on the profile, damage and cadence are multipliers.
 export const AI_DIFFICULTIES = {
   rookie: { label: 'Rookie', slots: 1, accuracy: -0.07, damage: 0.65, cadence: 1.4, speed: -6 },
   pilot: { label: 'Pilot', slots: 2, accuracy: 0, damage: 1, cadence: 1, speed: 0 },
   ace: { label: 'Ace', slots: 3, accuracy: 0.06, damage: 1.15, cadence: 0.9, speed: 6 },
 };
-const DEFAULT_AI_DIFFICULTY = 'pilot';
+export const DEFAULT_AI_DIFFICULTY = 'pilot';
+// A preset is a per-gun setting, but how many guns a pilot actually faces depends
+// on the lobby: the fill tops the room up to eight, so a solo pilot is the only
+// human for seven bots to chase while a six-pilot lobby shares two between them.
+// Past this many bots per human the fill is the whole match rather than a
+// garnish, so it gives up one gun per pilot and the same preset reads the same at
+// every lobby size. (Hunters ignore the cap, so a stalled solo match can still
+// escalate.)
+const AI_SWARM_RATIO = 2.5;
 
 function cleanAiDifficulty(value) {
   return typeof value === 'string' && AI_DIFFICULTIES[value] ? value : DEFAULT_AI_DIFFICULTY;
+}
+
+/** How many AI guns may work one pilot, given the lobby it is fighting in. */
+export function aiGunsPerPilot(aiDifficulty, humans, bots) {
+  const base = AI_DIFFICULTIES[aiDifficulty] ?? AI_DIFFICULTIES[DEFAULT_AI_DIFFICULTY];
+  const ratio = bots / Math.max(1, humans);
+  return ratio > AI_SWARM_RATIO ? Math.max(1, base.slots - 1) : base.slots;
 }
 const BOT_CALLSIGNS = ['VULTURE', 'KESTREL', 'WARDEN', 'NOMAD', 'CINDER', 'TALON', 'RAZOR', 'HALCYON'];
 const BOT_PROFILES = {
@@ -939,6 +955,19 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     if (!room.bots.length || delta <= 0) return;
     const zone = zoneAt(room, at);
     const tuning = AI_DIFFICULTIES[room.aiDifficulty] ?? AI_DIFFICULTIES[DEFAULT_AI_DIFFICULTY];
+    // The preset is per gun; the lobby decides how many guns a pilot faces. A
+    // fill that outnumbers the humans is the whole match, so it holds one gun
+    // back instead of turning a solo drop into a firing squad.
+    let humans = 0;
+    let liveBots = 0;
+    for (const player of room.players.values()) {
+      if (player.isBot) {
+        if (player.alive && !player.gone) liveBots += 1;
+      } else {
+        humans += 1;
+      }
+    }
+    const slots = aiGunsPerPilot(room.aiDifficulty, humans, liveBots);
 
     // Firing clearances for this tick, keyed by human id. Recomputed from live
     // positions, so the slot follows the closest bot as the fight moves.
@@ -950,9 +979,21 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
         .map((bot) => ({ bot, distance: Math.hypot(bot.x - human.x, bot.z - human.z) }))
         .filter((entry) => entry.distance <= 170)
         .sort((a, b) => a.distance - b.distance);
+      // Hunters escalate by exactly one gun: Aegis drops two hulls, but both
+      // firing through the cap killed a Rookie pilot in five seconds once the
+      // fill went quiet, so Rookie played as the hardest preset in the game.
       const allowed = new Set();
+      let shooters = 0;
+      let hunterShooters = 0;
       for (const { bot } of guns) {
-        if (allowed.size >= tuning.slots && !bot.hunter) continue;
+        if (bot.hunter) {
+          if (hunterShooters >= 1) continue;
+          hunterShooters += 1;
+          allowed.add(bot.id);
+          continue;
+        }
+        if (shooters >= slots) continue;
+        shooters += 1;
         allowed.add(bot.id);
       }
       firingSlots.set(human.id, allowed);

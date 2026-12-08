@@ -1,4 +1,5 @@
 import { detectQualityPreset } from './quality';
+import { AI_DIFFICULTIES, DEFAULT_AI_DIFFICULTY } from './royaleRooms';
 
 /**
  * Player settings are pure data, persisted separately from the career profile.
@@ -102,6 +103,11 @@ export const DEFAULT_SETTINGS = {
   rollSensitivity: 1,
   yawSensitivity: 1,
 
+  // Host-side lobby preference, kept with the rest of the player's settings so
+  // a host does not have to re-pick the AI skill every room. The room still
+  // owns the value while a match is live.
+  aiDifficulty: DEFAULT_AI_DIFFICULTY,
+
   hudScale: 1,
   hudOpacity: 1,
   aimAssist: 6,
@@ -192,6 +198,9 @@ export function normalizeSettings(raw) {
   settings.autoQuality = source.autoQuality !== false;
   if (!KNOWN_PRESETS.has(settings.graphicsPreset)) {
     settings.graphicsPreset = DEFAULT_SETTINGS.graphicsPreset;
+  }
+  if (!Object.prototype.hasOwnProperty.call(AI_DIFFICULTIES, settings.aiDifficulty)) {
+    settings.aiDifficulty = DEFAULT_AI_DIFFICULTY;
   }
   settings.fov = Math.min(100, Math.max(60, Number(settings.fov) || DEFAULT_SETTINGS.fov));
   settings.cameraBank = Math.min(10, Math.max(0, Number(settings.cameraBank) || 0));

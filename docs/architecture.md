@@ -1323,10 +1323,22 @@ AI fill, sent as a room `settings` option and echoed in `publicRoom`, because th
 fire and a client-side handicap would not touch it. Each preset sets how many AI guns may work one
 human at a time (one, two or three — the rest keep closing and pick up the next open slot when a
 shooter dies or falls behind), plus an accuracy delta, a damage multiplier and the shot cadence, so
-seven bots cannot turn one pilot into a firing squad. Hunter-killers ignore the clearance, so the
-Aegis override still escalates on a stall. A jink removes up to 80 % of a bot's accuracy, which is
-what makes a crossing run pay off: on Pilot a parked hull dies in about 47 s, a 35 m/s orbit in about
-77 s and a 50 m/s crossing in about 108 s, against 117/131/145 s on Rookie and 24/32/59 s on Ace.
+seven bots cannot turn one pilot into a firing squad. `aiGunsPerPilot` then scales that cap by the
+lobby, because the fill tops the room up to `AI_FILL_TARGET` combatants: a solo pilot is the only
+human for seven bots to chase while a six-pilot lobby shares two, so past 2.5 bots per human the fill
+gives up one gun per pilot (Pilot 2 → 1, Ace 3 → 2, Rookie stays at 1) and the same preset reads the
+same whether the host flies alone or with friends. The lobby header prints the effective count
+("1 gun per pilot") from the fill the room *will* create, since the roster is still human-only before
+the launch. A hunter-killer adds exactly one gun on top of that cap rather than ignoring it: with both
+Aegis hulls firing through the cap, a Rookie pilot that had survived a minute of quiet went from 71 %
+to 0 in five seconds, so the gentlest preset played as the hardest one in the game. `settings.aiDifficulty`
+keeps the host's last choice in `drone-combat-settings-v1` and rides in the `create` payload, so Create
+room opens on the skill used last. A jink removes up to 80 % of a bot's accuracy, which is what makes a
+crossing run pay off: in a solo room (one human, seven bots, so the softened cap) a parked hull dies in
+about 95 s on Rookie, 53 s on Pilot and 36 s on Ace, and a 20 m/s orbit in about 136 / 71 / 43 s. Played
+in the real client at 60 fps — two humans plus six bots, circling at ~20 m/s under the lid — a Pilot
+pilot died at 102 s and an Ace pilot at 51 s, while a Rookie pilot was still flying at 120 s with 35 %
+hull (39 % total loss, of which only 290 hull was AI cannon fire).
 They
 appear through the normal proxy layer, damage the normal health pool, feed the normal kill feed and
 count in the normal standings, so nothing downstream needed a bot branch. Three personalities

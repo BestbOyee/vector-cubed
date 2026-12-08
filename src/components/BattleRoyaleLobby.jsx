@@ -15,7 +15,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { checkRelays } from '../network/relayCheck';
-import { AI_DIFFICULTIES } from '../game/royaleRooms';
+import { AI_DIFFICULTIES, AI_FILL_TARGET, aiGunsPerPilot } from '../game/royaleRooms';
 
 const AI_SKILL_ORDER = ['rookie', 'pilot', 'ace'];
 
@@ -100,6 +100,8 @@ export default function BattleRoyaleLobby({
   airframe,
   authUser,
   battleRoyale,
+  settings,
+  onUpdateSettings,
   onCreate,
   onJoin,
   onLeave,
@@ -131,7 +133,17 @@ export default function BattleRoyaleLobby({
   const error = errorCopy(battleRoyale.error);
   const pilots = room?.players ?? [];
   const aiFill = room?.aiFill !== false;
-  const aiDifficulty = room?.aiDifficulty ?? 'pilot';
+  // The room is authoritative while linked; outside a room the chips show the
+  // skill this host used last, which is what Create room will ask for.
+  const savedAiDifficulty = settings?.aiDifficulty ?? 'pilot';
+  const aiDifficulty = room?.aiDifficulty ?? savedAiDifficulty;
+  const humanCount = pilots.filter((pilot) => !pilot.isBot).length;
+  const botCount = pilots.filter((pilot) => pilot.isBot).length;
+  // The fill is added at launch, so the roster is still human-only here: count
+  // the bots the room *will* create, or the caption promises two guns and the
+  // match hands one.
+  const fillBots = aiFill ? Math.max(botCount, AI_FILL_TARGET - humanCount) : botCount;
+  const aiGuns = aiGunsPerPilot(aiDifficulty, humanCount, fillBots);
   // With AI fill on, one pilot is a valid lobby: the room fills itself to eight.
   const canStart = battleRoyale.isHost && (pilots.length >= 2 || aiFill);
   const mapName = useMemo(() => {
@@ -148,6 +160,7 @@ export default function BattleRoyaleLobby({
       hull: airframe.hull,
       mapId: selectedMap.id,
       arenaRadius: selectedMap.arenaRadius ?? 390,
+      aiDifficulty: savedAiDifficulty,
     });
   };
 
@@ -450,7 +463,11 @@ export default function BattleRoyaleLobby({
 
             <div className="flex items-center justify-between px-0.5 font-mono text-[8px] font-bold uppercase tracking-wider text-slate-600">
               <span>AI skill</span>
-              <span className="text-slate-700">how hard the fill shoots</span>
+              <span className="text-slate-700">
+                {aiFill
+                  ? `${aiGuns} gun${aiGuns === 1 ? '' : 's'} per pilot`
+                  : 'how hard the fill shoots'}
+              </span>
             </div>
 
             <div
@@ -464,7 +481,11 @@ export default function BattleRoyaleLobby({
                   <button
                     key={id}
                     type="button"
-                    onClick={() => battleRoyale.setAiDifficulty?.(id)}
+                    onClick={() => {
+                      battleRoyale.setAiDifficulty?.(id);
+                      // Remembered locally so the next Create room starts here.
+                      onUpdateSettings?.({ aiDifficulty: id });
+                    }}
                     disabled={!battleRoyale.isHost}
                     className={`rounded-lg border px-2 py-2 font-mono text-[8px] font-bold uppercase tracking-wider transition-colors ${
                       active

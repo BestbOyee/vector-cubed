@@ -830,6 +830,8 @@ export default function HomeScreen({
             airframe={equippedAirframe}
             authUser={authUser}
             battleRoyale={battleRoyale}
+            settings={settings}
+            onUpdateSettings={onUpdateSettings}
             onCreate={onBattleRoyaleCreate}
             onJoin={onBattleRoyaleJoin}
             onLeave={onBattleRoyaleLeave}

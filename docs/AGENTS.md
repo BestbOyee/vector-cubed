@@ -727,6 +727,18 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       closing until a slot frees, and a jink now removes up to 80 % of a bot's accuracy instead of
       65 %. Three room sims per case: parked dies in ~48 s (22 dps, was ~18 s / 57 dps), a 120 m orbit
       at 35 m/s in ~63 s (16 dps, was 29 s / 36 dps), the same orbit at 50 m/s in ~128 s (8 dps).
+- [x] AI skill scaled by lobby and remembered (2026-12-08): the fill tops a room up to eight, so a
+      solo pilot was the only human for seven bots to chase while a six-pilot lobby shared two — the
+      same preset was a firing squad in one room and a garnish in the other. `aiGunsPerPilot` drops
+      one gun per pilot past 2.5 bots per human (Pilot 2 → 1, Ace 3 → 2, Rookie stays at 1), the
+      lobby caption prints that effective count from the fill the room *will* create instead of the
+      human-only roster (it promised "2 guns per pilot" and the match handed out one), and the host's
+      choice is kept in `settings.aiDifficulty` and sent with the `create` payload, so Create room
+      opens on the skill used last.
+- [x] Aegis escalation bounded (2026-12-08): both hunter-killers fired through the clearance, so a
+      Rookie pilot who had survived a minute of quiet went 71 % → 0 in five seconds and the gentlest
+      preset played as the hardest (88–89 s to death versus Pilot's 76–84 s in live runs). Hunters
+      now add exactly one gun on top of the preset's cap instead of ignoring it.
 - [x] Story-ordered campaign timeline on Launch: chapter order (Verdant → Canyon → Dust → Flooded →
       Jungle → Arctic → Volcanic → Storm → Cyber → Orbital), act dividers, threat/progress pips. Each
       later arena requires the previous operation at 5/5; DEV and existing own progress bypass the gate.
@@ -785,6 +797,21 @@ broadcast, and the page logged no console errors; the same presets were applied 
 Node guest's five 120-damage `hit` packets took the host 1000 → 400 (HUD 100 → 40 %), and a
 host+guest Chrome pair both lost hull and respawned at 70 %. Not covered: a browser-to-browser laser
 shot (hit registration on the shooter's side) was not replayed.
+
+AI-skill pass 2026-12-08: a solo room harness (one human, seven bots, so the softened cap) gives
+95 s parked / 136 s on a 20 m/s orbit on Rookie, 53 / 71 on Pilot and 36 / 43 on Ace. The same
+presets were then played in the real client at 60 fps — headless Chrome on the Metal backend, since
+swiftshader managed 6 fps — with two humans plus six bots, a scripted pilot circling at ~20 m/s under
+the live lid, and the room's `damage` packets read through a Node guest for attribution: Pilot died
+at 102 s and Ace at 51 s (second drop at 84 s), while Rookie was still flying at the 120 s cap with
+35 % hull, only 290 hull of it lost to AI cannon. Attribution mattered twice: the first runs died at
+88–89 s on every preset because the pilot held 130 m while the lid dropped to 110 m (1584 hull of
+`ceiling` burn against 181 of AI fire), and a Rookie run that lost 71 % → 0 in five seconds turned out
+to be the two Aegis hunters firing through the cap. The lobby now reads `1 gun per pilot` for a solo
+fill and the room applies exactly that; clicking Ace stored `aiDifficulty: "ace"` in
+`drone-combat-settings-v1`, the value survived a reload, and the next room opened on Ace. Build
+passes at 1,556 kB (434 kB gzip). Not covered: humans who shoot back, a full 8-human lobby (no bots,
+so nothing to scale), and any feel judgement from an actual human pilot.
 
 ### Next steps (start here)
 1. **Sky Collapse polish (M).** Add host-side projectile validation, reconnect/room rejoin and
