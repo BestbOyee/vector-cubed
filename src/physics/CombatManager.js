@@ -54,6 +54,9 @@ const BOSS_ENRAGE_AT = 0.5;
 // run while still a threat arrow and is not on the scope yet. Fire range sits
 // just under the player's 115 m assist cone, so anything that can shoot at you
 // can also be locked.
+// Seconds out of contact before an airframe's shield starts regenerating.
+const SHIELD_REGEN_DELAY = 4.0;
+
 const AI_DETECT_RANGE = 200;
 const AI_FIRE_RANGE = 110;
 // A hostile that has closed to fire range keeps attacking until the player is
@@ -786,9 +789,9 @@ export class CombatManager {
     this.tempJamTimer = 0;
     // Player-tunable micro-gimbal cone; settings sets this live in useWorld.
     this.aimAssistRad = AIM_ASSIST_RAD;
-    // Coins earned by side targets (defense turrets); drained by the flight
+    // Scrap earned by side targets (defense turrets); drained by the flight
     // loop so its next grant can pay them with the normal kill payout.
-    this.bountyCoins = 0;
+    this.bountyScrap = 0;
     // Same collision spheres the drone and camera use: a bolt now stops on
     // rocks, trees and buildings instead of flying through them. The shared
     // grid is built once with the world; passing it in avoids a second copy.
@@ -805,6 +808,12 @@ export class CombatManager {
     // the starter baseline every other drone trades against.
     this.playerMaxHealth = options.hull ?? 1000;
     this.playerHealth = this.playerMaxHealth;
+    // Shield layer: absorbs damage before the hull, then refills after a few
+    // seconds out of contact. Hull never regenerates.
+    this.playerMaxShield = Math.max(0, options.shield ?? 0);
+    this.playerShield = this.playerMaxShield;
+    this.shieldRegenRate = Math.max(0, options.shieldRegen ?? 0);
+    this.shieldRegenDelay = 0;
     this.playerWeapon = {
       damage: 20,
       cooldown: 0.16,
@@ -837,6 +846,11 @@ export class CombatManager {
     // the player from enemy targeting, and every shot bumps a counter so a
     // cloak can break the frame the player fires.
     this.playerDamageScale = 1;
+    // Overcharge multiplies the gun's fire rate; Chronos dilates only the
+    // hostiles, so the player keeps full control while they crawl.
+    this.playerFireRateScale = 1;
+    this.enemyTimeScale = 1;
+    this.vortex = null;
     // DEV tools flag. The shell writes it each frame; when true every player
     // damage path below is a no-op (radial hazards, collisions, bolts, zones).
     this.devInvulnerable = Boolean(options.devInvulnerable);
@@ -1190,15 +1204,15 @@ export class CombatManager {
     return this.radarJammed ? Math.min(this.radarJamRange || 40, 40) : 130;
   }
 
-  awardBounty(coins) {
-    this.bountyCoins += Math.max(0, Math.round(coins));
+  awardBounty(scrap) {
+    this.bountyScrap += Math.max(0, Math.round(scrap));
   }
 
   /** Hand the accumulated side-target bounty to the flight loop exactly once. */
-  consumeBountyCoins() {
-    const coins = this.bountyCoins;
-    this.bountyCoins = 0;
-    return coins;
+  consumeBountyScrap() {
+    const scrap = this.bountyScrap;
+    this.bountyScrap = 0;
+    return scrap;
   }
 
   /** Apply a relay-approved Sky Collapse nanite cache to the local airframe. */
@@ -1311,16 +1325,32 @@ export class CombatManager {
     return true;
   }
 
+  /**
+   * Route one hit through the shield layer, then the hull. `pierce` is the
+   * fraction of the hit that skips the shield (Archon's rail passive hook).
+   */
+  damagePlayer(amount, { pierce = 0 } = {}) {
+    if (this.isPlayerDead || amount <= 0) return 0;
+    const scaled = Math.max(1, Math.round(amount * this.playerDamageScale));
+    let remaining = scaled;
+    if (this.playerShield > 0 && pierce < 1) {
+      const shieldShare = Math.round(scaled * (1 - Math.min(1, Math.max(0, pierce))));
+      const absorbed = Math.min(this.playerShield, shieldShare);
+      this.playerShield -= absorbed;
+      remaining = scaled - absorbed;
+    }
+    this.playerHealth = Math.max(0, this.playerHealth - remaining);
+    this.shieldRegenDelay = SHIELD_REGEN_DELAY;
+    return scaled;
+  }
+
   applyHazardDamage(amount, playerYaw, kind = 'hazard') {
     if (this.isPlayerDead || amount <= 0 || this.devInvulnerable) return false;
     if (this.networkControlled) {
       this.onSelfDamage?.(amount, kind);
       return true;
     }
-    this.playerHealth = Math.max(
-      0,
-      this.playerHealth - Math.max(1, Math.round(amount * this.playerDamageScale))
-    );
+    this.damagePlayer(amount);
     this._recordDamage(kind, amount, null, playerYaw);
     if (this.playerHealth <= 0) {
       this.isPlayerDead = true;
@@ -1368,7 +1398,12 @@ export class CombatManager {
     this.pendingDamage = [];
     this.hazardDamageTimer = 0;
     this.tempJamTimer = 0;
-    this.bountyCoins = 0;
+    this.bountyScrap = 0;
+    this.playerShield = this.playerMaxShield;
+    this.shieldRegenDelay = 0;
+    this.vortex = null;
+    this.playerFireRateScale = 1;
+    this.enemyTimeScale = 1;
     this.environment?.reset();
 
     this.ammo = this.magSize;
@@ -1530,6 +1565,32 @@ export class CombatManager {
       1,
       Math.round(Number.isFinite(health) ? health : this.playerMaxHealth * 0.7)
     );
+  }
+
+  /**
+   * Radial pulse: swat every live enemy bolt inside `radius` out of the air.
+   * Returns how many were deflected so the ability can report an effect.
+   */
+  deflectEnemyFire(radius) {
+    const origin = this._playerPosition ?? this.initialPlayerPosition;
+    let deflected = 0;
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      const p = this.projectiles[i];
+      if (!p.isEnemy) continue;
+      if (p.position.distanceTo(origin) > radius) continue;
+      this._spawnShieldRipple(p.position, this.playerShieldColor, PLAYER_SHIELD_SIZE);
+      this._releaseBoltMesh(p);
+      this.projectiles.splice(i, 1);
+      deflected += 1;
+    }
+    return deflected;
+  }
+
+  /** Singularity well: a timed vortex that drags hostiles in, then detonates. */
+  startSingularity({ radius = 30, damage = 400, duration = 2.5 } = {}) {
+    const origin = (this._playerPosition ?? this.initialPlayerPosition).clone();
+    this.vortex = { position: origin, radius, damage, life: duration, total: duration };
+    return this.vortex;
   }
 
   /** EMP Blast: freeze every live hostile inside `radius` for `duration`. */
@@ -1850,7 +1911,7 @@ export class CombatManager {
     });
 
     this._spawnMuzzleFlash(spawnPos, boltVel);
-    this.laserCooldown = this.playerWeapon.cooldown;
+    this.laserCooldown = this.playerWeapon.cooldown / this.playerFireRateScale;
     this.playerShotCount += 1;
     this.ammo = Math.max(0, this.ammo - 1);
     if (this.ammo === 0) this.startReload();
@@ -2693,7 +2754,7 @@ export class CombatManager {
     this._recordDamage('collision', damage, hitDir, playerYaw);
     this.audio?.playImpact(impactSpeed);
 
-    this.playerHealth = Math.max(0, this.playerHealth - Math.max(1, Math.round(damage * this.playerDamageScale)));
+    this.damagePlayer(damage);
     if (this.playerHealth <= 0) {
       this.isPlayerDead = true;
       this.respawnTimer = 3.0;
@@ -2751,6 +2812,18 @@ export class CombatManager {
     if (this.laserCooldown > 0) this.laserCooldown -= delta;
     if (this.secondaryCooldown > 0) this.secondaryCooldown -= delta;
     if (this.activeReloadFlash > 0) this.activeReloadFlash = Math.max(0, this.activeReloadFlash - delta);
+
+    // Shield regen waits out a short contact window, then refills toward max.
+    if (this.playerMaxShield > 0 && this.playerShield < this.playerMaxShield) {
+      if (this.shieldRegenDelay > 0) {
+        this.shieldRegenDelay = Math.max(0, this.shieldRegenDelay - delta);
+      } else if (this.shieldRegenRate > 0) {
+        this.playerShield = Math.min(
+          this.playerMaxShield,
+          this.playerShield + this.shieldRegenRate * delta
+        );
+      }
+    }
 
     if (this.isReloading) {
       this.reloadTimer = Math.max(0, this.reloadTimer - delta);
@@ -2844,7 +2917,7 @@ export class CombatManager {
         } else if (hit.kind === 'player') {
           playerHitRegistered = true;
           if (!this.devInvulnerable) {
-            this.playerHealth = Math.max(0, this.playerHealth - Math.max(1, Math.round(p.damage * this.playerDamageScale)));
+            this.damagePlayer(p.damage);
 
             const hitDir = p.source
               ? new THREE.Vector3().subVectors(p.source, playerPhysics.position)
@@ -2956,7 +3029,7 @@ export class CombatManager {
           if (!this.devInvulnerable && this.networkControlled) {
             this.onSelfDamage?.(10, 'hazard');
           } else if (!this.devInvulnerable) {
-            this.playerHealth = Math.max(0, this.playerHealth - Math.max(1, Math.round(10 * this.playerDamageScale)));
+            this.damagePlayer(10);
 
             // Hazards damage from below the drone: no horizontal direction.
             this._recordDamage('hazard', 10, null, playerPhysics.rotation.y);
@@ -2975,7 +3048,33 @@ export class CombatManager {
       }
     }
 
-    // 3. Enemy AI
+    // 3. Singularity well: drag live hostiles toward the core, then detonate.
+    if (this.vortex) {
+      const vortex = this.vortex;
+      vortex.life -= delta;
+      for (const enemy of this.enemies) {
+        if (enemy.isDead || enemy.isRemote) continue;
+        const toCore = vortex.position.clone().sub(enemy.position);
+        const distance = toCore.length();
+        if (distance > vortex.radius || distance < 1e-4) continue;
+        const pull = Math.min(distance, (10 + distance * 0.38) * delta);
+        enemy.position.addScaledVector(toCore.divideScalar(distance), pull);
+        enemy.mesh.position.copy(enemy.position);
+      }
+      if (vortex.life <= 0) {
+        for (const enemy of [...this.enemies]) {
+          if (enemy.isDead || enemy.isRemote) continue;
+          if (enemy.position.distanceTo(vortex.position) > vortex.radius * 1.15) continue;
+          this.damageEnemy(enemy, vortex.damage, 'singularity');
+        }
+        this.spawnExplosion(vortex.position);
+        this.vortex = null;
+      }
+    }
+
+    // 4. Enemy AI. Chronos dilates this delta only, so hostile rotors and
+    // guns crawl while the player's own frame keeps full authority.
+    const enemyDelta = delta * this.enemyTimeScale;
     for (const enemy of this.enemies) {
       if (enemy.isRemote) {
         enemy.mesh.position.copy(enemy.position);
@@ -3026,12 +3125,12 @@ export class CombatManager {
 
       // Bosses orbit instead of body-checking the player, and fire in volleys.
       if (enemy.isBoss) {
-        this._updateBoss(enemy, playerPhysics, delta);
+        this._updateBoss(enemy, playerPhysics, enemyDelta);
         enemy.mesh.position.copy(enemy.position);
         continue;
       }
 
-      this._updateEnemyAI(enemy, playerPhysics, delta);
+      this._updateEnemyAI(enemy, playerPhysics, enemyDelta);
       enemy.mesh.position.copy(enemy.position);
     }
 
@@ -3092,6 +3191,8 @@ export class CombatManager {
       if (this.respawnTimer <= 0) {
         this.isPlayerDead = false;
         this.playerHealth = this.playerMaxHealth;
+        this.playerShield = this.playerMaxShield;
+        this.shieldRegenDelay = 0;
         this.ammo = this.magSize;
         this.isReloading = false;
         this.reloadTimer = 0;

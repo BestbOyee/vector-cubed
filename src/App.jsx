@@ -76,11 +76,11 @@ export default function App() {
           timeScale={shell.devTimeScale}
           onToggleInvulnerable={shell.handleDevToggleInvulnerable}
           onTimeScale={shell.handleDevTimeScale}
-          onTopUpCoins={shell.handleDevTopUp}
+          onTopUpScrap={shell.handleDevTopUp}
           onSkipWave={shell.handleDevSkipWave}
           onSpawnBoss={shell.handleDevSpawnBoss}
           canControlMission={inSession}
-          coins={shell.profile.coins}
+          scrap={shell.profile.scrap}
         />
       )}
 

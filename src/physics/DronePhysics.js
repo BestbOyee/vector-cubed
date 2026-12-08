@@ -77,6 +77,15 @@ export class DronePhysics {
     this.boostReady = false;
   }
 
+  /** Refund a fraction of an ongoing boost recharge (Tempest's kill passive). */
+  refundBoost(fraction = 0.3) {
+    if (this.boostCooldown <= 0) return;
+    this.boostCooldown = Math.max(0, this.boostCooldown - this.boostRecharge * fraction);
+    this.boostGauge = 1 - this.boostCooldown / this.boostRecharge;
+    this.boostReady = this.boostCooldown <= 0;
+    if (this.boostReady) this.boostGauge = 1;
+  }
+
   setDroneProfile(profile) {
     this.profile = profile;
     this.mass = profile.mass;

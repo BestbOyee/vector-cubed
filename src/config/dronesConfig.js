@@ -1,150 +1,133 @@
 /**
- * Airframes available in the shop.
+ * Engine adapter for the airframe roster in `game/airframes.js`.
  *
- * Two groups of fields live here:
- * - flight model (`mass`, `maxThrust`, `dragCoeff`, `agility`, `rotorCount`),
- *   consumed by `DronePhysics` and the procedural mesh builder;
- * - game layer (`price`, `hull`, `weapon`, `bars`), consumed by the shop UI,
- *   `CombatManager` and the home screen.
+ * The roster is the design sheet: hull, shields, cruise/boost speed, agility
+ * and weapon cadence. This module turns one entry into the flat object that
+ * `DronePhysics`, `CombatManager` and the shop UI consume.
  *
- * `hull` is absolute health, `weapon` is the player bolt: damage per hit,
- * cooldown in seconds and bolt speed in m/s. The starter is the baseline the
- * others trade against — light frames fire faster, heavy frames hit harder.
+ * Unit anchors (both chosen so the starter flies exactly like the retired
+ * generic quadcopter, which every map and enemy is tuned against):
+ * - speed: 1 design m/s = 0.6 engine m/s (38 -> 22.8 m/s terminal cruise)
+ * - damage: engine bolts carry 30 % of the sheet's per-shot damage, keeping
+ *   time-to-kill in the band the enemy hulls were balanced for.
+ * - agility: 1 design point = 0.0158 engine units (95 -> 1.5)
+ *
+ * Thrust is derived from the cruise target: terminal speed is
+ * `sqrt(maxThrust * 3 / dragCoeff)`, so `maxThrust = drag * cruise^2 / 3`.
+ * Mass mostly sets inertia; heavy frames get a low thrust-to-mass ratio on
+ * purpose.
  */
-export const DRONES = [
-  {
-    id: 'quad-standard',
-    name: 'X-Ray Quadcopter',
-    tier: 'STARTER',
-    role: 'Balanced',
-    description: 'Standard agile quadrotor. Balanced speed and stability, twin light guns.',
-    price: 0,
-    mass: 1.2,
-    maxThrust: 25.0,
-    dragCoeff: 0.15,
-    agility: 1.5,
-    color: '#06b6d4',
-    rotorCount: 4,
-    hull: 1000,
-    weapon: { name: 'Twin LMG', damage: 20, cooldown: 0.16, speed: 135, magSize: 24, reloadTime: 2.0 },
-    // Secondary hardpoint ids from `game/secondaryWeapons.js`; each airframe
-    // gets a different pair, and CombatManager only exposes these modes.
-    secondary: ['micro', 'flak'],
-    ability: { id: 'boost', name: 'Speed Boost', description: '+50% thrust for 4 s', cooldown: 12, duration: 4, thrust: 1.5 },
-  },
-  {
-    id: 'nano-speed',
-    name: 'Vector Nano Racer',
-    tier: 'STARTER',
-    role: 'Interceptor',
-    description: 'Ultra-light frame with rapid energy blasters. Fast, fragile, hard to hit.',
-    price: 500,
-    mass: 0.4,
-    maxThrust: 12.0,
-    dragCoeff: 0.08,
-    agility: 2.5,
-    color: '#ec4899',
-    rotorCount: 4,
-    hull: 700,
-    weapon: { name: 'Rapid Blasters', damage: 12, cooldown: 0.085, speed: 150, magSize: 30, reloadTime: 1.7 },
-    secondary: ['swarm', 'flak'],
-    ability: { id: 'dash', name: 'Evasive Roll', description: 'Burst dash in the current direction', cooldown: 7, duration: 0.35, impulse: 24 },
-  },
-  {
-    id: 'hex-heavy',
-    name: 'Titan Hexacopter',
-    tier: 'MID',
-    role: 'Gunship',
-    description: 'Heavier multi-rotor built for payload. Slow, but the autocannon bites.',
-    price: 1200,
-    mass: 2.8,
-    maxThrust: 52.0,
-    dragCoeff: 0.25,
-    agility: 1.0,
-    color: '#3b82f6',
-    rotorCount: 6,
-    hull: 1400,
-    weapon: { name: 'Heavy Autocannon', damage: 34, cooldown: 0.28, speed: 120, magSize: 16, reloadTime: 2.4 },
-    secondary: ['torpedo', 'flak'],
-    ability: { id: 'shield', name: 'Energy Shield', description: '80% damage reduction for 4 s', cooldown: 16, duration: 4, scale: 0.2 },
-  },
-  {
-    id: 'stealth',
-    name: 'Nightjar Stealth',
-    tier: 'MID',
-    role: 'Strike',
-    description: 'Dark composite airframe with plasma bursts. Hit hard, leave before they turn.',
-    price: 2400,
-    mass: 1.0,
-    maxThrust: 31.0,
-    dragCoeff: 0.11,
-    agility: 1.9,
-    color: '#7c3aed',
-    rotorCount: 4,
-    hull: 900,
-    weapon: { name: 'Plasma Burst', damage: 26, cooldown: 0.2, speed: 145, magSize: 18, reloadTime: 2.1 },
-    secondary: ['micro', 'emp'],
-    ability: { id: 'cloak', name: 'Cloaking Field', description: 'Invisible to hostiles for 4 s, breaks on firing', cooldown: 18, duration: 4 },
-  },
-  {
-    id: 'octo-heavy',
-    name: 'Goliath Octocopter',
-    tier: 'HEAVY',
-    role: 'Brawler',
-    description: 'Massive industrial lifter with redundant propulsion and dual heavy guns.',
-    price: 3200,
-    mass: 4.5,
-    maxThrust: 85.0,
-    dragCoeff: 0.35,
-    agility: 0.7,
-    color: '#eab308',
-    rotorCount: 8,
-    hull: 1800,
-    weapon: { name: 'Dual Heavy Guns', damage: 40, cooldown: 0.32, speed: 125, magSize: 12, reloadTime: 2.8 },
-    secondary: ['flak', 'emp'],
-    ability: { id: 'repair', name: 'Emergency Repair', description: 'Restore 30% hull', cooldown: 30, duration: 0, heal: 0.3 },
-  },
-  {
-    id: 'emp-disruptor',
-    name: 'Disruptor EMP',
-    tier: 'HEAVY',
-    role: 'Support',
-    description: 'Shielded command frame with a shock ray: low damage, relentless rate of fire.',
-    price: 4500,
-    mass: 2.2,
-    maxThrust: 44.0,
-    dragCoeff: 0.22,
-    agility: 1.1,
-    color: '#22d3ee',
-    rotorCount: 6,
-    hull: 1200,
-    weapon: { name: 'Shock Ray', damage: 14, cooldown: 0.075, speed: 160, magSize: 32, reloadTime: 2.2 },
-    secondary: ['swarm', 'emp'],
-    ability: { id: 'emp', name: 'EMP Blast', description: 'Stun hostiles within 55 m for 3 s', cooldown: 20, duration: 3, radius: 55 },
-  },
-];
+import { AIRFRAMES, AIRFRAME_ORDER, STARTER_AIRFRAME_ID, airframeById } from '../game/airframes';
+
+const SPEED_SCALE = 0.6;
+const DAMAGE_SCALE = 0.3;
+const AGILITY_SCALE = 0.0158;
+
+// Drag + mass per chassis (engine tuning, not design-sheet values).
+const FLIGHT = {
+  VAGRANT: { mass: 1.2, dragCoeff: 0.15 },
+  TEMPEST: { mass: 1.7, dragCoeff: 0.17 },
+  TALON: { mass: 0.7, dragCoeff: 0.055 },
+  IRONCLAD: { mass: 3.4, dragCoeff: 0.5 },
+  NIGHTSHADE: { mass: 1.1, dragCoeff: 0.11 },
+  ARCHON: { mass: 1.0, dragCoeff: 0.14 },
+  ASCENDANT: { mass: 1.5, dragCoeff: 0.12 },
+};
+
+// Bolt muzzle speeds. Rail and beams travel faster than the frame; the flak
+// shotgun is deliberately slower so close range is where it shines.
+const MUZZLE_SPEED = {
+  VAGRANT: 140,
+  TEMPEST: 120,
+  TALON: 160,
+  IRONCLAD: 125,
+  NIGHTSHADE: 155,
+  ARCHON: 230,
+  ASCENDANT: 200,
+};
+
+const CHAPTER_TIER = (order) => {
+  if (!order) return 'STARTER';
+  if (order <= 3) return 'ACT I';
+  if (order <= 6) return 'ACT II';
+  return 'ACT III';
+};
+
+function opOrder(op) {
+  const order = Number(String(op ?? '').replace(/[^0-9]/g, ''));
+  return Number.isFinite(order) && order > 0 ? order : 0;
+}
+
+function toEngineAirframe(frame) {
+  const flight = FLIGHT[frame.id];
+  const cruise = frame.stats.cruiseSpeed * SPEED_SCALE;
+  const maxThrust =
+    Math.round(((flight.dragCoeff * cruise * cruise) / 3) * 100) / 100;
+
+  return {
+    id: frame.id,
+    name: frame.name,
+    class: frame.class,
+    tier: CHAPTER_TIER(opOrder(frame.requiredOp)),
+    role: frame.class,
+    description: frame.description,
+    color: frame.color,
+    rotorCount: frame.rotorCount,
+
+    // Economy + unlock gate, read by the shop and `profile.buyDrone`.
+    cost: frame.cost,
+    requiredOp: frame.requiredOp,
+    unlockedByDefault: frame.unlockedByDefault,
+
+    // Flight model.
+    mass: flight.mass,
+    maxThrust,
+    dragCoeff: flight.dragCoeff,
+    agility: Math.round(frame.stats.agility * AGILITY_SCALE * 1000) / 1000,
+
+    // Survivability. Shields regenerate out of combat; hull does not.
+    hull: frame.stats.hull,
+    shield: frame.stats.shields,
+    shieldRegen: frame.stats.shieldRegen,
+
+    weapon: {
+      name: frame.primary.name,
+      damage: Math.max(1, Math.round(frame.primary.damage * DAMAGE_SCALE)),
+      cooldown: Math.round((60 / frame.primary.rpm) * 1000) / 1000,
+      speed: MUZZLE_SPEED[frame.id],
+      magSize: frame.primary.magSize,
+      reloadTime: frame.primary.reloadTime,
+    },
+    secondary: [frame.secondary.id],
+    ability: { ...frame.ability },
+    passive: frame.passive ?? null,
+  };
+}
+
+export const DRONES = AIRFRAME_ORDER.map((id) => toEngineAirframe(AIRFRAMES[id]));
 
 export const DRONE_BY_ID = Object.fromEntries(DRONES.map((drone) => [drone.id, drone]));
 
-export const STARTING_DRONE_ID = 'quad-standard';
+export const STARTING_DRONE_ID = STARTER_AIRFRAME_ID;
+
+export { airframeById };
+
+function statPercent(value, reference) {
+  return Math.round(Math.min(1, Math.max(0, value / reference)) * 100);
+}
 
 // Every stat bar is normalized against one shared reference so the loadout
-// cards, deploy summary and garage preview draw comparable bars. Without this
-// the shop mixed raw point values with reference values and only the first bar
-// filled. `applyUpgrades` output can be passed in unchanged.
-const REFERENCE_TOP_SPEED = 30;
-const REFERENCE_HULL = 1800;
-const REFERENCE_DAMAGE = 40;
+// cards, deploy summary and garage preview draw comparable bars.
+const REFERENCE_TOP_SPEED = 32;
+const REFERENCE_SURVIVABILITY = 3600;
+const REFERENCE_DAMAGE = 50;
 const REFERENCE_AGILITY = 2.5;
-
-const statPercent = (value, reference) =>
-  Math.round(Math.min(1, Math.max(0, value / reference)) * 100);
 
 export function getAirframeBars(drone) {
   const topSpeed = Math.sqrt((drone.maxThrust * 3.0) / drone.dragCoeff);
   return {
     speed: statPercent(topSpeed, REFERENCE_TOP_SPEED),
-    armor: statPercent(drone.hull, REFERENCE_HULL),
+    armor: statPercent(drone.hull + (drone.shield ?? 0), REFERENCE_SURVIVABILITY),
     firepower: statPercent(drone.weapon.damage, REFERENCE_DAMAGE),
     agility: statPercent(drone.agility, REFERENCE_AGILITY),
   };

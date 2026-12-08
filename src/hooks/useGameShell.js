@@ -21,7 +21,7 @@ import { applyUpgrades, equippedSkin } from '../game/upgrades';
 import { isMapUnlocked, mapUnlockRequirement } from '../game/campaignTimeline';
 import {
   createDevProfile,
-  DEV_COINS,
+  DEV_SCRAP,
   isDevCredentials,
   isDevSession,
   setDevSession,
@@ -76,13 +76,13 @@ const APP_TRANSITIONS = Object.freeze({
 // collision; verdant is the park-style default.
 const DEFAULT_ARENA_ID = 'verdant';
 
-// Registration asks before a guest's coins/campaign progress is replaced by a
+// Registration asks before a guest's Scrap/campaign progress is replaced by a
 // starter cloud save. Cosmetic-only changes count too, so a bought paint job
 // is never silently discarded.
 function hasLocalProgress(profile) {
   return Boolean(
     profile &&
-      (profile.coins > 0 ||
+      (profile.scrap > 0 ||
         profile.stats?.kills > 0 ||
         profile.stats?.runs > 0 ||
         profile.stats?.cleared > 0 ||
@@ -190,6 +190,8 @@ export function useGameShell() {
   const [combatState, setCombatState] = useState({
     health: 1000,
     maxHealth: 1000,
+    shield: 0,
+    maxShield: 0,
     kills: 0,
     score: 0,
     isDead: false,
@@ -397,9 +399,9 @@ export function useGameShell() {
     if (!devMode) return;
     grant({
       ...profileRef.current,
-      coins: Math.max(profileRef.current.coins, DEV_COINS),
+      scrap: Math.max(profileRef.current.scrap, DEV_SCRAP),
     });
-    setToast('DEV: coins topped up');
+    setToast('DEV: Scrap topped up');
   };
   const handleDevSkipWave = () => {
     if (!devMode) return;
@@ -560,6 +562,8 @@ export function useGameShell() {
       ...prev,
       health: airframe.hull,
       maxHealth: airframe.hull,
+      shield: airframe.shield ?? 0,
+      maxShield: airframe.shield ?? 0,
       kills: 0,
       score: 0,
       isDead: false,
@@ -713,7 +717,7 @@ export function useGameShell() {
     const titles = titleUnlocked ? [...knownTitles, titleUnlocked] : knownTitles;
     const nextProfile = {
       ...profileRef.current,
-      coins: profileRef.current.coins + reward,
+      scrap: profileRef.current.scrap + reward,
       titles,
       title: titleUnlocked ?? profileRef.current.title ?? '',
       stats: {

@@ -147,7 +147,7 @@ export function useFlightLoop({
 
         // Campaign state lives for the lifetime of this world: the run is
         // created when a level is launched from the home screen. Kills and
-        // deaths are edge-detected here so a level never re-awards coins.
+        // deaths are edge-detected here so a level never re-awards Scrap.
         let campaignRun = null;
         let campaignHud = null;
         // Narrative runs with the mission: one director per campaign level, and
@@ -561,8 +561,8 @@ export function useFlightLoop({
       // Kills pay out on the frame they happen; campaign pays more per hull the
       // deeper the level, endless stays flat. Defense-turret bounties arrive
       // through the same grant so the balance updates in one commit.
-      const bountyCoins = combatManager.consumeBountyCoins();
-      if (combatManager.kills > lastKills || bountyCoins > 0) {
+      const bountyScrap = combatManager.consumeBountyScrap();
+      if (combatManager.kills > lastKills || bountyScrap > 0) {
         const gained = combatManager.kills - lastKills;
         lastKills = combatManager.kills;
         let nextProfile = profileRef.current;
@@ -573,8 +573,8 @@ export function useFlightLoop({
             modeRef.current === 'campaign' ? 20 + campaignLevelRef.current * 10 : 20
           );
         }
-        if (bountyCoins > 0) {
-          nextProfile = { ...nextProfile, coins: nextProfile.coins + bountyCoins };
+        if (bountyScrap > 0) {
+          nextProfile = { ...nextProfile, scrap: nextProfile.scrap + bountyScrap };
         }
         grant(nextProfile);
       }
@@ -1125,6 +1125,8 @@ export function useFlightLoop({
         setCombatState({
           health: combatManager.playerHealth,
           maxHealth: combatManager.playerMaxHealth,
+          shield: combatManager.playerShield,
+          maxShield: combatManager.playerMaxShield,
           kills: combatManager.kills,
           score: combatManager.score,
           isDead: combatManager.isPlayerDead,

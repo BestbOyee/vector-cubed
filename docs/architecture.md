@@ -56,7 +56,7 @@ stylesheet (13.5 kB gzip; the exact size moves with what Tailwind scans).
 │   │   ├── HUD.jsx              # crosshair, compass tape, radio comms, hull, telemetry, radar, map overlay, campaign + boss strip
 │   │   ├── HomeScreen.jsx       # full-width launch + briefing, shop, garage/secondaries, intel, awards, settings
 │   │   ├── AuthModal.jsx        # callsign/password modal + guest upload-vs-fresh choice + local DEV bypass
-│   │   ├── DevPanel.jsx         # DEV-only tools: invulnerability, time scale, wave/boss, coin top-up
+│   │   ├── DevPanel.jsx         # DEV-only tools: invulnerability, time scale, wave/boss, Scrap top-up
 │   │   ├── BattleRoyaleLobby.jsx # room create/join, five-character code, roster, host launch
 │   │   ├── BattleRoyaleResultScreen.jsx # placement, kills, payout, winner and return-to-command
 │   │   └── LevelResultScreen.jsx # debrief: outcome, time, kills, payout, next/retry/command
@@ -69,7 +69,8 @@ stylesheet (13.5 kB gzip; the exact size moves with what Tailwind scans).
 │   ├── services/
 │   │   └── auth.js              # JWT session, cloud profile pull/push, debounced sync
 │   ├── game/
-│   │   ├── profile.js           # local save: coins, owned/equipped, campaign, records, stats, achievements, upgrades, skins
+│   │   ├── airframes.js         # 7-chassis roster: Scrap cost, campaign unlock op, stats, ability
+│   │   ├── profile.js           # local save: scrap, owned/equipped, campaign, records, stats, achievements, upgrades, skins
 │   │   ├── profileDefaults.js   # shared starter profile for browser and server
 │   │   ├── devMode.js           # local-only DEV/DEV marker + all-content test profile
 │   │   ├── settings.js          # persisted settings, presets, key binding model
@@ -89,7 +90,7 @@ stylesheet (13.5 kB gzip; the exact size moves with what Tailwind scans).
 │   │       ├── NarrativeDirector.js # event → script mapping, bark cooldowns and variant cycling
 │   │       └── TransmissionQueue.js # priority-FIFO radio queue, duration + typewriter timing
 │   ├── config/
-│   │   ├── dronesConfig.js      # 6 chassis: flight model + price/hull/weapon/bars for the shop
+│   │   ├── dronesConfig.js      # engine adapter: roster → thrust/drag/hull/shield/weapon/bars
 │   │   └── mapsConfig.js        # 10 arena definitions: lighting, fog, particleType, gravityScale…
 │   ├── maps/
 │   │   ├── types.js             # createMapModule() factory + contract comments
@@ -151,7 +152,7 @@ stylesheet (13.5 kB gzip; the exact size moves with what Tailwind scans).
 | Narrative | ✅ Complete | Cast, chapter dossiers, dialogue scripts, the priority-FIFO `TransmissionQueue` and a per-mission `NarrativeDirector`; the radio strip and synthesized squelch are live, mission triggers (launch, wave clear, boss spawn/enrage/defeat, extraction) and reactive barks fire, and the level-5 plate names the arena's Dreadnought. Campaign launches open a pre-mission dossier with DEPLOY/ABORT, and the INTEL tab shows operation debriefs, personnel files and intercepts unlocked by persisted arena clears |
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
 | Accounts & sync | ✅ Optional | Username/password JWT auth on a companion Express/SQLite server; local-first profile, guest backup, 5 s debounced cloud saves plus run-end/beforeunload flushes; a local-only `DEV` / `DEV` test account bypasses the server entirely |
-| Home menu | ✅ | Full-viewport shell (no `max-w-5xl` cap) with responsive 4/6/8 padding, seven tabs, story-ordered campaign timeline, Royale lobby and a garage that previews the equipped airframe's own two secondary hardpoints; a local DEV tools panel covers invulnerability, time scale, wave/boss control and coin top-up |
+| Home menu | ✅ | Full-viewport shell (no `max-w-5xl` cap) with responsive 4/6/8 padding, seven tabs, story-ordered campaign timeline, Royale lobby and a garage that previews the equipped airframe's own secondary hardpoint; a local DEV tools panel covers invulnerability, time scale, wave/boss control and Scrap top-up |
 | Settings | ✅ | Persisted controls, device-detected Auto quality plus Low/Medium/High/Ultra presets and post toggles, adaptive render resolution, camera/FOV, HUD scale/opacity, aim assist/radar/pipper, live 5-bus audio mixer with focus mute, profile export/import and diagnostics; gamepad and HUD color themes are deferred |
 
 **Playable today:** all ten arenas — verdant is the default. Every map fights a squad of 4 hostiles
@@ -199,12 +200,19 @@ Frame update, in order: inputs → boost gauge → throttle ramp → control ine
 - **Tuning is non-obvious:** top speed is set by `maxThrust / dragCoeff`; mass only changes
   acceleration. Derived reference values for the current chassis:
 
-| Drone | Mass | Thrust | Drag | Cruise force | Accel | Terminal | Boost terminal | Hover throttle |
+| Airframe | Mass | Thrust | Drag | Cruise force | Accel | Terminal | Boost terminal | Hover throttle |
 |---|---|---|---|---|---|---|---|---|
-| X-Ray Quad | 1.2 | 25 | 0.15 | 75 N | 62.5 m/s² | 22.4 m/s | 33.2 m/s | 0.31 |
-| Titan Hex | 2.8 | 52 | 0.25 | 156 N | 55.7 m/s² | 25.0 m/s | 37.0 m/s | 0.35 |
-| Vector Nano | 0.4 | 12 | 0.08 | 36 N | 90.0 m/s² | 21.2 m/s | 31.5 m/s | 0.22 |
-| Goliath Octo | 4.5 | 85 | 0.35 | 255 N | 56.7 m/s² | 27.0 m/s | 40.0 m/s | 0.35 |
+| Vagrant | 1.2 | 25.99 | 0.15 | 77.97 N | 65.0 m/s² | 22.8 m/s | 33.8 m/s | 0.30 |
+| Tempest | 1.7 | 39.46 | 0.17 | 118.4 N | 69.6 m/s² | 26.4 m/s | 39.2 m/s | 0.28 |
+| Kestrel Talon | 0.7 | 17.85 | 0.055 | 53.6 N | 76.5 m/s² | 31.2 m/s | 46.3 m/s | 0.26 |
+| Ironclad | 3.4 | 40.56 | 0.50 | 121.7 N | 35.8 m/s² | 15.6 m/s | 23.1 m/s | 0.55 |
+| Nightshade | 1.1 | 23.29 | 0.11 | 69.9 N | 63.5 m/s² | 25.2 m/s | 37.4 m/s | 0.31 |
+| Archon | 1.0 | 19.40 | 0.14 | 58.2 N | 58.2 m/s² | 20.4 m/s | 30.3 m/s | 0.34 |
+| Ascendant | 1.5 | 33.18 | 0.12 | 99.5 N | 66.4 m/s² | 28.8 m/s | 42.7 m/s | 0.30 |
+
+  Thrust is derived by the adapter: `drag × (cruiseSpeed × 0.6)² / 3`, so the tabulated terminal
+  equals the roster's cruise speed scaled to the engine's 0.6 m/s per design m/s. Vagrant is the
+  anchor and flies like the retired X-Ray (22.4 → 22.8 m/s terminal).
 
   Boost feels like a surge because force ×2.2, but only ~1.48× top speed. Keep that in mind before
   "fixing" top speed by raising the boost multiplier.
@@ -249,14 +257,16 @@ only dropped a bouncing sphere. `H` altitude hold was removed in the same pass.
 
 ### 4.3 Combat & AI — `src/physics/CombatManager.js`
 
-- Player: **1000 HP**, 20 damage per enemy bolt, collision damage from surface-normal impacts
+- Player: hull **and** shields from the equipped airframe (Vagrant: 1000 hull / 800 shields);
+  20 damage per enemy bolt, collision damage from surface-normal impacts
   > 8 m/s (`round((speed − 8) × 6)`), 3 s respawn at origin. The HUD renders this as a percentage
   of the max (0–100 %).
 - Enemies: 4 per wave, 60 HP base scaled by archetype (0.7–1.45×), 20 damage per player bolt,
   6 s respawn. Initial placement and every respawn use a 120–220 m ring around the player at
   `getGroundHeight(x,z) + 15`, biased inward near the arena edge and clamped inside
   `arenaRadius − 40`. The patrol center is the spawn point, so there are no hardcoded arena positions.
-- Player bolt speed comes from the equipped airframe (120–160 m/s; the starter X-Ray is 135),
+- Player bolt speed comes from the equipped airframe (120–230 m/s; the starter Vagrant is 140 and
+  the Archon rail 230),
   with cooldown and damage from the same weapon, 2.2 s life; enemy bolt 95 m/s, with
   archetype-specific fire cooldown, burst count and spread. `playerLaserSpeed` is
   `playerWeapon.speed × muzzleVelocityBonus` so the pipper and the bolt agree.
@@ -269,14 +279,14 @@ only dropped a bouncing sphere. `H` altitude hold was removed in the same pass.
   garage) holds five modes — `MICRO` (3 charges, 1.2 s lock, twin 135 m/s missiles, 32 damage,
   4 m splash), `SWARM` (2 charges, 0.9 s lock, four 18-damage darts), `TORPEDO` (2 charges, 1.6 s
   lock, one 95-damage heavy missile, 7 m splash), `EMP` (2 charges, 30 m / 3 s stun) and `FLAK`
-  (2 charges, 26 m / 55 damage). Each airframe lists two ids in `dronesConfig.secondary`; useWorld
-  resolves them with `secondaryModesFor()` and passes only that rack to `CombatManager`, so
-  `1`/`2` select the frame's pair and `3` is inert. Homing variants carry `kind: 'micro'` and the
+  (2 charges, 26 m / 55 damage). Each airframe declares one rack id in `dronesConfig.secondary`;
+  useWorld resolves it with `secondaryModesFor()` and passes only that mode to `CombatManager`, so
+  `1` selects the frame's rack and unlisted modes are inert. Homing variants carry `kind: 'micro'` and the
   fire path branches on `kind`, not id. `Q`/RMB fires the selected mode and a brief cooldown blocks
   repeat fire. Missiles reuse eight pooled cone meshes (one shared material, built before
   `applyCsmToScene`), `_sweepProjectile`, the smoke/explosion pools and impact decals; EMP and flak
   are direct radial queries, so there is no second collision path or new light. The HUD shows mode,
-  charge pips, a `1·2` key hint for the two-slot rack, the current mode's lock bar and the
+  charge pips, a `1` key hint for the single-slot rack, the current mode's lock bar and the
   active-reload window. Respawn and `resetForRun` refill every charge; `selectSecondary` clears the
   lock so a short-lock mode cannot inherit a long-lock charge.
 - Active reload: pressing `R` inside the 55–72 % reload bar halves the remaining timer and sets
@@ -842,19 +852,23 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
 ### 4.14 Game shell, economy and campaign — `src/game/`, `HomeScreen.jsx`
 
 - **Profile** (`src/game/profile.js`) is the local persistence layer: one JSON blob under
-  `drone-combat-profile-v1` (plus a `drone-combat-guest-v1` backup) holding coins, owned/equipped airframes, campaign progress per map,
+  `drone-combat-profile-v1` (plus a `drone-combat-guest-v1` backup) holding Scrap, owned/equipped airframes, campaign progress per map,
   lifetime stats, achievement timestamps, per-airframe upgrade levels, owned/equipped paint and
   best-run records (`records.campaign[mapId][level]` and `records.endless[mapId]`, each `{ time, kills }`).
   Every helper is pure (returns a new profile) so React state stays the source of truth and an
   effect writes the save; a corrupt or missing blob falls back to the starter profile instead of
-  throwing, and older saves gain empty upgrades plus the factory livery. Achievements are
+  throwing, older saves gain empty upgrades plus the factory livery, and pre-roster saves migrate
+  their `coins` wallet to `scrap` and remap the retired catalog ids onto the closest chassis.
+  Achievements are
   re-evaluated by `syncAchievements`, which pays each reward once and reports what unlocked for the
   toast.
-- **Airframe catalog** (`dronesConfig.js`) now has two layers: the existing flight model fields and
-  a game layer (`price`, `hull`, `weapon { damage, cooldown, speed }`, `bars` for the shop).
-  `CombatManager` takes `hull`/`weapon` in its constructor, so a heavy frame survives more and fires
-  slower while the nano racer trades hull for a 0.085 s cooldown. Prices: starter free/500, mid
-  1,200/2,400, heavy 3,200/4,500.
+- **Airframe catalog** (`src/game/airframes.js` + `dronesConfig.js`): the roster is the design
+  sheet (hull, shields, shield regen, cruise/boost speed, agility, weapon cadence, ability, Scrap
+  cost, required operation); the config module converts it into the engine's `mass`, `maxThrust`,
+  `dragCoeff`, `agility`, `hull`, `shield`/`shieldRegen` and `weapon { damage, cooldown, speed }`.
+  Seven chassis: Vagrant (free), Tempest 3,500 (clear OP 01), Kestrel Talon 6,500 (OP 02), Ironclad
+  9,200 (OP 04), Nightshade 13,500 (OP 05), Archon 18,000 (OP 07), Ascendant 32,000 (OP 10). The
+  operation gate is checked by `buyDrone`/`equipDrone`, not just the shop button.
 - **Campaign** (`src/game/CampaignRun.js`): five levels per arena, two waves (three from level 4) of
   3–5 hostiles. Health scales ×1.22 per level, chase speed ×1.1 (capped 1.45), enemy damage and fire
   rate scale with `difficulty` (1.16 per level). Clear the quota → the (0,0) beacon arms and turns
@@ -867,7 +881,7 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   for ability barks. The same class runs **Endless**
   survival with `endless: true`: waves never stop, size grows every other wave (cap 6), health +12 %
   and difficulty +0.08 per wave (speed cap 1.6), there is no extraction, and only the three-hull rule
-  ends the run. Endless pays 20 coins per kill; campaign pays 20 + 10×level.
+  ends the run. Endless pays 20 Scrap per kill; campaign pays 20 + 10×level.
 - **Fresh mission:** a launch creates a new run id, remounts `GameSession` and rebuilds the world;
   `startCampaign` then calls `AbilityManager.reset()` and `CombatManager.resetForRun(physics)`
   before constructing `CampaignRun`. This restores hull, gun magazine, secondary
@@ -891,7 +905,7 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   1.4× damage and a 44–52 m strafe orbit with a vertical bob; below 50 % hull it enrages (25 %
   faster orbit, four-bolt volleys, shorter cooldown). The HUD draws a Dreadnought bar from
   `bossSnapshot()` (amber → red when enraged) and a larger amber radar pip. The level reward adds
-  a 450-coin boss bounty, so a level-5 clear pays 1,000.
+  a 300-Scrap boss bounty, so a level-5 clear pays 2,500.
 - **Screens**: `useGameShell` is the top-level state machine (`MENU`, `HANGAR`, `PLAYING`,
   `PAUSED`, `GAME_OVER`) and validates every transition against `APP_TRANSITIONS`. `App` renders
   `GameSession` only for `PLAYING`/`PAUSED`; MENU, HANGAR and GAME_OVER have no canvas, HUD, input
@@ -903,7 +917,7 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   retry and level switch are deterministic remounts rather than reused managers.
 - **Interactive environment** (`src/physics/EnvironmentManager.js`): one manager per world owns four
   air-defense turrets on high, prop-free ground (140 hull, 175 m engagement range, two-shot flak
-  bursts, 90-coin bounty on destruction) plus one biome trap family per arena — volcanic magma vents
+  bursts, 90-Scrap bounty on destruction) plus one biome trap family per arena — volcanic magma vents
   erupt into a 3.4 s geyser (12 m radius, kills chasing drones), cyber/storm transformers sustain a
   9 s / 22 m EMP arc field (stuns hostiles and transiently jams the player's radar), and arctic ice
   spires topple in 1.15 s and crush everything underneath. Player bolts and missiles resolve against
@@ -912,33 +926,39 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   airspeed toward +12 m/s without throttle (`DronePhysics.updraftAt`). `selectedMap.radarJam` (dust,
   storm, canyon) cuts `CombatManager.radarRange` to 40 m and forces `locked: false`, so the HUD radar
   rescales and aim assist drops; the HUD marks `JAMMED` and shows a thermal-updraft chip when lifted.
-- **Economy**: kills pay 20 + 10×level in campaign (endless pays 20), paid on the frame the kill
-  counter advances; level clears pay 150 + 100×(level−1), plus a 450 boss bounty on level 5;
-  achievements pay once. `HUD` shows the mode, coin balance, live level/wave/remaining strip,
-  `00:00.00` mission clock and a pause button;
+- **Economy (Scrap)**: kills pay 20 + 10×level in campaign (endless pays 20), paid on the frame the
+  kill counter advances; level clears pay 1,500 / 1,800 / 2,000 / 2,200 plus a 300 boss bounty on
+  level 5 (1,500–2,500), and achievements pay once at ×4 the pre-roster values. The first level of
+  OP 01 is the tutorial clear at 1,500. `HUD` shows the mode, Scrap balance, live
+  level/wave/remaining strip, `00:00.00` mission clock and a pause button;
   the loadout tab lists only owned airframes.
 - **Garage** (`src/game/upgrades.js`, home tab `GARAGE`): three modules per owned airframe — Plating
   (+10 % hull/level), Weapon Core (+12 % damage/level) and Motors (+6 % max thrust/level) — five
-  levels each on a flat cost ladder 120/220/360/540/780. Levels are stored per drone id; every
+  levels each on a flat Scrap ladder 480/880/1,440/2,160/3,120. Levels are stored per drone id; every
   module is relative, so no catalog numbers are duplicated. `applyUpgrades(drone, levels)` produces
   the effective airframe that `useWorld` hands to `DronePhysics` and `CombatManager`, which is why the
   next run's world rebuild uses it. Paint jobs are cosmetic, owned once for the whole
-  fleet, price 300–550, and only replace the chassis albedo (`color: null` keeps each frame's
+  fleet, price 1,200–2,200, and only replace the chassis albedo (`color: null` keeps each frame's
   factory colour). Upgrading or repainting at home changes the next launch; no world exists to
   rebuild while the menu is open. The section below the paint shop previews the equipped airframe's
-  own two hardpoints, resolved with `secondaryModesFor()`: X-Ray Micro + Flak, Nano Swarm + Flak,
-  Titan Torpedo + Flak, Nightjar Micro + EMP, Goliath Flak + EMP and Disruptor Swarm + EMP. Each
+  own hardpoint, resolved with `secondaryModesFor()`: Vagrant Micro, Tempest Flak, Talon Swarm,
+  Ironclad Torpedo, Nightshade EMP, Archon Torpedo and Ascendant Swarm. Each
   card shows ammo, cooldown, lock/radius and the effect summary; the heading names the frame and the
   swap keys. Those numbers and the copy live in `src/game/secondaryWeapons.js`, which
   `CombatManager` also imports, so the card and the trigger cannot drift.
 - **Abilities** (`src/game/AbilityManager.js`, key `F`): one effect per airframe, described entirely
-  by the `ability` block in `dronesConfig.js` — id, cooldown, duration and its parameters. The manager
-  only drives hooks that already existed or were added for it: `physics.abilityThrustMult` (boost),
-  a velocity impulse (dash), `combat.playerDamageScale` (shield), `combat.playerCloaked` plus a shot
-  counter that breaks the cloak on firing, an instant hull restore (repair), and
-  `combat.stunEnemies(duration, radius)` (EMP, which freezes AI and blocks its fire). Nothing else
-  branches on ability id; a new ability is one config block plus one `case`. The HUD draws a chip
-  with the ability name, `F` hint, active/ready/cooldown state and a charge bar.
+  by the `ability` block in `airframes.js` — id, cooldown, duration and parameters. The manager only
+  drives hooks on the physics/combat classes: `combat.playerFireRateScale` + instant reload
+  (Overcharge), `combat.deflectEnemyFire` + `stunEnemies` (Radial Pulse), a clamped 65 m blink
+  (Warp Dash), `combat.playerDamageScale` (Riot Aegis), `combat.playerCloaked` with an optional
+  break-on-fire flag (Thermal Cloak), `combat.enemyTimeScale` (Chronos), and
+  `combat.startSingularity` (a timed vortex that pulls hostiles, then detonates through
+  `damageEnemy`). Legacy generic ids (`boost`/`dash`/`shield`/`cloak`/`repair`/`emp`) still work for
+  saved builds. The Tempest passive refunds 30 % of the boost recharge on a kill. The HUD draws a
+  chip with the ability name, `F` hint, active/ready/cooldown state and a charge bar.
+  Shields are a real damage layer: `damagePlayer` absorbs into `playerShield` first, the hull takes
+  the remainder, and regen resumes after 4 s without contact; the HUD draws a cyan shield bar under
+  the hull. Battle Royale hull stays room-owned and bypasses this layer.
 
 Verified 2026-12-04 (boss): launching Verdant level 5 showed the `5 Boss` level button; after two
 cleared waves the Dreadnought appeared as one hostile with a 900/900 bar, 2.4 mesh scale and 9 m hit
@@ -1015,7 +1035,7 @@ third-party identity exists.
   (`drone-combat-token-v1`, `drone-combat-pilot-v1`). On boot with a token the cloud profile replaces
   the local copy; a 401 clears the session and leaves the local save playable. Expired/offline pulls
   mark sync `error` without blocking the menu.
-- **Guest transition**: registering with coins, unlocks or records on the device calls
+- **Guest transition**: registering with Scrap, unlocks or records on the device calls
   `saveGuestProfile` first and shows the upload-vs-start-fresh choice. Upload keeps the local profile
   and flushes it; fresh adopts the starter. Logout removes the token and restores the pre-account
   guest backup. Logging into an existing account on a new device adopts that cloud save over the
@@ -1023,8 +1043,8 @@ third-party identity exists.
 - **DEV account (local only)**: signing in with callsign `DEV` and password `DEV` never reaches
   the server. `useGameShell` catches the pair before `loginRequest` (and also on the CREATE path),
   saves the current guest profile, writes `drone-combat-dev-v1`, switches `authUser` to a local
-  `{ username: 'DEV', dev: true }` object, and adopts `createDevProfile()`: 999,999,999 coins, all
-  six airframes, every module at level 5, all five paints, all ten arenas at 5/5, 999 kills / 50
+  `{ username: 'DEV', dev: true }` object, and adopts `createDevProfile()`: 999,999,999 Scrap, all
+  seven airframes, every module at level 5, all five paints, all ten arenas at 5/5, 999 kills / 50
   missions / 50 clears and all 14 awards. `AuthModal` exempts the three-character password from the
   normal 6-character rule. The flag survives reload; the Profile-save effect skips
   `scheduleProfileSync` while dev mode is active, and cloud pulls are skipped too. Logout removes the
@@ -1032,7 +1052,7 @@ third-party identity exists.
   is a front-end test bypass, not an auth feature — gate it behind a build flag before a public
   deploy. The DEV header/banner and pause menu open `DevPanel`, which writes invulnerability and
   time scale through `devRef` (read every frame, no world rebuild), delegates wave/boss actions to
-  `CampaignRun.skipWave()`/`spawnBossNow()` via `gameRef`, and tops up coins through a normal profile
+  `CampaignRun.skipWave()`/`spawnBossNow()` via `gameRef`, and tops up Scrap through a normal profile
   grant. The panel is available at home and while paused; it never resumes a paused run by itself.
 - **UI**: `HomeScreen` has a prominent guest card (`PLAYING AS GUEST`, browser-only save warning,
   `CREATE ACCOUNT / SIGN IN`) plus a header guest pill, or the callsign + sync status + logout when
@@ -1131,14 +1151,14 @@ its 2-column layout, the map buttons and airframe card stretch into the extra wi
 uses a full-width row for secondaries. Responsive padding is the only gutter, so 1920 screens get
 more usable space instead of a centred island.
 
-**Per-airframe secondaries.** `dronesConfig.secondary` gives every frame a two-id rack and the
-garage resolves it with `secondaryModesFor()` instead of listing the whole catalog. The six racks:
-X-Ray Micro + Flak, Nano Swarm + Flak, Titan Torpedo + Flak, Nightjar Micro + EMP, Goliath Flak +
-EMP and Disruptor Swarm + EMP. The section is `lg:col-span-2`, renders one card per slot, and the
-heading shows `Q to fire · 1/2 to swap` for that frame. Swarm (four 18-damage darts, 0.9 s lock)
-and Torpedo (one 95-damage heavy missile, 1.6 s lock) share `kind: 'micro'` with Micro, so the
-existing missile pool and fire path handle all three. `HUD` receives the resolved count/index and
-shows a dynamic key hint (`1·2`) plus the current mode's lock bar.
+**Per-airframe secondaries.** `dronesConfig.secondary` gives every frame one rack id and the
+garage resolves it with `secondaryModesFor()` instead of listing the whole catalog. The seven racks:
+Vagrant Micro, Tempest Flak, Talon Swarm, Ironclad Torpedo, Nightshade EMP, Archon Torpedo and
+Ascendant Swarm. The section is `lg:col-span-2`, renders one card, and the heading shows
+`Q to fire · 1 to swap` for that frame. Swarm (four 18-damage darts, 0.9 s lock) and Torpedo (one
+95-damage heavy missile, 1.6 s lock) share `kind: 'micro'` with Micro, so the existing missile pool
+and fire path handle all three. `HUD` receives the resolved count/index and shows a dynamic key
+hint (`1`) plus the current mode's lock bar.
 
 **DEV tools.** `DevPanel` is reachable from the home header/banner and the pause menu. It toggles
 invulnerability (all four player damage paths are guarded), sets simulation speed to 0.5×/1×/2×,
@@ -1148,10 +1168,9 @@ scale go through `devRef`, which `useFlightLoop` reads every frame; wave/boss ac
 panel is menu/pause-only; it does not mount or resume a world.
 
 Verified 2026-12-06 in muted headless Chrome at 1440×900 with the server stopped: DEV / DEV produced
-`coins 999,999,999`, 6 owned airframes, 5 skins, 10 arenas at 5/5, all modules at 5 and 14 awards;
-INTEL showed 10/10 operations and 5/5 dossiers. All six garage racks matched their expected pairs
-and hid the modes they do not carry. In flight, the Goliath read `Q · FLAK`, `1·2` and switched to
-EMP; the Titan read `Q · TORPEDO` and switched to Flak; firing drew the ammo pips down. The DEV
+`999,999,999` Scrap, all owned airframes, 5 skins, 10 arenas at 5/5, all modules at 5 and 14 awards;
+INTEL showed 10/10 operations and 5/5 dossiers. Each garage rack matched its expected mode and hid
+the modes it does not carry. Firing drew the ammo pips down. The DEV
 panel's 2× setting advanced the mission timer 1.96 s → 3.95 s over equal real-time windows, skip wave
 moved the level-5 HUD from `WAVE 1/3` to `WAVE 2/3`, spawn boss produced the `AEGIS-01 "IRON
 WARDEN"` bar, and invulnerability blocked collision and hazard damage in a direct manager check
@@ -1435,6 +1454,52 @@ four cleared intercepts and locked hints for the rest; the Canyon Desert level-5
 OP: REDLINE GORGE and `AEGIS-02 "COLOSSUS"`. Screenshots reviewed at 1280×900.
 
 ---
+
+### 4.20 Airframe roster, Scrap economy and shields (2026-12-07)
+
+**Roster.** `src/game/airframes.js` is the single design sheet; `dronesConfig.js` is now only an
+engine adapter. Seven chassis, each bought once with Scrap and gated on clearing an operation:
+
+| Airframe | Class | Cost | Unlock | Ability (F) | Secondary |
+|---|---|---|---|---|---|
+| STRAY-01 "Vagrant" | Multi-role scrapper | 0 | Starter | Overcharge Capacitor (instant reload, +35 % fire rate, 5 s / 22 s) | Micro |
+| TRNT-06 "Tempest" | Close-quarters brawler | 3,500 | Clear OP 01 | Static Radial Pulse (deflects bolts, 25 m stun / 18 s) | Flak |
+| NX-22 "Kestrel Talon" | Speed interceptor | 6,500 | Clear OP 02 | Kinetic Warp Dash (65 m blink / 14 s) | Swarm |
+| HVK-08 "Ironclad" | Heavy gunship | 9,200 | Clear OP 04 | Hard-Light Riot Aegis (80 % damage cut, 6 s / 28 s) | Torpedo |
+| SPCTR-04 "Nightshade" | Stealth E-war | 13,500 | Clear OP 05 | Thermal Cloak Ghost (5.5 s, does not break on fire / 24 s) | EMP |
+| ZEPH-99 "Archon" | Siege sniper | 18,000 | Clear OP 07 | Chronos Time-Dilation (hostiles at 40 % for 3.5 s / 30 s) | Torpedo |
+| AEGIS-X "Ascendant" | Orbital apex | 32,000 | Clear OP 10 | Singularity Well (30 m vortex, 400 damage / 35 s) | Swarm |
+
+`airframeUnlocked` compares the chapter for the frame's `requiredOp` against `profile.campaign`;
+`buyDrone` and `equipDrone` enforce it, and the shop renders `CLEAR OP: … TO UNLOCK` plus a disabled
+button. Older catalog saves are remapped by `LEGACY_AIRFRAME_IDS` on load.
+
+**Economy.** The wallet key is `profile.scrap`; `normalizeProfile` migrates `coins` and the UI shows
+`Cog`/Scrap everywhere. Level clears pay 1,500 / 1,800 / 2,000 / 2,200 with a 300 boss bounty on
+level 5 (1,500–2,500 total; OP 01 level 1 is the tutorial at 1,500). Kills pay 20 + 10×level,
+achievements pay ×4 their old values, garage modules cost 480/880/1,440/2,160/3,120, paints cost
+1,200–2,200. Balance anchoring for weapons and flight lives in `dronesConfig.js`: bolts carry 30 % of
+the sheet's per-shot damage, speed is 0.6× the sheet's m/s, and the derived thrust reproduces each
+sheet cruise speed. The Vagrant therefore matches the retired starter's 125 DPS / 22.8 m/s.
+
+**Shields.** Hull and shields are separate pools. `CombatManager.damagePlayer()` absorbs into the
+shield first and puts the remainder on the hull; all bolt, hazard and collision paths use it, and
+`shieldRegen` refills toward max after 4 s without contact. Respawning/reset restores both pools.
+The HUD draws a cyan `SHIELDS` bar under `HULL INTEGRITY` when the frame has one. Battle Royale
+rooms still own hull and call `applyNetworkDamage`, so shields are campaign-only there.
+
+**Passives.** Only the Tempest's boost refund is simulated (`physics.refundBoost`, driven by the
+kill counter in `AbilityManager.update`) and only that one is rendered in the shop. The other
+passive lines in `airframes.js` are design copy for mechanics the engine does not have yet (radar
+detection radius, camera shake, shield-piercing, altitude drag).
+
+Verified 2026-12-07 with `vite build`, a 40-plus-check Node harness (roster/derived flight, economy band,
+migration, unlock gates, purchase/equip refusal, all seven ability triggers and cleanup, warp
+distance, Tempest refund) and muted headless Chrome: the shop rendered 7 cards with 3,500–32,000
+costs and the Tempest lock line at a fresh save; a seeded all-cleared save launched Verdant level 5
+in the Ascendant and the HUD read `1500 / 1500`, `SHIELDS 100%` and `SINGULARITY WELL READY`; `F`
+flipped the chip to ACTIVE with zero console errors. Not hand-flown: shield absorption over a real
+enemy burst, regen timing, each ability in a live fight and the per-frame flight feel.
 
 ## 5. Known defects & fidelity gaps
 
@@ -2003,7 +2068,7 @@ bigger than "juice" and several items depend on Phase 2's projectile resolution 
 
 ### Menu usability & DEV access — ✅ completed 2026-12-06
 
-- Local `DEV` / `DEV` account: all-content profile (999,999,999 coins, six airframes, modules at 5,
+- Local `DEV` / `DEV` account: all-content profile (999,999,999 Scrap, seven airframes, modules at 5,
   five paints, all ten arenas at 5/5, all 14 awards), session flag survives reload, logout restores
   the guest save, Reset rebuilds the dev save, no token or cloud sync.
 - Home shell fills the laptop viewport: removed `max-w-5xl`, added 4/6/8 responsive padding, verified

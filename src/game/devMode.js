@@ -16,7 +16,7 @@ import { ACHIEVEMENTS, normalizeProfile } from './profile';
 import { MAX_UPGRADE_LEVEL, SKINS, UPGRADE_MODULES } from './upgrades';
 
 const DEV_SESSION_KEY = 'drone-combat-dev-v1';
-export const DEV_COINS = 999_999_999;
+export const DEV_SCRAP = 999_999_999;
 
 export function isDevCredentials(username, password) {
   return String(username ?? '').trim().toUpperCase() === 'DEV' && password === 'DEV';
@@ -53,7 +53,7 @@ export function createDevProfile(baseProfile) {
 
   return normalizeProfile({
     ...(baseProfile || {}),
-    coins: DEV_COINS,
+    scrap: DEV_SCRAP,
     owned: DRONES.map((drone) => drone.id),
     equipped: DRONES.some((drone) => drone.id === baseProfile?.equipped)
       ? baseProfile.equipped

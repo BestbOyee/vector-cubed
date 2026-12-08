@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Coins, Radio, RotateCcw, Skull, Trophy, Users } from 'lucide-react';
+import { Cog, Radio, RotateCcw, Skull, Trophy, Users } from 'lucide-react';
 
 function formatRunTime(seconds) {
   const total = Math.max(0, Math.floor(seconds || 0));
@@ -87,7 +87,7 @@ export default function BattleRoyaleResultScreen({ result, mapName, onCommand })
           <div className="mt-5 grid grid-cols-3 gap-2">
             <Stat icon={Users} label="Placement" value={`#${placement}`} tone={won ? 'text-emerald-300' : 'text-cyan-300'} />
             <Stat icon={Radio} label="Kills" value={result.kills ?? 0} tone="text-red-300" />
-            <Stat icon={Coins} label="Payout" value={`+${result.reward ?? 0}`} tone="text-amber-300" />
+            <Stat icon={Cog} label="Payout" value={`+${result.reward ?? 0}`} tone="text-amber-300" />
           </div>
 
           <div className="mt-3 space-y-1 rounded-lg border border-slate-800/70 bg-slate-950/40 px-3 py-2 font-mono text-[9px] uppercase tracking-wider">

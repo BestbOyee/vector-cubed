@@ -113,7 +113,7 @@ export default function AuthModal({
                 <AlertTriangle className="h-4 w-4" /> Local progress detected
               </div>
               <p className="mt-2 text-[11px] leading-relaxed text-slate-400">
-                This device has guest coins, unlocks or campaign records. Upload that save to your
+                This device has guest Scrap, unlocks or campaign records. Upload that save to your
                 new account so nothing is lost, or discard it and start from the fresh cloud save.
               </p>
               <div className="mt-4 space-y-2">

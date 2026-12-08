@@ -5,9 +5,9 @@
  */
 export function defaultProfile() {
   return {
-    coins: 0,
-    owned: ['quad-standard'],
-    equipped: 'quad-standard',
+    scrap: 0,
+    owned: ['VAGRANT'],
+    equipped: 'VAGRANT',
     // mapId -> highest cleared level (0 means none)
     campaign: {},
     // Best runs: campaign is mapId -> level -> { time, kills }; endless is

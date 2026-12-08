@@ -2,7 +2,7 @@ import React, { useEffect } from 'react';
 import {
   ChevronRight,
   Clock,
-  Coins,
+  Cog,
   Crosshair,
   Home,
   RotateCcw,
@@ -156,7 +156,7 @@ export default function LevelResultScreen({ result, mapName, onNext, onRetry, on
               tone="text-red-300"
             />
             <ResultStat
-              icon={Coins}
+              icon={Cog}
               label="Payout"
               value={cleared ? `+${result.reward}` : '+0'}
               tone={cleared ? 'text-amber-300' : 'text-slate-500'}
@@ -177,7 +177,7 @@ export default function LevelResultScreen({ result, mapName, onNext, onRetry, on
 
           {cleared && !result.endless && !finalLevel && (
             <div className="mt-3 rounded-lg border border-cyan-500/20 bg-cyan-500/5 px-3 py-2 font-mono text-[9px] uppercase tracking-wider text-cyan-300">
-              Level {result.nextLevel} unlocked · {result.reward} coins banked
+              Level {result.nextLevel} unlocked · {result.reward} Scrap banked
             </div>
           )}
 

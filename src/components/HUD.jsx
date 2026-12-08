@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   Activity, Compass, BatteryCharging, Zap, Camera, Navigation, MapPin,
   Shield, Crosshair, Skull, Award, Radar, Swords, Wind,
-  Coins, Pause,
+  Cog, Pause,
 } from 'lucide-react';
 import { BINDING_ACTIONS, DEFAULT_BINDINGS, formatBinding } from '../game/settings';
 import { chapterFor } from '../game/narrative/campaignChapters';
@@ -126,7 +126,7 @@ export default function HUD({
   visionMode = 0,
   campaign = null,
   mode = 'campaign',
-  coins = 0,
+  scrap = 0,
   radio = null,
   battleRoyale = null,
   onPause,
@@ -273,6 +273,9 @@ export default function HUD({
   }
 
   const hullPercent = Math.round((combatState.health / combatState.maxHealth) * 100);
+  const shieldPercent = combatState.maxShield > 0
+    ? Math.round((combatState.shield / combatState.maxShield) * 100)
+    : 0;
   const hullTone =
     hullPercent > 55 ? 'bg-cyan-400' : hullPercent > 25 ? 'bg-amber-400' : 'bg-red-500';
   const hullText =
@@ -901,8 +904,8 @@ export default function HUD({
                   {brActive ? 'Battle Royale' : mode === 'endless' ? 'Endless' : 'Campaign'}
                 </span>
                 <span className="flex items-center gap-1 font-bold text-amber-300">
-                  <Coins className="h-2.5 w-2.5" />
-                  {coins.toLocaleString()}
+                  <Cog className="h-2.5 w-2.5" />
+                  {scrap.toLocaleString()}
                 </span>
               </div>
               {campaign && (
@@ -1199,6 +1202,22 @@ export default function HUD({
                 </span>
                 <span>{hullPercent <= 25 ? 'CRITICAL' : hullPercent <= 55 ? 'DAMAGED' : 'NOMINAL'}</span>
               </div>
+              {combatState.maxShield > 0 && (
+                <div className="mt-1.5">
+                  <div className="flex items-center justify-between font-mono text-[8px] uppercase tracking-wider text-slate-500">
+                    <span className="flex items-center gap-1">
+                      <Shield className="h-2.5 w-2.5 text-sky-400" /> Shields
+                    </span>
+                    <span className="hud-num text-sky-300">{shieldPercent}%</span>
+                  </div>
+                  <div className="mt-1 h-1.5 overflow-hidden rounded-sm bg-slate-800/80">
+                    <div
+                      className="h-full bg-sky-400 transition-[width] duration-150"
+                      style={{ width: `${shieldPercent}%` }}
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Telemetry */}

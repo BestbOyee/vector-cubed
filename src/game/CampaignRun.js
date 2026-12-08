@@ -31,8 +31,9 @@ export function levelPlan(level) {
   // squad: the last wave is one Dreadnought. Its clear bounty is paid with the
   // level reward so the result card already reflects the boss kill.
   const boss = clamped === LEVELS_PER_MAP;
-  const bossBonus = boss ? 450 : 0;
-  const reward = 150 + (clamped - 1) * 100 + bossBonus;
+  const bossBonus = boss ? 300 : 0;
+  // Scrap pays 1,500 for the tutorial-level clear up to 2,500 for a boss clear.
+  const reward = [1500, 1800, 2000, 2200, 2200][clamped - 1] + bossBonus;
   const quota = boss ? (waves - 1) * size + 1 : waves * size;
   return {
     level: clamped,

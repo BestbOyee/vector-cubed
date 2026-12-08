@@ -160,8 +160,8 @@ Non-negotiable details:
   `firePlayerLaser` consumes a round, an empty magazine blocks the trigger and starts a reload, and
   `startReload()` backs `R`. Expose `ammo`/`maxAmmo`/`isReloading`/`reloadProgress` through combat
   telemetry; do not put ammo in `dronesConfig` UI state.
-- Secondary hardpoints (`Q`, right-click, or `1`/`2`/`3` to select) are airframe data:
-  `dronesConfig.secondary` lists two ids, and `secondaryModesFor(drone)` resolves them from
+- Secondary hardpoints (`Q`, right-click, or `1` to select) are airframe data:
+  `dronesConfig.secondary` lists the frame's rack id, and `secondaryModesFor(drone)` resolves it from
   `src/game/secondaryWeapons.js` (the garage reads the same helper). Five modes ship: `MICRO`
   (3 charges, 1.2 s lock, twin 135 m/s missiles, 32 damage, 4 m splash), `SWARM` (2 charges, 0.9 s
   lock, four 18-damage darts), `TORPEDO` (2 charges, 1.6 s lock, one 95-damage heavy missile, 7 m
@@ -172,7 +172,7 @@ Non-negotiable details:
   `resetForRun`; `selectSecondary` rejects indices the rack does not carry and clears `lockTime`.
   Publish `secondaryMode`/`secondaryKind`/`secondaryIndex`/`secondaryCount`/`secondaryAmmo`/
   `secondaryMax`/`secondaryReady` plus `lockProgress`, `activeReloadReady` and `muzzleBonus`. The HUD
-  shows the selected mode, charge pips, a dynamic `1·2` key hint and the lock bar for homing modes.
+  shows the selected mode, charge pips, its resolved key hint (`1`) and the lock bar for homing modes.
 - Active reload: `R` during a reload calls `tryActiveReload()`; the 55–72 % window halves the
   remaining timer and sets `muzzleVelocityBonus = 1.15` for the next magazine. `startReload()`
   clears the bonus so it cannot stack, and `firePlayerLaser`/`getLeadSolution` both multiply the
@@ -293,7 +293,7 @@ comms context. `muteOnBlur` mutes both graphs until focus returns.
   geysers, cyber/storm EMP arc fields, arctic collapsing spires) and thermal updraft columns. It owns
   its placements and meshes; `CombatManager` only routes player bolt/missile hits through
   `damageTarget`, calls `environment.update` once per frame, and pays turret bounties through
-  `awardBounty` / `consumeBountyCoins` so the flight loop grants coins once. Never place a turret or
+  `awardBounty` / `consumeBountyScrap` so the flight loop grants Scrap once. Never place a turret or
   trap inside a prop sphere, and never let an environment effect kill an enemy without going through
   `damageEnemy` (kill credit and the death spiral must stay identical to a bolt kill).
 - Radar jamming is data, not a shader trick: `selectedMap.radarJam` becomes
@@ -333,12 +333,12 @@ comms context. `muteOnBlur` mutes both graphs until focus returns.
   `loginRequest`, writes the `drone-combat-dev-v1` marker, never calls `commitSession`, and never
   schedules a cloud PUT; logout removes the marker and restores the guest backup saved when DEV was
   opened. `createDevProfile` in `src/game/devMode.js` is the only place that seeds test content
-  (999,999,999 coins, six airframes, all modules at 5, five paints, all ten arenas at 5/5 and every
+  (999,999,999 Scrap, seven airframes, all modules at 5, five paints, all ten arenas at 5/5 and every
   award). Never create a server user/token for it, and gate the credential before a public deploy.
 - `DevPanel` (`src/components/DevPanel.jsx`) is the DEV-only test console, opened from the home
   header/banner or the pause menu. It writes invulnerability and time scale through `devRef` (read
   each frame, never a world rebuild), and calls `gameRef.devSkipWave()` / `gameRef.devSpawnBoss()`,
-  which delegate to `CampaignRun.skipWave()` / `spawnBossNow()`. Coin top-up is a profile grant.
+  which delegate to `CampaignRun.skipWave()` / `spawnBossNow()`. Scrap top-up is a profile grant.
   Keep these behind `devMode`; do not add gameplay branches outside the existing damage, campaign
   and time-step paths.
 - Secondary hardpoints have one definition in `src/game/secondaryWeapons.js`; `CombatManager` and
@@ -391,9 +391,12 @@ comms context. `muteOnBlur` mutes both graphs until focus returns.
   (`campaignRun = null`, no respawn) and sets `GAME_OVER`; that unmounts `GameSession` and disposes
   the world. `LevelResultScreen` owns next-level / retry / command, and all three paths build a new
   run/world or return to MENU. Never resume a world from the debrief.
-- Economy numbers live in code, not the profile: kills pay 20 + 10×level in a campaign (endless pays
-  20), clears pay 150 + 100×(level−1) plus the 450 level-5 boss bounty, achievements pay once from
-  `ACHIEVEMENTS`, and garage upgrades use the flat `UPGRADE_COSTS` ladder.
+- Economy numbers live in code, not the profile, and the wallet is **Scrap** (`profile.scrap`):
+  kills pay 20 + 10×level in a campaign (endless pays 20), clears pay 1,500 / 1,800 / 2,000 / 2,200
+  plus the 300 level-5 boss bounty, achievements pay once from `ACHIEVEMENTS`, garage upgrades use
+  the flat `UPGRADE_COSTS` ladder (480–3,120) and airframe prices/unlock ops live in
+  `src/game/airframes.js`. `normalizeProfile` migrates the retired `coins` key; never write it
+  again.
 - Garage modules are relative multipliers in `src/game/upgrades.js`; the catalog stays the base
   airframe and `applyUpgrades` is the only place levels become hull/damage/thrust. Never bake
   upgraded numbers back into `dronesConfig.js` or branch on module ids outside the UI. Buying an
@@ -401,8 +404,11 @@ comms context. `muteOnBlur` mutes both graphs until focus returns.
   uses the effective airframe and skin. Paint is cosmetic only: never let a skin touch stats or
   colliders.
 - Airframe abilities are config plus a hook: `AbilityManager` may only touch `physics.abilityThrustMult`,
-  a one-shot velocity impulse, `combat.playerDamageScale`, `combat.playerCloaked`/`playerShotCount`,
-  a hull restore and `combat.stunEnemies`. Do not branch physics or combat on ability ids, and always
+  a one-shot velocity impulse or clamped blink, `combat.playerDamageScale`,
+  `combat.playerFireRateScale`, `combat.playerCloaked`/`playerShotCount`, `combat.enemyTimeScale`,
+  a hull restore, `combat.stunEnemies`, `combat.deflectEnemyFire` and `combat.startSingularity`.
+  Shields are a real layer through `CombatManager.damagePlayer` (never subtract hull directly in a
+  new damage path). Do not branch physics or combat on ability ids, and always
   restore a timed effect when it expires, when the cloak breaks, and on world teardown (a new manager
   is built per world, so the hooks start neutral). Key is `F`; cooldown/duration live in
   `dronesConfig.js`. `activations` is a monotonic successful-trigger counter for narrative
@@ -595,7 +601,7 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       home screen; 2026-12-06 added the cyan WAVE CLEAR line and re-verified win/loss in Chrome);
       three hulls per run
 - [x] Endless survival (2026-12-04): `CampaignRun` with `endless: true`, growing waves, no
-      extraction, three-hull limit, 20 coins per kill
+      extraction, three-hull limit, 20 Scrap per kill
 - [x] Garage upgrades and cosmetics (2026-12-04): per-airframe Plating/Weapon Core/Motors (5 levels,
       flat cost ladder), five shared paint jobs, two awards; effective airframe rebuilt on purchase
 - [x] Boss finale (2026-12-04): level 5 of every arena ends in a single Dreadnought — 900 hull,
@@ -643,7 +649,7 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       ships with the audio graph (450 ms cadence).
 
 ### Menu usability & DEV access — ✅ completed 2026-12-06
-- [x] Local `DEV` / `DEV` sign-in: 999,999,999 coins; all six airframes, modules at 5, five paints,
+- [x] Local `DEV` / `DEV` sign-in: 999,999,999 Scrap; all seven airframes, modules at 5, five paints,
       every operation at 5/5 and all 14 awards; session survives reload; logout restores the guest
       save; Reset rebuilds the dev profile; no JWT or cloud sync is created
 - [x] Home shell uses the full laptop viewport (removed `max-w-5xl`); 4/6/8 responsive padding
@@ -731,7 +737,7 @@ at 1,491 kB (414 kB gzip). Not covered: a real school-network Chromebook, TLS-in
    trigger path and there are no per-secondary upgrades. Tune Swarm/Torpedo against the Dreadnought,
    then add a secondary module ladder or alternate fire mode without growing `CombatManager` into a
    weapon framework.
-3. **DEV level jump and teleport (S).** The panel covers survivability, speed, wave/boss and coins;
+3. **DEV level jump and teleport (S).** The panel covers survivability, speed, wave/boss and Scrap;
    add start-at-level, beacon teleport and a free-camera toggle for faster map checks.
 4. **Gate the credential (S).** Before any public build, wrap the `DEV` branch, home banner and
    `DevPanel` in `import.meta.env.DEV` (or a Vite flag) so a production bundle cannot be unlocked

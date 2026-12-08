@@ -68,7 +68,7 @@ export default function GameSession({ shell, run }) {
         visionMode={shell.visionMode}
         campaign={shell.campaignState}
         mode={shell.mode}
-        coins={shell.profile.coins}
+        scrap={shell.profile.scrap}
         radio={radio}
         battleRoyale={shell.battleRoyale}
         onPause={shell.handlePause}

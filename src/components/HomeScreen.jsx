@@ -3,7 +3,7 @@ import {
   Camera,
   Check,
   Cloud,
-  Coins,
+  Cog,
   Crosshair,
   Download,
   Eye,
@@ -42,6 +42,7 @@ import {
   mapUnlockRequirement,
 } from '../game/campaignTimeline';
 import { getAirframeBars } from '../config/dronesConfig';
+import { SCRAP_EARN, airframeUnlockLabel, airframeUnlocked } from '../game/airframes';
 import { secondaryModesFor } from '../game/secondaryWeapons';
 import { BINDING_ACTIONS, DEFAULT_BINDINGS, formatBinding } from '../game/settings';
 import {
@@ -134,7 +135,8 @@ function AirframeStats({ drone }) {
 function DroneCard({ drone, profile, onBuy, onEquip }) {
   const owned = profile.owned.includes(drone.id);
   const equipped = profile.equipped === drone.id;
-  const affordable = profile.coins >= drone.price;
+  const unlocked = airframeUnlocked(profile, drone);
+  const affordable = profile.scrap >= drone.cost;
 
   return (
     <div
@@ -150,26 +152,34 @@ function DroneCard({ drone, profile, onBuy, onEquip }) {
             <span className="font-mono text-[8px] font-bold uppercase tracking-[0.16em] text-slate-500">
               {drone.tier}
             </span>
-            <span className="rounded bg-slate-800/80 px-1 py-px font-mono text-[8px] uppercase tracking-wider text-cyan-300">
-              {drone.role}
+            <span className="max-w-[150px] truncate rounded bg-slate-800/80 px-1 py-px font-mono text-[8px] uppercase tracking-wider text-cyan-300">
+              {drone.class}
             </span>
           </div>
           <h3 className="truncate text-[13px] font-bold text-slate-100">{drone.name}</h3>
         </div>
-        <span className="flex items-center gap-1 font-mono text-[11px] font-bold text-amber-300">
-          <Coins className="h-3 w-3" />
-          {drone.price === 0 ? 'FREE' : drone.price}
+        <span className="flex shrink-0 items-center gap-1 font-mono text-[11px] font-bold text-amber-300">
+          <Cog className="h-3 w-3" />
+          {drone.cost === 0 ? 'FREE' : drone.cost.toLocaleString()}
         </span>
       </div>
 
       <p className="text-[10px] leading-relaxed text-slate-400">{drone.description}</p>
 
+      {!unlocked && (
+        <div className="flex items-center gap-1.5 rounded-md border border-amber-500/25 bg-amber-500/[0.07] px-2 py-1.5 font-mono text-[8px] font-bold uppercase tracking-wider text-amber-300">
+          <Lock className="h-3 w-3 shrink-0" />
+          Clear {airframeUnlockLabel(drone)} to unlock
+        </div>
+      )}
+
       <div className="rounded-md border border-cyan-500/20 bg-cyan-500/5 px-2 py-1.5">
         <div className="flex items-center justify-between gap-2">
-          <span className="flex items-center gap-1 font-mono text-[8px] font-bold uppercase tracking-wider text-cyan-300">
-            <Zap className="h-2.5 w-2.5" /> {drone.ability.name}
+          <span className="flex min-w-0 items-center gap-1 font-mono text-[8px] font-bold uppercase tracking-wider text-cyan-300">
+            <Zap className="h-2.5 w-2.5 shrink-0" />
+            <span className="truncate">{drone.ability.name}</span>
           </span>
-          <span className="font-mono text-[8px] uppercase tracking-wider text-slate-500">
+          <span className="shrink-0 font-mono text-[8px] uppercase tracking-wider text-slate-500">
             {drone.ability.cooldown}s cd · F
           </span>
         </div>
@@ -178,38 +188,59 @@ function DroneCard({ drone, profile, onBuy, onEquip }) {
         </div>
       </div>
 
+      {drone.passive?.wired && (
+        <div className="rounded-md border border-slate-700/60 bg-slate-900/40 px-2 py-1.5">
+          <div className="font-mono text-[8px] font-bold uppercase tracking-wider text-slate-400">
+            Passive · {drone.passive.name}
+          </div>
+          <div className="mt-0.5 text-[9px] leading-snug text-slate-500">
+            {drone.passive.description}
+          </div>
+        </div>
+      )}
+
       <AirframeStats drone={drone} />
 
       <div className="flex items-center justify-between gap-2 border-t border-slate-800 pt-2">
-        <span className="font-mono text-[9px] uppercase tracking-wider text-slate-500">
+        <span className="min-w-0 truncate font-mono text-[9px] uppercase tracking-wider text-slate-500">
           {drone.weapon.name} · {drone.weapon.damage} dmg
         </span>
         {owned ? (
           <button
             type="button"
             onClick={() => onEquip(drone.id)}
-            disabled={equipped}
-            className={`rounded-md px-2.5 py-1 font-mono text-[9px] font-bold uppercase tracking-wider transition-colors ${
+            disabled={equipped || !unlocked}
+            className={`shrink-0 rounded-md px-2.5 py-1 font-mono text-[9px] font-bold uppercase tracking-wider transition-colors ${
               equipped
                 ? 'bg-cyan-500/20 text-cyan-300'
-                : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                : unlocked
+                  ? 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                  : 'cursor-not-allowed bg-slate-800 text-slate-500'
             }`}
           >
-            {equipped ? 'Equipped' : 'Equip'}
+            {equipped ? 'Equipped' : unlocked ? 'Equip' : 'Locked'}
           </button>
         ) : (
           <button
             type="button"
             onClick={() => onBuy(drone)}
-            disabled={!affordable}
-            className={`flex items-center gap-1 rounded-md px-2.5 py-1 font-mono text-[9px] font-bold uppercase tracking-wider transition-colors ${
-              affordable
-                ? 'bg-amber-400 text-gray-950 hover:bg-amber-300'
-                : 'cursor-not-allowed bg-slate-800 text-slate-500'
+            disabled={!affordable || !unlocked}
+            className={`flex shrink-0 items-center gap-1 rounded-md px-2.5 py-1 font-mono text-[9px] font-bold uppercase tracking-wider transition-colors ${
+              !unlocked
+                ? 'cursor-not-allowed bg-slate-800 text-slate-500'
+                : affordable
+                  ? 'bg-amber-400 text-gray-950 hover:bg-amber-300'
+                  : 'cursor-not-allowed bg-slate-800 text-slate-500'
             }`}
           >
-            {affordable ? <ShoppingCart className="h-3 w-3" /> : <Lock className="h-3 w-3" />}
-            Buy
+            {!unlocked ? (
+              <Lock className="h-3 w-3" />
+            ) : affordable ? (
+              <ShoppingCart className="h-3 w-3" />
+            ) : (
+              <Lock className="h-3 w-3" />
+            )}
+            {!unlocked ? 'Locked' : 'Buy'}
           </button>
         )}
       </div>
@@ -454,8 +485,8 @@ export default function HomeScreen({
               </button>
             )}
             <span className="flex items-center gap-1.5 rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-1.5 font-mono text-sm font-bold text-amber-300">
-              <Coins className="h-4 w-4" />
-              {profile.coins.toLocaleString()}
+              <Cog className="h-4 w-4" />
+              {profile.scrap.toLocaleString()}
             </span>
           </div>
         </header>
@@ -463,7 +494,7 @@ export default function HomeScreen({
         {authUser?.dev && (
           <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-xl border border-amber-400/30 bg-amber-400/[0.06] px-3 py-2 font-mono text-[9px] uppercase tracking-[0.14em] text-amber-200/90">
             <span className="font-black text-amber-300">Dev mode</span>
-            <span>Unlimited coins</span>
+            <span>Unlimited Scrap</span>
             <span>All airframes · modules · paints</span>
             <span>All operations + intel</span>
             <span className="ml-auto text-amber-200/50">Local only · no cloud sync</span>
@@ -487,7 +518,7 @@ export default function HomeScreen({
                 Playing as guest
               </div>
               <p className="mt-0.5 text-[11px] leading-relaxed text-slate-400">
-                Your coins and campaign progress are saved only in this browser. Create a free
+                Your Scrap and campaign progress are saved only in this browser. Create a free
                 callsign to back them up and sync across devices.
               </p>
             </div>
@@ -539,7 +570,8 @@ export default function HomeScreen({
                 </div>
                 <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
                   Five levels per arena. Clear the wave quota, then land on the beacon to extract.
-                  Each level raises hostile hull, speed and fire rate.
+                  Each level raises hostile hull, speed and fire rate, and pays{' '}
+                  {SCRAP_EARN.missionMin.toLocaleString()}–{SCRAP_EARN.missionMax.toLocaleString()} Scrap.
                 </p>
               </button>
 
@@ -560,7 +592,7 @@ export default function HomeScreen({
                 </div>
                 <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
                   Survival waves that never stop growing. Every second wave adds a hostile and more
-                  hull; coins accrue per kill until your third airframe goes down.
+                  hull; Scrap accrues per kill until your third airframe goes down.
                 </p>
               </button>
 
@@ -867,7 +899,7 @@ export default function HomeScreen({
                     const level = levels[module.id] ?? 0;
                     const maxed = level >= MAX_UPGRADE_LEVEL;
                     const cost = upgradeCost(level);
-                    const affordable = profile.coins >= cost;
+                    const affordable = profile.scrap >= cost;
                     const next = maxed
                       ? null
                       : applyUpgrades(garageDrone, { ...levels, [module.id]: level + 1 });
@@ -916,7 +948,7 @@ export default function HomeScreen({
                               'MAX'
                             ) : (
                               <>
-                                <Coins className="h-3 w-3" /> {cost}
+                                <Cog className="h-3 w-3" /> {cost}
                               </>
                             )}
                           </button>
@@ -944,7 +976,7 @@ export default function HomeScreen({
                   {SKINS.map((paint) => {
                     const owned = profile.skins.includes(paint.id);
                     const active = profile.skin === paint.id;
-                    const affordable = profile.coins >= paint.price;
+                    const affordable = profile.scrap >= paint.price;
                     return (
                       <div
                         key={paint.id}
@@ -1090,7 +1122,7 @@ export default function HomeScreen({
                     </div>
                   </div>
                   <span className="flex items-center gap-1 font-mono text-[11px] font-bold text-amber-300">
-                    <Coins className="h-3 w-3" />
+                    <Cog className="h-3 w-3" />
                     {achievement.reward}
                   </span>
                 </div>
@@ -1536,7 +1568,7 @@ export default function HomeScreen({
                 <>
                   <SettingsSection title="Profile Backup" subtitle="Move progress between browsers">
                     <p className="text-[10px] leading-relaxed text-slate-400">
-                      Export copies the same JSON profile the game saves (coins, airframes, campaign,
+                      Export copies the same JSON profile the game saves (Scrap, airframes, campaign,
                       records, stats, upgrades, paint). Import replaces the current local profile;
                       signed-in pilots will sync the imported save.
                     </p>
@@ -1567,7 +1599,7 @@ export default function HomeScreen({
 
                   <SettingsSection title="Reset Career" subtitle="Danger zone">
                     <p className="text-[10px] leading-relaxed text-slate-400">
-                      Clears coins, purchases, upgrades, paint, campaign progress, records and stats.
+                      Clears Scrap, purchases, upgrades, paint, campaign progress, records and stats.
                       Guest progress is local; signed-in pilots overwrite the cloud copy on the next
                       sync. Settings are kept. This cannot be undone.
                     </p>

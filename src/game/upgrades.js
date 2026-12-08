@@ -7,7 +7,9 @@
  * effective airframe handed to `DronePhysics` and `CombatManager`.
  */
 
-export const UPGRADE_COSTS = [120, 220, 360, 540, 780];
+// Priced in Scrap, scaled so a mission's payout buys a level or two and a
+// fully tuned fleet is a long-term goal rather than the first afternoon.
+export const UPGRADE_COSTS = [480, 880, 1440, 2160, 3120];
 export const MAX_UPGRADE_LEVEL = UPGRADE_COSTS.length;
 
 /**
@@ -87,10 +89,10 @@ export function applyUpgrades(drone, levels) {
  */
 export const SKINS = [
   { id: 'factory', name: 'Factory', price: 0, color: null },
-  { id: 'arctic', name: 'Arctic White', price: 300, color: '#e2e8f0' },
-  { id: 'crimson', name: 'Crimson Edge', price: 450, color: '#dc2626' },
-  { id: 'midnight', name: 'Midnight Run', price: 400, color: '#334155' },
-  { id: 'violet', name: 'Violet Haze', price: 550, color: '#8b5cf6' },
+  { id: 'arctic', name: 'Arctic White', price: 1200, color: '#e2e8f0' },
+  { id: 'crimson', name: 'Crimson Edge', price: 1800, color: '#dc2626' },
+  { id: 'midnight', name: 'Midnight Run', price: 1600, color: '#334155' },
+  { id: 'violet', name: 'Violet Haze', price: 2200, color: '#8b5cf6' },
 ];
 
 export const SKIN_BY_ID = Object.fromEntries(SKINS.map((skin) => [skin.id, skin]));

@@ -746,6 +746,8 @@ export function useWorld({
       // Airframe trade-offs: hull size, gun profile and the secondary rack all
       // come from the selected catalog frame.
       hull: airframe.hull,
+      shield: airframe.shield,
+      shieldRegen: airframe.shieldRegen,
       weapon: airframe.weapon,
       secondaryModes: secondaryModesFor(airframe),
       devInvulnerable: Boolean(devRef?.current?.invulnerable),
@@ -768,7 +770,12 @@ export function useWorld({
 
     // Airframe special ability (F): the manager mutates the existing physics and
     // combat hooks, so no subsystem needs its own ability branches.
-    const abilityManager = new AbilityManager(physics, combatManager, airframe.ability);
+    const abilityManager = new AbilityManager(
+      physics,
+      combatManager,
+      airframe.ability,
+      airframe.passive
+    );
 
     // Battle Royale world layer: no AI squad, a visible ion ring, and a proxy
     // for every other pilot in the room. Build before `applyCsmToScene` so the

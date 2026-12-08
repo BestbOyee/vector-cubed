@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { Coins, Gauge, Shield, Skull, Timer, Wrench, X, Zap } from 'lucide-react';
+import { Cog, Gauge, Shield, Skull, Timer, Wrench, X, Zap } from 'lucide-react';
 
 const TIME_SCALES = [0.5, 1, 2];
 
@@ -15,11 +15,11 @@ export default function DevPanel({
   timeScale,
   onToggleInvulnerable,
   onTimeScale,
-  onTopUpCoins,
+  onTopUpScrap,
   onSkipWave,
   onSpawnBoss,
   canControlMission = false,
-  coins = 0,
+  scrap = 0,
 }) {
   useEffect(() => {
     if (!open) return undefined;
@@ -121,10 +121,10 @@ export default function DevPanel({
             <div className="mt-2 grid gap-1.5 sm:grid-cols-3">
               <button
                 type="button"
-                onClick={onTopUpCoins}
+                onClick={onTopUpScrap}
                 className="flex flex-col items-center gap-1 rounded-lg border border-amber-400/30 bg-amber-400/5 px-2 py-3 font-mono text-[9px] font-bold uppercase tracking-wider text-amber-200 transition-colors hover:border-amber-300/60 hover:bg-amber-400/10"
               >
-                <Coins className="h-4 w-4" /> Top up coins
+                <Cog className="h-4 w-4" /> Top up Scrap
               </button>
               <button
                 type="button"
@@ -151,7 +151,7 @@ export default function DevPanel({
           </section>
 
           <div className="flex items-center justify-between border-t border-slate-800 pt-3 font-mono text-[8px] uppercase tracking-[0.14em] text-slate-600">
-            <span>Wallet · {coins.toLocaleString()}</span>
+            <span>Wallet · {scrap.toLocaleString()}</span>
             <span>DEV / DEV</span>
           </div>
         </div>

@@ -41,7 +41,7 @@ const BOT_PROFILES = {
   ace: { speed: 48, preferred: 44, accuracy: 0.42, altitude: 70 },
 };
 const BOT_PROFILE_ORDER = ['scrapper', 'predator', 'ace'];
-const BOT_DRONES = ['quad-standard', 'nano-speed', 'hex-heavy'];
+const BOT_DRONES = ['VAGRANT', 'TALON', 'IRONCLAD'];
 // Rig ladder: a cache above the pilot's current tier upgrades the airframe. The
 // hull, the extra life and the cache heal are paid here because the room owns
 // health; the gun and the module are applied locally by
