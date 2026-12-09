@@ -119,8 +119,8 @@ function statPercent(value, reference) {
 // Every stat bar is normalized against one shared reference so the loadout
 // cards, deploy summary and garage preview draw comparable bars.
 const REFERENCE_TOP_SPEED = 32;
-// Ironclad is the ceiling: 2,200 hull + 650 shields.
-const REFERENCE_SURVIVABILITY = 2850;
+// Ironclad is the ceiling: 2,200 hull + 300 shields.
+const REFERENCE_SURVIVABILITY = 2500;
 const REFERENCE_DAMAGE = 50;
 const REFERENCE_AGILITY = 2.5;
 

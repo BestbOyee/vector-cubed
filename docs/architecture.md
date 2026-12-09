@@ -268,7 +268,7 @@ only dropped a bouncing sphere. `H` altitude hold was removed in the same pass.
 
 ### 4.3 Combat & AI — `src/physics/CombatManager.js`
 
-- Player: hull **and** shields from the equipped airframe (Vagrant: 1000 hull / 300 shields);
+- Player: hull **and** shields from the equipped airframe (Vagrant: 1000 hull / 150 shields);
   20 damage per enemy bolt, collision damage from surface-normal impacts
   > 8 m/s (`round((speed − 8) × 6)`), 3 s respawn at origin. The HUD renders this as a percentage
   of the max (0–100 %).
@@ -994,7 +994,7 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   saved builds. The Tempest passive refunds 30 % of the boost recharge on a kill. The HUD draws a
   chip with the ability name, `F` hint, active/ready/cooldown state and a charge bar.
   Shields are a real damage layer: `damagePlayer` absorbs into `playerShield` first, the hull takes
-  the remainder, and regen resumes after 6 s without contact at roughly 5 % of the pool per second;
+  the remainder, and regen resumes after 6 s without contact at roughly 2.5 % of the pool per second;
   the HUD draws a cyan shield bar under the hull. Battle Royale hull stays room-owned and bypasses this layer.
 
 Verified 2026-12-04 (boss): launching Verdant level 5 showed the `5 Boss` level button; after two
@@ -1559,11 +1559,11 @@ rooms still own hull and call `applyNetworkDamage`, so shields are campaign-only
 
 **Shield balance (2026-12-08).** The first pass was too strong: a Vagrant carried 800 shields that
 refilled at 120/s, so 4 s of quiet restored a nearly full second health bar and the run effectively
-never left full HP. Shields are now a temporary buffer worth about a third of the frame's hull
-(250–650 shields, or 400 on the shield-heavy Archon) that refills at 5 % of the pool per second, so
-a full recharge takes ~20 s of not being hit and a few enemy bursts break it; hull damage taken
-after the shield breaks stays permanent. `SHIELD_REGEN_DELAY` moved 4 → 6 s
-and `REFERENCE_SURVIVABILITY` 3600 → 2850 (the new Ironclad ceiling) so the garage armour bars keep
+never left full HP. Shields are now a fast-breaking buffer of 120–300 points (about a sixth of each
+frame's hull, with the shield-leaning Archon the outlier at 200 over a 750 hull) that trickles back at 2.5 %
+of the pool per second once 6 s pass without contact — roughly 25–35 s for a full recharge — while
+hull damage taken after the shield breaks stays permanent. `SHIELD_REGEN_DELAY` moved 4 → 6 s and
+`REFERENCE_SURVIVABILITY` 3600 → 2500 (the new Ironclad ceiling) so the garage armour bars keep
 their range.
 
 **Passives.** Only the Tempest's boost refund is simulated (`physics.refundBoost`, driven by the
