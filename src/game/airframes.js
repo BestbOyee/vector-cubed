@@ -13,6 +13,11 @@
  * Abilities are consumed by `game/AbilityManager`: `duration`/`cooldown` are in
  * seconds, `id` is the switch key. Passive lines are flavour for the roster;
  * only the ones marked `wired` are simulated by the engine.
+ *
+ * Shields are a temporary buffer, not a second hull: about a third of the
+ * frame's hull (250–650) and 5 % of that pool per second, starting 6 s after the
+ * last hit. A few enemy bursts break one, and the hull damage taken after it
+ * breaks is permanent, so a shield only blunts an opening exchange.
  */
 import { CHAPTERS } from './narrative/campaignChapters';
 import { LEVELS_PER_MAP } from './CampaignRun';
@@ -41,8 +46,8 @@ export const AIRFRAMES = {
     rotorCount: 4,
     stats: {
       hull: 1000,
-      shields: 800,
-      shieldRegen: 120,
+      shields: 300,
+      shieldRegen: 15,
       cruiseSpeed: 38,
       boostSpeed: 72,
       agility: 95,
@@ -72,8 +77,8 @@ export const AIRFRAMES = {
     rotorCount: 6,
     stats: {
       hull: 1300,
-      shields: 700,
-      shieldRegen: 160,
+      shields: 400,
+      shieldRegen: 20,
       cruiseSpeed: 44,
       boostSpeed: 86,
       agility: 115,
@@ -110,8 +115,8 @@ export const AIRFRAMES = {
     rotorCount: 4,
     stats: {
       hull: 650,
-      shields: 500,
-      shieldRegen: 200,
+      shields: 250,
+      shieldRegen: 15,
       cruiseSpeed: 52,
       boostSpeed: 105,
       agility: 145,
@@ -145,8 +150,8 @@ export const AIRFRAMES = {
     rotorCount: 8,
     stats: {
       hull: 2200,
-      shields: 1400,
-      shieldRegen: 90,
+      shields: 650,
+      shieldRegen: 25,
       cruiseSpeed: 26,
       boostSpeed: 48,
       agility: 55,
@@ -180,8 +185,8 @@ export const AIRFRAMES = {
     rotorCount: 4,
     stats: {
       hull: 800,
-      shields: 600,
-      shieldRegen: 140,
+      shields: 300,
+      shieldRegen: 15,
       cruiseSpeed: 42,
       boostSpeed: 82,
       agility: 110,
@@ -216,8 +221,8 @@ export const AIRFRAMES = {
     rotorCount: 6,
     stats: {
       hull: 750,
-      shields: 900,
-      shieldRegen: 110,
+      shields: 400,
+      shieldRegen: 20,
       cruiseSpeed: 34,
       boostSpeed: 64,
       agility: 70,
@@ -251,8 +256,8 @@ export const AIRFRAMES = {
     rotorCount: 8,
     stats: {
       hull: 1500,
-      shields: 1500,
-      shieldRegen: 180,
+      shields: 500,
+      shieldRegen: 25,
       cruiseSpeed: 48,
       boostSpeed: 98,
       agility: 130,

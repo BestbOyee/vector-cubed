@@ -54,8 +54,9 @@ const BOSS_ENRAGE_AT = 0.5;
 // run while still a threat arrow and is not on the scope yet. Fire range sits
 // just under the player's 115 m assist cone, so anything that can shoot at you
 // can also be locked.
-// Seconds out of contact before an airframe's shield starts regenerating.
-const SHIELD_REGEN_DELAY = 4.0;
+// Seconds out of contact before an airframe's shield starts regenerating. Long
+// enough that a shield only comes back when the player actually breaks off.
+const SHIELD_REGEN_DELAY = 6.0;
 
 const AI_DETECT_RANGE = 200;
 const AI_FIRE_RANGE = 110;
@@ -808,8 +809,9 @@ export class CombatManager {
     // the starter baseline every other drone trades against.
     this.playerMaxHealth = options.hull ?? 1000;
     this.playerHealth = this.playerMaxHealth;
-    // Shield layer: absorbs damage before the hull, then refills after a few
-    // seconds out of contact. Hull never regenerates.
+    // Shield layer: absorbs damage before the hull, then trickles back after a
+    // few seconds out of contact. Small and slow on purpose; the hull never
+    // regenerates, so shields only blunt an opening exchange.
     this.playerMaxShield = Math.max(0, options.shield ?? 0);
     this.playerShield = this.playerMaxShield;
     this.shieldRegenRate = Math.max(0, options.shieldRegen ?? 0);
@@ -2813,7 +2815,8 @@ export class CombatManager {
     if (this.secondaryCooldown > 0) this.secondaryCooldown -= delta;
     if (this.activeReloadFlash > 0) this.activeReloadFlash = Math.max(0, this.activeReloadFlash - delta);
 
-    // Shield regen waits out a short contact window, then refills toward max.
+    // Shield regen waits out a contact window, then trickles toward max at the
+    // frame's rate (a few percent of the pool per second).
     if (this.playerMaxShield > 0 && this.playerShield < this.playerMaxShield) {
       if (this.shieldRegenDelay > 0) {
         this.shieldRegenDelay = Math.max(0, this.shieldRegenDelay - delta);

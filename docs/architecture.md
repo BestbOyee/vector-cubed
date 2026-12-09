@@ -268,7 +268,7 @@ only dropped a bouncing sphere. `H` altitude hold was removed in the same pass.
 
 ### 4.3 Combat & AI — `src/physics/CombatManager.js`
 
-- Player: hull **and** shields from the equipped airframe (Vagrant: 1000 hull / 800 shields);
+- Player: hull **and** shields from the equipped airframe (Vagrant: 1000 hull / 300 shields);
   20 damage per enemy bolt, collision damage from surface-normal impacts
   > 8 m/s (`round((speed − 8) × 6)`), 3 s respawn at origin. The HUD renders this as a percentage
   of the max (0–100 %).
@@ -994,8 +994,8 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   saved builds. The Tempest passive refunds 30 % of the boost recharge on a kill. The HUD draws a
   chip with the ability name, `F` hint, active/ready/cooldown state and a charge bar.
   Shields are a real damage layer: `damagePlayer` absorbs into `playerShield` first, the hull takes
-  the remainder, and regen resumes after 4 s without contact; the HUD draws a cyan shield bar under
-  the hull. Battle Royale hull stays room-owned and bypasses this layer.
+  the remainder, and regen resumes after 6 s without contact at roughly 5 % of the pool per second;
+  the HUD draws a cyan shield bar under the hull. Battle Royale hull stays room-owned and bypasses this layer.
 
 Verified 2026-12-04 (boss): launching Verdant level 5 showed the `5 Boss` level button; after two
 cleared waves the Dreadnought appeared as one hostile with a 900/900 bar, 2.4 mesh scale and 9 m hit
@@ -1553,9 +1553,18 @@ sheet cruise speed. The Vagrant therefore matches the retired starter's 125 DPS 
 
 **Shields.** Hull and shields are separate pools. `CombatManager.damagePlayer()` absorbs into the
 shield first and puts the remainder on the hull; all bolt, hazard and collision paths use it, and
-`shieldRegen` refills toward max after 4 s without contact. Respawning/reset restores both pools.
+`shieldRegen` ticks toward max after 6 s without contact. Respawning/reset restores both pools.
 The HUD draws a cyan `SHIELDS` bar under `HULL INTEGRITY` when the frame has one. Battle Royale
 rooms still own hull and call `applyNetworkDamage`, so shields are campaign-only there.
+
+**Shield balance (2026-12-08).** The first pass was too strong: a Vagrant carried 800 shields that
+refilled at 120/s, so 4 s of quiet restored a nearly full second health bar and the run effectively
+never left full HP. Shields are now a temporary buffer worth about a third of the frame's hull
+(250–650 shields, or 400 on the shield-heavy Archon) that refills at 5 % of the pool per second, so
+a full recharge takes ~20 s of not being hit and a few enemy bursts break it; hull damage taken
+after the shield breaks stays permanent. `SHIELD_REGEN_DELAY` moved 4 → 6 s
+and `REFERENCE_SURVIVABILITY` 3600 → 2850 (the new Ironclad ceiling) so the garage armour bars keep
+their range.
 
 **Passives.** Only the Tempest's boost refund is simulated (`physics.refundBoost`, driven by the
 kill counter in `AbilityManager.update`) and only that one is rendered in the shop. The other
