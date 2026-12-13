@@ -10,9 +10,13 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
  * thruster plumbing in place: those carry gameplay state (heat, blur, muzzle
  * glow) that a static mesh cannot.
  *
- * A DRACOLoader is created per call and pointed at the decoder copied into
- * `/draco`, so no runtime CDN fetch is required. Models are ~20–80 KB after
- * Draco (from 165–620 KB), which is why they can be loaded at deploy.
+ * Hostiles use the same bank through `HOSTILE_HULLS`, so a wave of five reads
+ * as five different machines instead of five copies of one box.
+ *
+ * A DRACOLoader is created once and pointed at the decoder copied into
+ * `/draco`, so no runtime CDN fetch is required. Parsed templates are cached by
+ * URL and cloned per mount: five hostiles sharing a chassis cost one download
+ * and one parse, and a respawn costs nothing.
  */
 const MODEL_FILES = {
   VAGRANT: '/models/airframes/vagrant.glb',
@@ -24,28 +28,70 @@ const MODEL_FILES = {
   ASCENDANT: '/models/airframes/ascendant.glb',
 };
 
+/** Hostile archetype → hull. The boss gets the largest frame in the bank. */
+export const HOSTILE_HULLS = {
+  brawler: 'TALON',
+  sniper: 'NIGHTSHADE',
+  interceptor: 'TEMPEST',
+  gunship: 'IRONCLAD',
+  boss: 'ASCENDANT',
+};
+
+const templates = new Map();
+let draco = null;
+
+function getDraco() {
+  if (!draco) {
+    draco = new DRACOLoader();
+    draco.setDecoderPath('/draco/');
+  }
+  return draco;
+}
+
+function loadTemplate(url) {
+  let pending = templates.get(url);
+  if (!pending) {
+    const loader = new GLTFLoader();
+    loader.setDRACOLoader(getDraco());
+    pending = new Promise((resolve, reject) => {
+      loader.load(url, (gltf) => resolve(gltf.scene), undefined, reject);
+    });
+    // A failed fetch must not poison the cache: the next mount retries.
+    pending.catch(() => templates.delete(url));
+    templates.set(url, pending);
+  }
+  return pending;
+}
+
 /**
  * Load `airframeId` and mount it into `group`, normalising its size to
  * `targetLength` metres along its longest horizontal axis. Returns a handle so
  * the world can cancel a load that resolves after teardown.
+ *
+ * `tint` multiplies the hull's baked colour, which is how hostiles stay
+ * visually distinct from the player without a second model bank.
  */
-export function attachAirframeModel({ group, airframeId, targetLength = 2.4, targetY = 0.02, onMounted }) {
+export function attachAirframeModel({
+  group,
+  airframeId,
+  targetLength = 2.4,
+  targetY = 0.02,
+  tint = null,
+  onMounted,
+}) {
   const url = MODEL_FILES[airframeId];
   if (!url) return { dispose() {} };
 
   let disposed = false;
   let mounted = null;
+  const ownedMaterials = [];
 
-  const draco = new DRACOLoader();
-  draco.setDecoderPath('/draco/');
-  const gltfLoader = new GLTFLoader();
-  gltfLoader.setDRACOLoader(draco);
-
-  gltfLoader.load(
-    url,
-    (gltf) => {
+  loadTemplate(url)
+    .then((template) => {
       if (disposed) return;
-      const model = gltf.scene;
+      // Clone so each mount owns its transform and materials; geometry stays
+      // shared with the cached template.
+      const model = template.clone(true);
 
       // Centre on the origin, then scale by the horizontal footprint so every
       // chassis occupies roughly the same volume as the quad it replaces. The
@@ -65,27 +111,31 @@ export function attachAirframeModel({ group, airframeId, targetLength = 2.4, tar
         -centre.y * scale + targetY,
         -centre.z * scale
       );
+
+      const tintColor = tint ? new THREE.Color(tint) : null;
       model.traverse((child) => {
         if (!child.isMesh) return;
         child.castShadow = true;
         child.receiveShadow = true;
-        // Hulls keep their own baked materials; the scene environment map and
-        // CSM patch are picked up automatically once they join the graph.
+        // Per-mount material clone: tinting one hostile must not repaint the
+        // player's hull, and the visor's FLIR swap mutates materials in place.
+        const source = Array.isArray(child.material) ? child.material : [child.material];
+        const cloned = source.map((material) => {
+          const copy = material.clone();
+          if (tintColor && copy.color) copy.color.multiply(tintColor);
+          ownedMaterials.push(copy);
+          return copy;
+        });
+        child.material = Array.isArray(child.material) ? cloned : cloned[0];
       });
 
       group.add(model);
       mounted = model;
       onMounted?.(model);
-
-      // Free the decoder as soon as the geometry is uploaded.
-      draco.dispose();
-    },
-    undefined,
-    () => {
+    })
+    .catch(() => {
       // A missing or corrupt model leaves the procedural chassis visible.
-      draco.dispose();
-    }
-  );
+    });
 
   return {
     get model() {
@@ -97,7 +147,8 @@ export function attachAirframeModel({ group, airframeId, targetLength = 2.4, tar
         mounted.removeFromParent();
         mounted = null;
       }
-      draco.dispose();
+      ownedMaterials.forEach((material) => material.dispose());
+      ownedMaterials.length = 0;
     },
   };
 }

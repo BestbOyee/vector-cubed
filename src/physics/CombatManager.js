@@ -9,6 +9,7 @@ import {
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createColliderGrid } from '../utils/colliderGrid';
 import { applyPbrMaps } from '../utils/pbrTextures';
+import { attachAirframeModel, HOSTILE_HULLS } from '../game/airframeModels';
 import { SECONDARY_MODES } from '../game/secondaryWeapons';
 
 // A bolt is one mesh with one material, so its three visual stages (core,
@@ -31,6 +32,38 @@ const MUZZLE_FLASH_TIME = 0.06;
 const MUZZLE_LIGHT_INTENSITY = 6;
 // The flash lights the drone, not the canyon floor: keep its range short.
 const MUZZLE_LIGHT_DISTANCE = 10;
+
+// Weapon-hit energy bursts: a 64-frame atlas (8x8) played on a billboard pool.
+// Frames 0-7 are the empty lead-in, so playback starts at frame 8.
+const ENERGY_BURST_COUNT = 10;
+const ENERGY_BURST_TIME = 0.32;
+const ENERGY_BURST_FIRST_FRAME = 8;
+const ENERGY_BURST_FRAMES = 24;
+const ENERGY_BURST_VERT = /* glsl */ `
+  varying vec2 vUv;
+  void main() {
+    vUv = uv;
+    // Billboard in view space: the quad always faces the camera, so a burst
+    // reads the same from the chase cam, FPV and photo mode.
+    vec4 mv = modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0);
+    mv.xy += position.xy;
+    gl_Position = projectionMatrix * mv;
+  }
+`;
+const ENERGY_BURST_FRAG = /* glsl */ `
+  uniform sampler2D uMap;
+  uniform float uFrame;
+  uniform float uOpacity;
+  uniform vec3 uColor;
+  varying vec2 vUv;
+  void main() {
+    float col = mod(uFrame, 8.0);
+    float row = floor(uFrame / 8.0);
+    vec2 uv = (vUv + vec2(col, 7.0 - row)) * 0.125;
+    vec4 tex = texture2D(uMap, uv);
+    gl_FragColor = vec4(tex.rgb * uColor, tex.a * uOpacity);
+  }
+`;
 
 // Projectile sweep: a bolt is a segment from last frame's position, not a
 // point, so a fast bolt cannot tunnel through a ridge or a rock between frames.
@@ -1026,6 +1059,37 @@ export class CombatManager {
     this.scene.add(this.smokeMesh);
     this.explosionSprite = createSoftSprite();
 
+    // Energy burst sheet for weapon hits (OpenGameArt, CC0). One shared texture
+    // and a small billboard pool: each burst owns a ShaderMaterial so its frame
+    // and fade advance independently without cloning the 1K atlas.
+    this.energyAtlas = new THREE.TextureLoader().load('/textures/vfx/energy_atlas.png');
+    this.energyAtlas.colorSpace = THREE.SRGBColorSpace;
+    this.energyBursts = [];
+    const burstGeometry = new THREE.PlaneGeometry(1, 1);
+    for (let i = 0; i < ENERGY_BURST_COUNT; i += 1) {
+      const material = new THREE.ShaderMaterial({
+        uniforms: {
+          uMap: { value: this.energyAtlas },
+          uFrame: { value: 0 },
+          uOpacity: { value: 0 },
+          uColor: { value: new THREE.Color('#7dd3fc') },
+        },
+        vertexShader: ENERGY_BURST_VERT,
+        fragmentShader: ENERGY_BURST_FRAG,
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const mesh = new THREE.Mesh(burstGeometry, material);
+      mesh.visible = false;
+      mesh.frustumCulled = false;
+      mesh.renderOrder = 6;
+      this.scene.add(mesh);
+      this.energyBursts.push({ mesh, material, life: 0, size: 1 });
+    }
+    this.energyBurstGeometry = burstGeometry;
+    this.energyBurstCursor = 0;
+
     // Hull shards are one shared geometry/material and a capped mesh pool; a
     // death only re-arms six of them and hides them again after a few seconds.
     this.fragmentGeometry = new THREE.TetrahedronGeometry(0.48, 0);
@@ -1119,6 +1183,21 @@ export class CombatManager {
     droneGroup.position.copy(pos);
     this.scene.add(droneGroup);
 
+    // Real hull per archetype, tinted cool so friend and foe read apart at
+    // range. Rotors, arms and weapon pods stay procedural: they animate.
+    const hull = attachAirframeModel({
+      group: droneGroup,
+      airframeId: HOSTILE_HULLS[isBoss ? 'boss' : (archetype?.id ?? 'brawler')] ?? 'TALON',
+      targetLength: isBoss ? 3.4 : 2.2,
+      targetY: 0.04,
+      tint: isBoss ? '#c9b6ff' : '#9fb0c9',
+      onMounted: () => {
+        droneGroup.traverse((child) => {
+          if (child.userData.proceduralHull) child.visible = false;
+        });
+      },
+    });
+
     // Death fire is parented to the hull so it follows the tumble for free.
     // One material per hostile keeps the flicker independent; five drones is a
     // trivial material count and the texture is shared.
@@ -1154,6 +1233,7 @@ export class CombatManager {
     return {
       id: index,
       mesh: droneGroup,
+      hull,
       spatial,
       position: pos.clone(),
       velocity: new THREE.Vector3(),
@@ -1360,6 +1440,11 @@ export class CombatManager {
     if (enemy.stunTimer > 0) enemy.stunTimer = Math.max(0, enemy.stunTimer - 0.15);
     enemy.health -= Math.max(1, Math.round(amount));
     this._playHitSound();
+    this._spawnEnergyBurst(
+      enemy.position,
+      enemy.isBoss ? '#fbbf24' : '#7dd3fc',
+      enemy.isBoss ? 5.5 : 2.6
+    );
     if (enemy.health > 0) {
       enemy.lastHazardSource = source;
       return false;
@@ -1385,10 +1470,44 @@ export class CombatManager {
       remaining = scaled - absorbed;
       // Collapse cue: high tinnitus over a ducked bass bed.
       if (this.playerShield <= 0) this.audio?.playShieldBreak?.();
+      else this._spawnEnergyBurst(this._playerPosition, '#38bdf8', 3.4);
     }
     this.playerHealth = Math.max(0, this.playerHealth - remaining);
     this.shieldRegenDelay = SHIELD_REGEN_DELAY;
     return scaled;
+  }
+
+  /** Re-arm one pooled billboard at `position`; oldest burst is reused. */
+  _spawnEnergyBurst(position, color = '#7dd3fc', size = 2.6) {
+    if (!position || !this.energyBursts?.length) return;
+    const burst = this.energyBursts[this.energyBurstCursor];
+    this.energyBurstCursor = (this.energyBurstCursor + 1) % this.energyBursts.length;
+    burst.life = 0;
+    burst.size = size;
+    burst.material.uniforms.uColor.value.set(color);
+    burst.material.uniforms.uOpacity.value = 0.95;
+    burst.material.uniforms.uFrame.value = ENERGY_BURST_FIRST_FRAME;
+    burst.mesh.position.copy(position);
+    burst.mesh.scale.setScalar(size);
+    burst.mesh.visible = true;
+  }
+
+  _updateEnergyBursts(delta) {
+    if (!this.energyBursts) return;
+    for (const burst of this.energyBursts) {
+      if (!burst.mesh.visible) continue;
+      burst.life += delta;
+      const t = burst.life / ENERGY_BURST_TIME;
+      if (t >= 1) {
+        burst.mesh.visible = false;
+        burst.material.uniforms.uOpacity.value = 0;
+        continue;
+      }
+      burst.material.uniforms.uFrame.value =
+        ENERGY_BURST_FIRST_FRAME + Math.min(ENERGY_BURST_FRAMES - 1, Math.floor(t * ENERGY_BURST_FRAMES));
+      burst.material.uniforms.uOpacity.value = (1 - t) * 0.95;
+      burst.mesh.scale.setScalar(burst.size * (0.7 + t * 0.9));
+    }
   }
 
   applyHazardDamage(amount, playerYaw, kind = 'hazard') {
@@ -1748,10 +1867,14 @@ export class CombatManager {
 
     const body = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.35, 1.0), darkMat);
     body.castShadow = true;
+    // Fallback chassis: hidden as soon as the GLB hull lands, kept visible if
+    // the model fetch fails so a hostile is never an invisible hitbox.
+    body.userData.proceduralHull = true;
     group.add(body);
 
     const eye = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.15, 0.3), redMat);
     eye.position.set(0, 0.05, 0.45);
+    eye.userData.proceduralHull = true;
     group.add(eye);
 
     const rotors = [];
@@ -2884,6 +3007,7 @@ export class CombatManager {
   update(delta, playerPhysics) {
     // Waves spawn relative to where the player is now, not the spawn ring.
     this._playerPosition = playerPhysics.position;
+    this._updateEnergyBursts(delta);
     if (this._hitSoundCooldown > 0) this._hitSoundCooldown = Math.max(0, this._hitSoundCooldown - delta);
     if (this.laserCooldown > 0) this.laserCooldown -= delta;
     if (this.secondaryCooldown > 0) this.secondaryCooldown -= delta;
@@ -4152,6 +4276,7 @@ export class CombatManager {
     this.enemies.forEach((e) => {
       if (e.isRemote) return;
       this.scene.remove(e.mesh);
+      e.hull?.dispose();
       e.deathFire.material.dispose();
     });
     this.explosions.forEach((e) => this.scene.remove(e.points));
@@ -4169,6 +4294,13 @@ export class CombatManager {
     this.smokeGeometry.dispose();
     this.smokeMaterial.dispose();
     this.vfxAtlas?.dispose();
+    this.energyBursts?.forEach((burst) => {
+      this.scene.remove(burst.mesh);
+      burst.material.dispose();
+    });
+    this.energyBurstGeometry?.dispose();
+    this.energyAtlas?.dispose();
+    this.energyBursts = [];
     this.explosionSprite.dispose();
     this.fragments.forEach((f) => this.scene.remove(f.mesh));
     this.fragmentGeometry.dispose();

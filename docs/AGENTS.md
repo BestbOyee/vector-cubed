@@ -10,7 +10,7 @@ this file is how to work on it and what to do next.
 
 1. **EXTERNAL ASSETS LIVE IN `public/` AND ARE CREDITED.** The presentation layer uses CC0
    assets: HDR panoramas (`public/textures/sky`), ambientCG PBR sets (`public/textures/pbr`),
-   Draco GLB airframes (`public/models/airframes`), an OpenGameArt flipbook
+   Draco GLB airframes (   `public/models/airframes`, used by the player roster, every hostile archetype and the boss), an OpenGameArt flipbook
    (`public/textures/vfx`) and Freesound layers (`public/audio`), plus self-hosted
    `@fontsource` faces. Every file is listed with its source and licence in `CREDITS.md`; add a
    row there before shipping a new asset. Nothing is fetched from a CDN at runtime (the Draco

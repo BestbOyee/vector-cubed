@@ -157,7 +157,8 @@ Plus an ~83 kB stylesheet (13.5 kB gzip; the exact size moves with what Tailwind
 |---|---|---|
 | Flight model | ✅ Working | Lift/cruise decoupled, 3 s boost burst + 12 s recharge, airbrake, slope-aware collision, prop spheres, arena wall |
 | Chase/FPV camera | ✅ Working | Spring-damper, FOV-on-speed, terrain + prop pull-in |
-| Combat | ✅ Working | Waves of hostiles, 200 m sight, archetype fire ranges 106–180 m, traveling bolts, sticky aim assist, magazines + reloads, per-airframe two-slot secondary racks (five modes), active reload, weak-point damage, respawn, explosions |
+| Combat | ✅ Working | Waves of hostiles, weapon-hit energy bursts, 200 m sight, archetype fire ranges 106–180 m, traveling bolts, sticky aim assist, magazines + reloads, per-airframe two-slot secondary racks (five modes), active reload, weak-point damage, respawn, explosions |
+| Airframe art | ✅ | The player roster, all four hostile archetypes and the boss mount Draco GLB hulls from one cached template bank (`game/airframeModels.js`); each mount clones its materials so hostile tints and the visor's FLIR swap stay independent. Rotors, arms, weapon pods, heat and muzzle glow stay procedural because they animate. Hit sparks come from a 64-frame energy atlas on a billboard pool |
 | AI | ✅ FSM | Explicit `PATROL → SEARCH → CHASE → ATTACK → EVADE` with four archetypes, anvil/hammer roles, predictive bursts, vulnerability aggression, cover masking, 22 m flocking separation, attack jinking, reactive evasion and interceptor boom-and-zoom; the boss keeps its own orbit/strafe/volley routine |
 | Map modules | ✅ 10 of 10 | all arenas are registered modules: eight 800² heightfields plus a flooded heightfield and a 390 m station deck |
 | Prop collision | ✅ | Every solid prop in all 10 modules has a world-space collider; no legacy generation branch remains |
