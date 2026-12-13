@@ -6,6 +6,7 @@ import { EnvironmentManager } from '../physics/EnvironmentManager';
 import { AbilityManager } from '../game/AbilityManager';
 import EngineSound from '../audio/EngineSound';
 import { disposeRadioAudio, setRadioLevel, setRadioMuted } from '../audio/RadioAudio';
+import { createSpatialAudio } from '../audio/SpatialAudio';
 import { skinColor } from '../game/upgrades';
 import { secondaryModesFor } from '../game/secondaryWeapons';
 import { createRingZone } from '../game/RingZone';
@@ -17,10 +18,12 @@ import { buildSkyDome } from '../utils/skyDome';
 import {
   createParticleField,
   createCloudLayer,
-  createEnvironment,
   createValleyMist,
 } from '../utils/atmosphere';
-import { generateCarbonWeave, generateRotorBlurTexture } from '../utils/proceduralTextures';
+import { createHdriEnvironment } from '../utils/hdriEnvironment';
+import { generateRotorBlurTexture } from '../utils/proceduralTextures';
+import { applyPbrMaps, createPbrMaterialSet } from '../utils/pbrTextures';
+import { attachAirframeModel } from '../game/airframeModels';
 import { createGroundClutter } from '../utils/clutter';
 import { bindingActionForCode, resolveRenderScale } from '../game/settings';
 import { createAdaptiveResolution } from '../game/quality';
@@ -28,12 +31,21 @@ import { createRotorDownwash } from '../utils/downwash';
 import { createBoostTrail } from '../utils/boostTrail';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
-import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import {
+  BloomEffect,
+  ChromaticAberrationEffect,
+  EffectComposer,
+  EffectPass,
+  RenderPass,
+  ToneMappingEffect,
+  ToneMappingMode,
+} from 'postprocessing';
+import {
+  ExposureEffect,
+  GradeEffect,
+  MotionBlurEffect,
+  VisionEffect,
+} from '../postfx/effects';
 import { CSM } from 'three/addons/csm/CSM.js';
 
 const MATERIAL_TEXTURE_SLOTS = [
@@ -46,61 +58,6 @@ const MATERIAL_TEXTURE_SLOTS = [
 // terrain and rock sit below 1.0 and keep their matte PBR response.
 const BLOOM = { strength: 0.62, radius: 0.4, threshold: 1.0 };
 
-// GTAO renders a normal/depth G-buffer plus an AO and a denoise pass, so it is
-// the most expensive thing in the chain at full resolution (~3.9 ms at
-// 1440x900 on an M5). Half resolution with a full-res blend keeps the contact
-// shading and costs roughly a third.
-const AO_SCALE = 0.5;
-
-// Camera motion smear. A true velocity-buffer blur needs per-pixel depth and
-// motion vectors; this is the cheap cinematic stand-in: the previous frame's
-// view-projection tells us where the view centre has slid to (panning during
-// turns), and airspeed adds an outward radial streak from the centre. No depth
-// fetch, so no halos or NaN columns around thin geometry, and the cost is six
-// texture taps only when something is actually moving.
-const MOTION_BLUR_MAX = 0.011;
-const MOTION_BLUR_PAN_GAIN = 1.0;
-const MOTION_BLUR_RADIAL_GAIN = 0.02;
-
-const MotionBlurShader = {
-  uniforms: {
-    tDiffuse: { value: null },
-    uPan: { value: new THREE.Vector2() },
-    uRadial: { value: 0 },
-    uMaxBlur: { value: MOTION_BLUR_MAX },
-  },
-  vertexShader: /* glsl */ `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
-    }`,
-  fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse;
-    uniform vec2 uPan;
-    uniform float uRadial;
-    uniform float uMaxBlur;
-    varying vec2 vUv;
-
-    void main() {
-      vec3 color = texture2D( tDiffuse, vUv ).rgb;
-
-      vec2 delta = uPan + ( vUv - 0.5 ) * uRadial;
-      float lengthDelta = length( delta );
-      if ( lengthDelta > uMaxBlur ) delta *= uMaxBlur / lengthDelta;
-
-      if ( dot( delta, delta ) > 1e-10 ) {
-        const int TAPS = 8;
-        vec3 accumulated = color;
-        for ( int i = 1; i <= TAPS; i++ ) {
-          accumulated += texture2D( tDiffuse, vUv - delta * ( float( i ) / float( TAPS ) ) ).rgb;
-        }
-        color = accumulated / float( TAPS + 1 );
-      }
-
-      gl_FragColor = vec4( color, 1.0 );
-    }`,
-};
 
 // Height-based fog. three's FogExp2 only knows distance, so a density thick
 // enough to make a canyon floor moody also turns the sky to milk at 45 m. The
@@ -128,205 +85,6 @@ export const THRUSTER_COLOR = new THREE.Color('#7dd3fc').multiplyScalar(1.6);
 const NAV_PORT_COLOR = new THREE.Color('#ff2b2b').multiplyScalar(2.0);
 const NAV_STARBOARD_COLOR = new THREE.Color('#34ff86').multiplyScalar(2.0);
 export const STROBE_COLOR = new THREE.Color('#ffffff').multiplyScalar(2.6);
-
-// Final lens pass, after OutputPass so it works on the finished sRGB image:
-// boost speed smear, corner fringing, a restrained split tone, vignette and
-// animated grain. All of it is uniform-branched, so nothing is paid at rest.
-const FinalGradeShader = {
-  uniforms: {
-    tDiffuse: { value: null },
-    uBoost: { value: 0 },
-    uTime: { value: 0 },
-    uResolution: { value: new THREE.Vector2(1, 1) },
-    // Volcanic heat haze: screen-space lava sources from the map module.
-    // xy = uv, z = radius in uv-y units, w = intensity (0 = inactive).
-    uHeat: { value: Array.from({ length: 12 }, () => new THREE.Vector4()) },
-    uHeatCount: { value: 0 },
-    uHeatStrength: { value: 0 },
-    uGrain: { value: 1 },
-    uFringe: { value: 1 },
-    uSpeedLines: { value: 1 },
-    uVignette: { value: 1 },
-  },
-  vertexShader: /* glsl */ `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
-    }`,
-  fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse;
-    uniform float uBoost;
-    uniform float uTime;
-    uniform vec2 uResolution;
-    uniform vec4 uHeat[ 12 ];
-    uniform int uHeatCount;
-    uniform float uHeatStrength;
-    uniform float uGrain;
-    uniform float uFringe;
-    uniform float uSpeedLines;
-    uniform float uVignette;
-    varying vec2 vUv;
-
-    void main() {
-      vec2 p = ( vUv - 0.5 ) * 2.0;
-      float radius = length( p );
-
-      // Flat lens: the camera image is sampled straight through, so terrain
-      // edges and horizon lines stay undistorted across the whole viewport.
-      vec2 visorUv = vUv;
-      vec3 color = texture2D( tDiffuse, visorUv ).rgb;
-
-      // Volcanic heat haze: warp the image inside the projected lava channel.
-      // The map module owns the world-space sources; App projects them each
-      // frame, so the other arenas carry the uniform branch and nothing else.
-      if ( uHeatStrength > 0.001 ) {
-        float aspect = uResolution.x / uResolution.y;
-        float heatMask = 0.0;
-        for ( int i = 0; i < 12; i++ ) {
-          if ( i >= uHeatCount ) break;
-          vec4 source = uHeat[ i ];
-          if ( source.w <= 0.001 ) continue;
-          vec2 d = ( vUv - source.xy ) * vec2( aspect, 1.0 );
-          heatMask = max(
-            heatMask,
-            source.w * ( 1.0 - smoothstep( 0.1, 1.0, length( d ) / max( source.z, 0.001 ) ) )
-          );
-        }
-        if ( heatMask > 0.002 ) {
-          float t = uTime * 1.7;
-          vec2 warp = vec2(
-            sin( vUv.y * 130.0 + t * 3.1 ) * sin( vUv.x * 47.0 - t * 2.3 ),
-            sin( vUv.x * 110.0 + t * 2.7 ) * 0.6
-          ) * 0.0032 * heatMask;
-          color.r = texture2D( tDiffuse, visorUv + warp ).r;
-          color.g = texture2D( tDiffuse, visorUv + warp * 0.5 ).g;
-          color.b = texture2D( tDiffuse, visorUv - warp ).b;
-        }
-      }
-
-      // Radial speed smear: the centre of frame (where the drone sits) stays
-      // sharp and the periphery stretches outward while boosting.
-      if ( uBoost > 0.01 && uSpeedLines > 0.5 ) {
-        // Small peripheral offsets only: wide taps pull sky inward across the
-        // whole frame and turn boost into a white veil instead of a stretch.
-        vec2 smear = p * 0.008 * uBoost;
-        vec3 accumulated = color;
-        for ( int i = 1; i <= 4; i++ ) {
-          accumulated += texture2D( tDiffuse, visorUv - smear * float( i ) ).rgb;
-        }
-        color = mix( color, accumulated / 5.0, smoothstep( 0.35, 1.05, radius ) * uBoost * 0.55 );
-      }
-
-      // Speed lines: thin radial streaks in the outer frame, one per angular
-      // slot, travelling outward with a per-slot phase offset. Same uBoost
-      // branch as the smear, so a stationary frame pays nothing.
-      if ( uBoost > 0.01 && uSpeedLines > 0.5 ) {
-        float angle01 = atan( p.y, p.x ) / 6.2831853 + 0.5;
-        float slot = floor( angle01 * 48.0 );
-        float slotLocal = fract( angle01 * 48.0 );
-        float slotSeed = fract( sin( slot * 91.733 ) * 43758.5453 );
-        float thin = smoothstep( 0.44, 0.5, slotLocal ) * ( 1.0 - smoothstep( 0.5, 0.56, slotLocal ) );
-        float travel = fract( radius * 1.6 - uTime * ( 1.4 + slotSeed * 1.2 ) + slotSeed * 7.0 );
-        float streak = smoothstep( 0.0, 0.1, travel ) * ( 1.0 - smoothstep( 0.35, 0.85, travel ) );
-        float outer = smoothstep( 0.6, 1.1, radius );
-        color += vec3( 0.75, 0.9, 1.0 ) * thin * streak * outer * uBoost * 0.5;
-      }
-
-      // Lens fringing toward the corners, stronger under boost.
-      float fringe = uFringe * ( 0.0009 + uBoost * 0.0022 ) * smoothstep( 0.25, 1.25, radius );
-      vec2 axis = normalize( p + vec2( 1e-5 ) ) * fringe;
-      color.r = texture2D( tDiffuse, visorUv + axis ).r;
-      color.b = texture2D( tDiffuse, visorUv - axis ).b;
-
-      // Restrained split tone (cool shadows, warm highlights) with a little
-      // contrast. Small enough that the arena colours still read as authored.
-      float luma = dot( color, vec3( 0.2126, 0.7152, 0.0722 ) );
-      color *= mix( vec3( 0.96, 1.0, 1.04 ), vec3( 1.04, 1.0, 0.96 ), smoothstep( 0.1, 0.8, luma ) );
-      color = ( color - 0.5 ) * 1.03 + 0.5;
-
-      // Vignette: permanent 0.12 edge falloff, ramping with boost, cool rim.
-      float edge = smoothstep( 0.55, 1.3, radius ) * uVignette;
-      color *= 1.0 - edge * ( 0.12 + uBoost * 0.42 );
-      color += vec3( 0.10, 0.22, 0.35 ) * edge * uBoost * 0.3;
-
-      // Animated grain weighted to the mids and shadows: it breaks up banding
-      // in sky gradients and fog without speckling the emitters.
-      float grain = fract( sin( dot( vUv * uResolution + uTime * 60.0, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 ) - 0.5;
-      color += grain * 0.03 * ( 1.0 - smoothstep( 0.35, 0.95, luma ) ) * uGrain;
-
-      gl_FragColor = vec4( clamp( color, 0.0, 1.0 ), 1.0 );
-    }`,
-};
-
-// Diegetic visor modes, applied after the grade pass so they operate on the
-// finished image exactly like a camera sensor. Mode 0 is a passthrough (the
-// shader still runs, but the branch is one uniform compare). FLIR leans on the
-// material swap in App: hot objects are rendered unlit white, so they sit at the
-// top of this ramp regardless of how they are lit. NVG is a Sobel edge pass.
-const VisionShader = {
-  uniforms: {
-    tDiffuse: { value: null },
-    uMode: { value: 0 },
-    uTime: { value: 0 },
-    uResolution: { value: new THREE.Vector2(1, 1) },
-  },
-  vertexShader: /* glsl */ `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
-    }`,
-  fragmentShader: /* glsl */ `
-    uniform sampler2D tDiffuse;
-    uniform float uMode;
-    uniform float uTime;
-    uniform vec2 uResolution;
-    varying vec2 vUv;
-
-    float luma( vec3 c ) { return dot( c, vec3( 0.299, 0.587, 0.114 ) ); }
-
-    void main() {
-      vec3 color = texture2D( tDiffuse, vUv ).rgb;
-
-      if ( uMode > 0.5 && uMode < 1.5 ) {
-        // A heat source is rendered unlit white by the material swap, so the
-        // metric is whiteness, not brightness: saturated sand and a golden-hour
-        // sky are bright but cold, and they stay in the dark end of the ramp.
-        float mx = max( max( color.r, color.g ), color.b );
-        float mn = min( min( color.r, color.g ), color.b );
-        float sat = mx > 1e-4 ? ( mx - mn ) / mx : 0.0;
-        float whiteness = mx * ( 1.0 - sat );
-        float heat = pow( clamp( whiteness, 0.0, 1.0 ), 2.2 );
-
-        vec3 ramp = mix( vec3( 0.01, 0.02, 0.07 ), vec3( 0.35, 0.03, 0.16 ), smoothstep( 0.03, 0.22, heat ) );
-        ramp = mix( ramp, vec3( 0.98, 0.55, 0.08 ), smoothstep( 0.22, 0.55, heat ) );
-        ramp = mix( ramp, vec3( 1.0, 0.98, 0.94 ), smoothstep( 0.55, 0.85, heat ) );
-        // Cold detail: a trace of the lit image in blue-grey keeps ridges and
-        // props legible without dragging the terrain back into the warm band.
-        float detail = clamp( luma( color ), 0.0, 1.0 ) * 0.07;
-        ramp += vec3( 0.35, 0.55, 0.9 ) * detail;
-        float noise = fract( sin( dot( vUv * uResolution + uTime * 37.0, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 ) - 0.5;
-        ramp += noise * 0.035;
-        ramp *= 0.94 + 0.06 * sin( vUv.y * uResolution.y * 1.7 );
-        color = ramp;
-      } else if ( uMode > 1.5 ) {
-        // Green edge detection: brightness feeds a glow, a Sobel picks out
-        // silhouettes, everything else falls to near-black.
-        vec2 texel = 1.0 / uResolution;
-        float centre = luma( color );
-        float dx = luma( texture2D( tDiffuse, vUv + vec2( texel.x, 0.0 ) ).rgb )
-                 - luma( texture2D( tDiffuse, vUv - vec2( texel.x, 0.0 ) ).rgb );
-        float dy = luma( texture2D( tDiffuse, vUv + vec2( 0.0, texel.y ) ).rgb )
-                 - luma( texture2D( tDiffuse, vUv - vec2( 0.0, texel.y ) ).rgb );
-        float edge = clamp( length( vec2( dx, dy ) ) * 4.5, 0.0, 1.0 );
-        float glow = smoothstep( 0.12, 0.85, centre ) * 0.4;
-        color = vec3( 0.03, 1.0, 0.34 ) * ( 0.05 + glow + edge * 1.25 );
-      }
-
-      gl_FragColor = vec4( color, 1.0 );
-    }`,
-};
 
 // Fog, valley mist and the sky dome are authored as display colours, but the
 // HDR composer tone maps and encodes at the very end. Pre-encoding those
@@ -439,104 +197,110 @@ export function useWorld({
     // PCFSoftShadowMap was removed in r186: setting it logged a deprecation
     // warning and silently fell back to PCFShadowMap anyway.
     renderer.shadowMap.type = THREE.PCFShadowMap;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    // ACES is applied by ToneMappingEffect inside the composer; the renderer's
+    // own tone mapping stays off so the HDR buffer reaches that effect intact.
     const baseExposure = selectedMap.exposure ?? 1.25;
     renderer.toneMappingExposure = baseExposure;
 
-    // Image-based fill and metal reflections from a procedural sky gradient.
-    // Without it the metallic drone/buildings render as black silhouettes.
-    const environment = createEnvironment(renderer, {
-      zenithColor: selectedMap.hemiSkyColor ?? selectedMap.skyColor,
-      horizonColor: selectedMap.fogColor,
-      groundColor: selectedMap.hemiGroundColor ?? selectedMap.groundColor,
+    // Image-based fill and metal reflections from a photographed HDR sky.
+    // The panorama resolves asynchronously; until it lands the scene keeps the
+    // procedural gradient, and a failed fetch keeps it permanently.
+    const environment = createHdriEnvironment(renderer, selectedMap.hdri ?? 'day', {
+      colors: {
+        zenithColor: selectedMap.hemiSkyColor ?? selectedMap.skyColor,
+        horizonColor: selectedMap.fogColor,
+        groundColor: selectedMap.hemiGroundColor ?? selectedMap.groundColor,
+      },
+      onReady: (texture) => {
+        scene.environment = texture;
+        scene.environmentIntensity = selectedMap.environmentIntensity ?? 0.6;
+      },
     });
-    scene.environment = environment.texture;
     scene.environmentIntensity = selectedMap.environmentIntensity ?? 0.6;
 
     if (containerRef.current) {
       containerRef.current.appendChild(renderer.domElement);
     }
 
-    // Post-processing chain: scene → bloom → ACES/sRGB output → speed vignette.
-    // Materials skip tone mapping when they render into the composer's HDR
-    // target, so OutputPass is the single place ACES runs.
-    // MSAA stays on: motion blur takes its depth from the GTAO G-buffer rather
-    // than from a depth attachment on the composer target (a multisampled
-    // target cannot expose one, and attaching it to a composer buffer makes the
-    // blur pass sample the buffer it is writing into).
-    // MSAA on the HDR target is what actually smooths edges; the low budget
-    // halves it, which matters on the integrated GPUs that run it at 0.75x.
+    // Post-processing: pmndrs `postprocessing`, whose EffectPass inlines every
+    // effect into one uber-shader. The chain is
+    //   render → [motion blur, bloom, exposure, ACES] → [aberration, grade, visor]
+    // ACES lives in ToneMappingEffect, so the renderer's own tone mapping is
+    // off: the effect is the single place the HDR image is mapped down.
+    // MSAA on the HDR target is what smooths edges; the low budget halves it,
+    // which matters on the integrated GPUs that run it at 0.75x.
+    renderer.toneMapping = THREE.NoToneMapping;
     const msaa = settings?.graphicsPreset === 'low' ? 2 : 4;
-    const composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(
-      window.innerWidth,
-      window.innerHeight,
-      { type: THREE.HalfFloatType, samples: msaa }
-    ));
-    composer.addPass(new RenderPass(scene, camera));
-    // Ground-truth AO multiplies crevices, prop/tree roots and rock seams into
-    // the HDR buffer before bloom, which is what stops props reading as pasted
-    // onto the terrain. Radius is in world metres, so it is set for drone
-    // scale rather than the addon's 0.25 default.
-    let aoScale = settings?.ao === 'full' ? 1 : AO_SCALE;
-    let appliedAoMode = null;
-    // AO rides the same pixel ratio as the frame, so the adaptive governor's
-    // savings reach the G-buffer pass too instead of leaving it at full size.
-    let pixelRatio = 1;
-    const aoSize = (scale = aoScale) => [
-      Math.max(1, Math.round(window.innerWidth * pixelRatio * scale)),
-      Math.max(1, Math.round(window.innerHeight * pixelRatio * scale)),
-    ];
-    const gtaoPass = new GTAOPass(scene, camera, ...aoSize(), undefined, {
-      radius: 1.8,
-      distanceExponent: 1.0,
-      thickness: 1.0,
-      scale: 1.0,
-      samples: 16,
-      screenSpaceRadius: false,
+    const composer = new EffectComposer(renderer, {
+      frameBufferType: THREE.HalfFloatType,
+      multisampling: msaa,
     });
-    gtaoPass.blendIntensity = 0.9;
-    composer.addPass(gtaoPass);
-    const motionBlurPass = new ShaderPass(MotionBlurShader);
-    composer.addPass(motionBlurPass);
-    const bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(window.innerWidth, window.innerHeight),
-      BLOOM.strength,
-      BLOOM.radius,
-      BLOOM.threshold
-    );
-    composer.addPass(bloomPass);
-    const outputPass = new OutputPass();
-    composer.addPass(outputPass);
-    const gradePass = new ShaderPass(FinalGradeShader);
-    composer.addPass(gradePass);
-    // Visor modes render on the finished image, like a camera sensor.
-    const visionPass = new ShaderPass(VisionShader);
-    composer.addPass(visionPass);
+    composer.addPass(new RenderPass(scene, camera));
 
-    // Size the whole chain once before the first render: passes allocate their
-    // buffers at 1x1 until the composer sizes them. AO is then pulled back to
-    // its half-res buffers, which the blend material upsamples.
-    composer.setSize(window.innerWidth, window.innerHeight);
-    gtaoPass.setSize(...aoSize());
-    gradePass.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
-    visionPass.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
+    // HDR effects, merged into one pass.
+    const motionBlurEffect = new MotionBlurEffect();
+    const bloomEffect = new BloomEffect({
+      intensity: BLOOM.strength,
+      luminanceThreshold: BLOOM.threshold,
+      luminanceSmoothing: 0.2,
+      mipmapBlur: true,
+      radius: BLOOM.radius,
+    });
+    const exposureEffect = new ExposureEffect();
+    const toneMappingEffect = new ToneMappingEffect({ mode: ToneMappingMode.ACES_FILMIC });
+    composer.addPass(new EffectPass(camera, motionBlurEffect, bloomEffect, exposureEffect, toneMappingEffect));
+
+    // Display-referred effects, merged into a second pass: these sample the
+    // tone-mapped image, matching the old order (grade after OutputPass).
+    const chromaticEffect = new ChromaticAberrationEffect({
+      offset: new THREE.Vector2(0, 0),
+      radialModulation: true,
+      modulationOffset: 0.35,
+    });
+    const gradeEffect = new GradeEffect();
+    const visionEffect = new VisionEffect();
+    composer.addPass(new EffectPass(camera, chromaticEffect, gradeEffect, visionEffect));
+
+    const gradeUniforms = gradeEffect.uniforms;
+    const visionUniforms = visionEffect.uniforms;
+    const motionBlurUniforms = motionBlurEffect.uniforms;
+
+    // The chain is sized once, after the governor is created, below.
 
     // Fill-rate governor. It may only move *below* the preset's render scale,
     // so a laptop that keeps its frame budget never renders fewer pixels than
-    // the player asked for. `setPixelRatio` on the composer is the part the
-    // old render-scale setting was missing: the offscreen targets kept their
-    // original size, so 0.75x saved almost nothing.
+    // the player asked for. `setPixelRatio` on the composer resizes the
+    // offscreen targets too, which is the part the old render-scale setting was
+    // missing.
     let basePixelRatio = resolveRenderScale(settings?.renderScale ?? '1');
+    // postprocessing's composer has no pixel-ratio setter, and its `setSize`
+    // also resizes the renderer's canvas style. The render scale is therefore
+    // applied by sizing the whole surface to CSS × scale and letting CSS stretch
+    // it back to the viewport: that keeps the composer's targets, the renderer
+    // viewport and the canvas at one size, which a mismatched pixel ratio did
+    // not (it produced an empty frame).
+    let activePixelScale = resolveRenderScale(settings?.renderScale ?? '1');
+    let lastScaleChangeAt = 0;
+    const sizeSurface = () => {
+      const width = Math.max(1, Math.round(window.innerWidth * activePixelScale));
+      const height = Math.max(1, Math.round(window.innerHeight * activePixelScale));
+      renderer.setPixelRatio(1);
+      composer.setSize(width, height);
+      const dom = renderer.domElement;
+      dom.style.width = '100%';
+      dom.style.height = '100%';
+    };
     const applyPixelRatio = (ratio) => {
-      const next = Math.min(2, Math.max(0.5, ratio));
-      pixelRatio = next;
-      if (Math.abs(renderer.getPixelRatio() - next) > 0.001) {
-        renderer.setPixelRatio(next);
-        composer.setPixelRatio(next);
-        // composer.setSize re-sizes every pass, AO included, so put the AO
-        // buffers back on their own (smaller) grid afterwards.
-        gtaoPass.setSize(...aoSize());
-      }
+      const next = Math.min(1.25, Math.max(0.5, ratio));
+      // resize the whole surface, not just a buffer: a half-applied resize
+      // leaves the composer sampling a target it no longer owns (black frame).
+      // Rate-limit it so the governor cannot thrash the canvas between frames.
+      if (Math.abs(next - activePixelScale) < 0.08) return;
+      const now = performance.now();
+      if (now - lastScaleChangeAt < 1000) return;
+      lastScaleChangeAt = now;
+      activePixelScale = next;
+      sizeSurface();
     };
     const adaptiveResolution = createAdaptiveResolution({
       apply: applyPixelRatio,
@@ -545,6 +309,13 @@ export function useWorld({
       fpsTarget: settings?.fpsTarget ?? 0,
     });
     adaptiveResolution.reset(basePixelRatio);
+    sizeSurface();
+
+    // Photographic hull materials: created before CombatManager so hostile
+    // meshes can share the gunmetal set from their first build.
+    const hullPbr = createPbrMaterialSet('steel', { repeat: 2, anisotropy: 8 });
+    const panelPbr = createPbrMaterialSet('panel', { repeat: 3, anisotropy: 8 });
+    const enemyPbr = createPbrMaterialSet('gunmetal', { repeat: 2, anisotropy: 4 });
 
     // 2. Lighting — per-map sun direction/intensity, sky/ground bounce and exposure.
     const hemisphereLight = new THREE.HemisphereLight(
@@ -631,9 +402,9 @@ export function useWorld({
     // world-space lava sources. Only a map that opts in projects them.
     const heatSources = atmosphere.heatSources ?? [];
     const heatEnabled = Boolean(selectedMap.heatHaze) && heatSources.length > 0;
-    gradePass.uniforms.uHeatStrength.value = heatEnabled ? 1 : 0;
-    gradePass.uniforms.uHeatCount.value = Math.min(12, heatSources.length);
-    const heatVectors = gradePass.uniforms.uHeat.value;
+    gradeUniforms.get('uHeatStrength').value = heatEnabled ? 1 : 0;
+    gradeUniforms.get('uHeatCount').value = Math.min(12, heatSources.length);
+    const heatVectors = gradeUniforms.get('uHeat').value;
 
     // 5. Global weather for maps that do not own their atmosphere.
     const particleField = createParticleField({
@@ -692,6 +463,9 @@ export function useWorld({
       rotorCount: selectedDrone.rotorCount || airframe.rotorCount || 4,
     });
     let audioDisposed = false;
+    // Positional layer (enemy engines, missile fly-bys). Created with the audio
+    // context, so it is a ref rather than a build-time value.
+    const spatialRef = { current: null };
     const applyAudioMix = (s) => {
       if (!s) return;
       audio.setMix({
@@ -726,6 +500,11 @@ export function useWorld({
       applyAudioMix(settingsRef.current || settings);
       audio.playAmbience(activeMapModule.ambienceTrackId);
       audio.resume();
+      // Share the mission context with three's positional graph, then give the
+      // hostiles and missiles their Doppler sources.
+      THREE.AudioContext.setContext(audio.ctx);
+      spatialRef.current = createSpatialAudio(camera, { getGroundHeight: groundGetHeightAt });
+      combatManager.setSpatialAudio(spatialRef.current);
     });
 
     const isBattleRoyale = run?.mode === 'battleRoyale';
@@ -745,6 +524,8 @@ export function useWorld({
       // through the same spatial hash (no second grid).
       propColliders: activeMapBuilt.colliders,
       colliderGrid: physics.colliderGrid,
+      // Shared photographic surface set for every hostile hull in this world.
+      hullMaps: enemyPbr,
       // Airframe trade-offs: hull size, gun profile and the secondary rack all
       // come from the selected catalog frame.
       hull: airframe.hull,
@@ -819,21 +600,19 @@ export function useWorld({
     // 7. Dynamic Drone Mesh Construction
     const droneGroup = new THREE.Group();
 
-    // Carbon-fibre chassis: a procedural 2x2 twill supplies the normal and
-    // roughness (the albedo stays the chosen paint colour), and a view-angle
-    // edge-wear term lightens the silhouette toward bare grey resin. That layer
-    // is a compile-time define on this material only, so nothing else pays.
-    const carbon = generateCarbonWeave({ repeat: 3 });
+    // Painted chassis over a photographed steel set: albedo still carries the
+    // chosen paint (the map is greyscale and multiplies into it), while the
+    // normal/roughness/metalness maps supply rivets, seams and brushed wear.
+    // A view-angle edge-wear term then lightens the silhouette toward bare
+    // resin; that layer is a compile-time define on this material only.
     const bodyMat = new THREE.MeshStandardMaterial({
       color: skinColor(skin, selectedDrone),
-      // Resin over weave, not bare metal: too much metalness swallows both the
-      // paint colour and the weave under a low sun.
+      // Resin over metal, not bare chrome: too much metalness swallows both the
+      // paint colour and the surface detail under a low sun.
       metalness: 0.35,
       roughness: 0.45,
-      normalMap: carbon.normalMap,
-      roughnessMap: carbon.roughnessMap,
     });
-    bodyMat.normalScale.set(1.3, 1.3);
+    applyPbrMaps(bodyMat, hullPbr, { normalScale: 1.1 });
     bodyMat.onBeforeCompile = (shader) => {
       shader.uniforms.uWearColor = { value: new THREE.Color('#aab2ba') };
       shader.vertexShader = shader.vertexShader
@@ -859,6 +638,7 @@ export function useWorld({
       metalness: 0.72,
       roughness: 0.3,
     });
+    applyPbrMaps(darkMat, panelPbr, { normalScale: 0.7 });
     const glassMat = new THREE.MeshStandardMaterial({
       color: '#08131f',
       metalness: 0.9,
@@ -912,9 +692,22 @@ export function useWorld({
     const intakeR = new THREE.Mesh(intakeGeo, darkMat);
     intakeR.position.set(-hubWidth / 2 - 0.07, -0.02, -0.16);
 
-    [hull, nose, canopy, belly, tail, intakeL, intakeR].forEach((part) => {
+    const proceduralHull = [hull, nose, canopy, belly, tail, intakeL, intakeR];
+    proceduralHull.forEach((part) => {
       part.castShadow = true;
       droneGroup.add(part);
+    });
+
+    // Detailed GLB airframe. It lands asynchronously from `/models/airframes`
+    // and takes over the silhouette; the procedural slabs stay as the fallback
+    // for the one frame before the model decodes, or if the asset is missing.
+    const airframeModel = attachAirframeModel({
+      group: droneGroup,
+      airframeId: String(airframe?.id ?? selectedDrone?.id ?? '').toUpperCase(),
+      targetLength: hubWidth * 1.55,
+      onMounted: () => {
+        for (const part of proceduralHull) part.visible = false;
+      },
     });
 
     // Side light bars and a nose chevron. Thin basic-material strips: they are
@@ -1209,7 +1002,7 @@ export function useWorld({
       for (const entry of hotSwaps) entry.object.material = entry.material;
       hotSwaps.length = 0;
       activeVision = mode;
-      visionPass.uniforms.uMode.value = mode;
+      visionUniforms.get('uMode').value = mode;
       setVisionMode(mode);
       if (mode === 0) return;
       scene.traverse((object) => {
@@ -1287,13 +1080,6 @@ export function useWorld({
     // CSM construction and the composer target's samples are fixed at creation.
     const applySettings = (next) => {
       const s = next || settingsRef.current;
-      const nextAoScale = s.ao === 'full' ? 1 : AO_SCALE;
-      gtaoPass.enabled = s.ao !== 'off';
-      aoScale = nextAoScale;
-      if (gtaoPass.enabled && appliedAoMode !== s.ao) {
-        gtaoPass.setSize(...aoSize(nextAoScale));
-        appliedAoMode = s.ao;
-      }
 
       // Render scale is the ceiling the governor may reach, never a floor it
       // must beat. Changing it by hand restarts adaptation from the new value.
@@ -1308,12 +1094,15 @@ export function useWorld({
       if (changedByHand) adaptiveResolution.reset(requestedScale);
       applyPixelRatio(adaptiveResolution.scale);
 
-      bloomPass.enabled = s.bloom !== false;
-      motionBlurPass.enabled = s.motionBlur !== false;
-      gradePass.uniforms.uGrain.value = s.filmGrain === false ? 0 : 1;
-      gradePass.uniforms.uFringe.value = s.lensFringing === false ? 0 : 1;
-      gradePass.uniforms.uSpeedLines.value = s.speedLines === false ? 0 : 1;
-      gradePass.uniforms.uVignette.value = s.vignette === false ? 0 : 1;
+      bloomEffect.intensity = s.bloom === false ? 0 : BLOOM.strength;
+      motionBlurEffect.blendMode.opacity.value = s.motionBlur === false ? 0 : 1;
+      // Fringing is the dedicated chromatic-aberration effect; the grade pass's
+      // own fringe stays off so the two cannot stack into a doubled edge.
+      chromaticEffect.blendMode.opacity.value = s.lensFringing === false ? 0 : 1;
+      gradeUniforms.get('uFringe').value = 0;
+      gradeUniforms.get('uGrain').value = s.filmGrain === false ? 0 : 1;
+      gradeUniforms.get('uSpeedLines').value = s.speedLines === false ? 0 : 1;
+      gradeUniforms.get('uVignette').value = s.vignette === false ? 0 : 1;
 
       const shadowsOn = s.shadows !== 'off';
       renderer.shadowMap.enabled = shadowsOn;
@@ -1347,12 +1136,16 @@ export function useWorld({
 
     const built = {
       scene, camera, renderer, composer,
-      gtaoPass, motionBlurPass, bloomPass, outputPass, gradePass, visionPass,
-      aoSize, skyDome, environment, csm, baseExposure,
+      bloomEffect, motionBlurEffect, chromaticEffect,
+      gradeEffect, visionEffect,
+      gradePass: { uniforms: Object.fromEntries(gradeUniforms) },
+      visionPass: { uniforms: Object.fromEntries(visionUniforms) },
+      motionBlurPass: { uniforms: Object.fromEntries(motionBlurUniforms) },
+      skyDome, environment, csm, baseExposure,
       applySettings, adaptiveResolution,
       activeMapModule, activeMapBuilt, hazardZones,
       groundGetHeightAt, particleField, cloudLayer, valleyMist, clutter, downwash,
-      physics, combatManager, environmentManager, abilityManager, audio,
+      physics, combatManager, environmentManager, abilityManager, audio, spatialRef,
       ringZone, remotePilotLayer, lootField, relayTowers,
       droneGroup, rotors, blurMat, heatMeshes, nacelles, gimbal,
       thrusterMat, thrusters, boostTrail, strobeMat, muzzleArmMat, beaconMat,
@@ -1367,10 +1160,7 @@ export function useWorld({
       camera.aspect = window.innerWidth / window.innerHeight;
       camera.updateProjectionMatrix();
       renderer.setSize(window.innerWidth, window.innerHeight);
-      composer.setSize(window.innerWidth, window.innerHeight);
-      gtaoPass.setSize(...aoSize(aoScale));
-      gradePass.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
-      visionPass.uniforms.uResolution.value.set(window.innerWidth, window.innerHeight);
+      sizeSurface();
     };
     window.addEventListener('resize', handleResize);
 
@@ -1390,6 +1180,8 @@ export function useWorld({
       window.removeEventListener('focus', handleAudioFocus);
       window.removeEventListener('pointerdown', unlockAudio, true);
       window.removeEventListener('keydown', unlockAudio, true);
+      spatialRef.current?.dispose();
+      spatialRef.current = null;
       audio.dispose();
       disposeRadioAudio();
 
@@ -1415,7 +1207,11 @@ export function useWorld({
       relayTowers?.dispose();
       scene.remove(boostTrail.points);
       boostTrail.dispose();
+      airframeModel.dispose();
       environment.dispose();
+      hullPbr.dispose();
+      panelPbr.dispose();
+      enemyPbr.dispose();
       // Spot shadow maps are not owned by the scene sweep or by the lights.
       for (const spot of searchlights) spot.shadow?.map?.dispose();
       // Module-owned VFX (water, stars, weather) release their own textures and
@@ -1433,12 +1229,13 @@ export function useWorld({
 
       // Post-processing owns render targets and full-screen materials of its
       // own; release them before the renderer goes away.
-      gtaoPass.dispose();
-      motionBlurPass.dispose();
-      bloomPass.dispose();
-      outputPass.dispose();
-      gradePass.dispose();
-      visionPass.dispose();
+      motionBlurEffect.dispose();
+      bloomEffect.dispose();
+      exposureEffect.dispose();
+      toneMappingEffect.dispose();
+      chromaticEffect.dispose();
+      gradeEffect.dispose();
+      visionEffect.dispose();
       composer.dispose();
 
       // Free the WebGL context. StrictMode double-mounts effects in dev and

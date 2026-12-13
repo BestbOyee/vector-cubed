@@ -16,6 +16,8 @@
  * `setMix` can follow the settings screen without rebuilding the graph.
  */
 
+import { createSampleBank } from './SfxSamples';
+
 const DEFAULT_MIX = {
   master: 0.8,
   engine: 0.8,
@@ -118,6 +120,8 @@ export default class EngineSound {
     this._mix = { ...DEFAULT_MIX };
     this._ambience = null;
     this._ambienceTimer = null;
+    // Recorded layers (Howler) that sit under the synthesized graph.
+    this.samples = null;
   }
 
   /** Build the graph. Returns false if Web Audio is unavailable/denied. */
@@ -363,6 +367,10 @@ export default class EngineSound {
     this.windSource.start();
 
     this.ready = true;
+    // Recorded combat layers share this context, so teardown still closes one.
+    this.samples = createSampleBank();
+    this.samples?.setMix(this._mix);
+    this.samples?.setMuted(this.muted);
     return true;
   }
 
@@ -436,6 +444,8 @@ export default class EngineSound {
     this.windGain.gain.setTargetAtTime(speedNorm * 0.14, now, smoothing);
     this.windFilter.frequency.setTargetAtTime(380 + speedNorm * 1500, now, smoothing);
     this.windLFO.frequency.setTargetAtTime(0.07 + speedNorm * 0.12, now, smoothing);
+
+    this.samples?.update(t, airspeed);
   }
 
   setMix(partial = {}) {
@@ -449,6 +459,7 @@ export default class EngineSound {
 
     const now = this.ctx.currentTime;
     this.masterGain.gain.setTargetAtTime(this.muted ? 0 : next.master, now, 0.05);
+    this.samples?.setMix(next);
     this.engineBus.gain.setTargetAtTime(next.engine, now, 0.05);
     this.weaponsBus.gain.setTargetAtTime(next.weapons, now, 0.05);
     this.atmosphereBus.gain.setTargetAtTime(next.atmosphere, now, 0.05);
@@ -461,6 +472,7 @@ export default class EngineSound {
 
   setMuted(muted) {
     this.muted = Boolean(muted);
+    this.samples?.setMuted(this.muted);
     if (this.masterGain) {
       this.masterGain.gain.setTargetAtTime(
         this.muted ? 0 : this._mix.master,
@@ -480,6 +492,11 @@ export default class EngineSound {
   // ------------------------------------------------------------
   playLaserFire(isEnemy = false) {
     if (!this.ready) return;
+    // Recorded layer under the chirp: the player's gun is a three-layer
+    // mechanical/propellant/thump stack, a hostile's shot is the energy-gun
+    // sample pitched down.
+    if (isEnemy) this.samples?.oneShot('laser', 0.72);
+    else this.samples?.playGunshot();
     const ctx = this.ctx;
     const now = ctx.currentTime;
 
@@ -521,8 +538,39 @@ export default class EngineSound {
     osc.stop(now + 0.09);
   }
 
+  /**
+   * Shield collapse: a 6.2 kHz tinnitus tone over a ducked engine bus. The
+   * duck is what sells the hit — the low end drops out for 1.5 s while the
+   * ringing sits on top, then the mix recovers.
+   */
+  playShieldBreak() {
+    if (!this.ready) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(6200, now);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.085, now + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.6);
+    osc.connect(gain);
+    gain.connect(this.avionicsBus);
+    osc.start(now);
+    osc.stop(now + 1.7);
+
+    if (this.engineBus) {
+      const duck = this.engineBus.gain;
+      duck.cancelScheduledValues(now);
+      duck.setTargetAtTime(this._mix.engine * 0.2, now, 0.04);
+      duck.setTargetAtTime(this._mix.engine, now + 1.5, 0.3);
+    }
+  }
+
   playExplosion() {
     if (!this.ready) return;
+    this.samples?.oneShot('explosion', 0.88 + Math.random() * 0.22);
     const ctx = this.ctx;
     const now = ctx.currentTime;
 
@@ -629,6 +677,8 @@ export default class EngineSound {
   /** Proximity-warning chirp. `level` is the 0..1 urgency from the loop. */
   playWarning(level = 1) {
     if (!this.ready) return;
+    // Military caution tone over the procedural chirp.
+    this.samples?.oneShot(level > 0.8 ? 'alarm' : 'beep', 0.98 + Math.random() * 0.06);
     const ctx = this.ctx;
     const now = ctx.currentTime;
     const urgency = clamp(level, 0.2, 1);
@@ -772,6 +822,8 @@ export default class EngineSound {
 
   dispose() {
     this._stopAmbience();
+    this.samples?.dispose();
+    this.samples = null;
     if (!this.ctx) return;
     try {
       for (const osc of this._rotorOscillators ?? []) osc.stop();

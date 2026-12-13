@@ -132,9 +132,10 @@ export function useFlightLoop({
 
     const {
       scene, camera, renderer, composer, motionBlurPass, gradePass, visionPass,
+      chromaticEffect,
       skyDome, csm, baseExposure, activeMapBuilt, groundGetHeightAt,
       particleField, cloudLayer, valleyMist, clutter, downwash,
-      physics, combatManager, abilityManager, audio,
+      physics, combatManager, abilityManager, audio, spatialRef,
       ringZone, remotePilotLayer, relayTowers,
       droneGroup, rotors, blurMat, heatMeshes, nacelles, gimbal,
       thrusterMat, thrusters, boostTrail, strobeMat, muzzleArmMat, beaconMat,
@@ -554,6 +555,9 @@ export function useFlightLoop({
         combatManager.isPlayerDead ? 0 : airspeed,
         combatManager.isPlayerDead ? 0 : engineLoad
       );
+      // Positional layer: panners follow their hulls every frame (Doppler),
+      // occlusion re-tests the terrain at 5 Hz.
+      spatialRef?.current?.update(physics.position, delta);
       thunderCooldown = Math.max(0, thunderCooldown - delta);
       proximityBeepTimer = Math.max(0, proximityBeepTimer - delta);
       const collisionHit = combatManager.applyCollisionImpact(
@@ -1023,6 +1027,10 @@ export function useFlightLoop({
         Math.min(1, delta * 5)
       );
       gradePass.uniforms.uTime.value = elapsed;
+      // Chromatic aberration rises with boost: a subtle lens split on hard
+      // acceleration, none at cruise.
+      const boostLevel = gradePass.uniforms.uBoost.value;
+      chromaticEffect.offset.set(boostLevel * 0.0018, boostLevel * 0.0011);
       visionPass.uniforms.uTime.value = elapsed;
 
       // Motion blur uniforms come from the camera as it is this frame; the

@@ -8,6 +8,7 @@ import {
 } from '../config/rigConfig';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { createColliderGrid } from '../utils/colliderGrid';
+import { applyPbrMaps } from '../utils/pbrTextures';
 import { SECONDARY_MODES } from '../game/secondaryWeapons';
 
 // A bolt is one mesh with one material, so its three visual stages (core,
@@ -536,7 +537,9 @@ function createShieldRipples(count) {
 
 // Smoke puffs for an enemy death: one batched mesh of billboarded quads that
 // rise and fade. Dark alpha, not additive, so they read against bright sky.
-function createSmokePuffs(count) {
+// Each puff samples a 48-frame flipbook (8x8 atlas) across its life, so the
+// plume rolls and dissipates instead of showing one static soft disc.
+function createSmokePuffs(count, atlas) {
   const positions = new Float32Array(count * 4 * 3);
   const uvs = new Float32Array(count * 4 * 2);
   const birth = new Float32Array(count * 4);
@@ -589,12 +592,15 @@ function createSmokePuffs(count) {
 
         vec3 centre = position;
         centre.y += vAge * 2.8;
+        // Flipbook atlas: one 8x8 sheet of a 48-frame fire/smoke animation.
         vec4 mvPosition = modelViewMatrix * vec4(centre, 1.0);
         mvPosition.xy += uv * aSize * mix(0.55, 1.9, vAge);
         gl_Position = projectionMatrix * mvPosition;
       }
     `,
     fragmentShader: `
+      uniform sampler2D uAtlas;
+      uniform float uGrid;
       varying vec2 vUv;
       varying float vAge;
       varying float vAlive;
@@ -602,10 +608,24 @@ function createSmokePuffs(count) {
 
       void main() {
         if (vAlive < 0.5) discard;
+        // The atlas quad UVs run -1..1 (they also drive the billboard offset),
+        // so remap them into the 0..1 cell before picking the frame.
+        vec2 local = clamp(vUv * 0.5 + 0.5, 0.0, 1.0);
+        float frame = floor(vAge * 47.0);
+        float col = mod(frame, uGrid);
+        float row = floor(frame / uGrid);
+        vec2 atlasUv = vec2(
+          (col + local.x) / uGrid,
+          1.0 - (row + 1.0 - local.y) / uGrid
+        );
+        // Only the sheet's alpha is used: the fire frames supply the rolling
+        // silhouette, the colour stays dark smoke.
+        float mask = texture2D(uAtlas, atlasUv).a;
         float r = length(vUv);
-        float n = 0.72 + 0.28 * sin(vSeed * 31.0 + vUv.x * 5.0 + vUv.y * 7.0);
-        float alpha = pow(max(0.0, 1.0 - r), 1.6) * n * (1.0 - vAge) * 0.85;
-        vec3 color = mix(vec3(0.11, 0.09, 0.08), vec3(0.025, 0.024, 0.022), vAge);
+        mask *= pow(max(0.0, 1.0 - r), 0.6);
+        float n = 0.82 + 0.18 * sin(vSeed * 31.0 + vUv.x * 5.0 + vUv.y * 7.0);
+        float alpha = mask * n * (1.0 - vAge) * 0.9;
+        vec3 color = mix(vec3(0.13, 0.11, 0.10), vec3(0.03, 0.028, 0.026), vAge);
         gl_FragColor = vec4(color, alpha);
       }
     `,
@@ -613,6 +633,9 @@ function createSmokePuffs(count) {
     depthWrite: false,
     side: THREE.DoubleSide,
   });
+
+  material.uniforms.uAtlas = { value: atlas };
+  material.uniforms.uGrid = { value: 8 };
 
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = 'death-smoke';
@@ -796,6 +819,12 @@ export class CombatManager {
     // Same collision spheres the drone and camera use: a bolt now stops on
     // rocks, trees and buildings instead of flying through them. The shared
     // grid is built once with the world; passing it in avoids a second copy.
+    // Shared photographic hull maps (ambientCG) so hostiles read as plated
+    // machines rather than flat-coloured boxes. Owned and disposed by the world.
+    this.hullMaps = options.hullMaps || null;
+    // Positional audio layer (Doppler + occlusion). Attached after the world's
+    // audio context exists, so it can arrive later than the first wave.
+    this.spatial = null;
     this.propColliders = options.propColliders || [];
     this.colliderGrid = options.colliderGrid || createColliderGrid(this.propColliders);
     this._nearColliders = [];
@@ -981,7 +1010,10 @@ export class CombatManager {
     this.playerShieldColor = new THREE.Color('#7dd3fc');
     this.scene.add(this.shieldMesh);
 
-    const smoke = createSmokePuffs(SMOKE_PUFF_COUNT);
+    // Flipbook sheet for death/missile smoke (OpenGameArt, CC0).
+    this.vfxAtlas = new THREE.TextureLoader().load('/textures/vfx/explosion_atlas.png');
+    this.vfxAtlas.colorSpace = THREE.SRGBColorSpace;
+    const smoke = createSmokePuffs(SMOKE_PUFF_COUNT, this.vfxAtlas);
     this.smokeMesh = smoke.mesh;
     this.smokeGeometry = smoke.geometry;
     this.smokeMaterial = smoke.material;
@@ -1109,9 +1141,20 @@ export class CombatManager {
     deathFire.visible = false;
     droneGroup.add(deathFire);
 
+    // Positional engine loop: the panner supplies panning and Doppler as the
+    // hull moves, and the low-pass filter muffles it behind terrain.
+    const spatial = this.spatial?.attach(droneGroup, {
+      buffer: 'engine',
+      volume: isBoss ? 0.7 : 0.42,
+      refDistance: isBoss ? 26 : 14,
+      rolloff: 1.1,
+      rate: isBoss ? 0.55 : 0.78,
+    }) ?? null;
+
     return {
       id: index,
       mesh: droneGroup,
+      spatial,
       position: pos.clone(),
       velocity: new THREE.Vector3(),
       rotation: new THREE.Euler(0, 0, 0),
@@ -1340,6 +1383,8 @@ export class CombatManager {
       const absorbed = Math.min(this.playerShield, shieldShare);
       this.playerShield -= absorbed;
       remaining = scaled - absorbed;
+      // Collapse cue: high tinnitus over a ducked bass bed.
+      if (this.playerShield <= 0) this.audio?.playShieldBreak?.();
     }
     this.playerHealth = Math.max(0, this.playerHealth - remaining);
     this.shieldRegenDelay = SHIELD_REGEN_DELAY;
@@ -1694,6 +1739,7 @@ export class CombatManager {
       metalness: 0.85,
       roughness: 0.25,
     });
+    applyPbrMaps(darkMat, this.hullMaps, { normalScale: 0.8 });
     const redMat = new THREE.MeshStandardMaterial({
       color: isBoss ? '#f59e0b' : (archetype?.accent ?? '#ef4444'),
       emissive: isBoss ? '#b45309' : (archetype?.emissive ?? '#b91c1c'),
@@ -1763,6 +1809,7 @@ export class CombatManager {
         metalness: 0.9,
         roughness: 0.3,
       });
+      applyPbrMaps(armourMat, this.hullMaps, { normalScale: 0.9 });
       for (const side of [-1, 1]) {
         const pod = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.45, 1.5), armourMat);
         pod.position.set(side * 1.0, 0.16, -0.1);
@@ -1998,7 +2045,7 @@ export class CombatManager {
     mesh.position.copy(spawnPos);
     mesh.quaternion.setFromUnitVectors(FORWARD_AXIS, forward);
 
-    this.missiles.push({
+    const missile = {
       mesh,
       position: spawnPos.clone(),
       previous: spawnPos.clone(),
@@ -2011,8 +2058,33 @@ export class CombatManager {
       splash: mode.splash,
       life: mode.life,
       smokeTimer: 0,
-    });
+      // A positional thrust loop gives the fly-by its Doppler sweep.
+      spatial: this.spatial?.attach(mesh, {
+        buffer: 'thrust',
+        volume: 0.55,
+        refDistance: 6,
+        rolloff: 1.5,
+        rate: 1.2,
+      }) ?? null,
+    };
+    this.missiles.push(missile);
     return true;
+  }
+
+  /** Called once the mission audio context exists. */
+  setSpatialAudio(spatial) {
+    this.spatial = spatial;
+    if (!spatial) return;
+    for (const enemy of this.enemies) {
+      if (enemy.isRemote || enemy.spatial) continue;
+      enemy.spatial = spatial.attach(enemy.mesh, {
+        buffer: 'engine',
+        volume: enemy.isBoss ? 0.7 : 0.42,
+        refDistance: enemy.isBoss ? 26 : 14,
+        rolloff: 1.1,
+        rate: enemy.isBoss ? 0.55 : 0.78,
+      });
+    }
   }
 
   // Q / right-click. Micro missiles need the sticky lock held for 1.2 s; EMP
@@ -2060,6 +2132,8 @@ export class CombatManager {
   }
 
   _releaseMissile(missile) {
+    this.spatial?.detach(missile.spatial);
+    missile.spatial = null;
     missile.mesh.visible = false;
     this.missilePool.push(missile.mesh);
   }
@@ -3388,6 +3462,9 @@ export class CombatManager {
   // ------------------------------------------------------------
   _beginEnemyDeath(enemy) {
     if (enemy.dying) return;
+    // The wreck keeps tumbling silently; the engine loop dies with the hull.
+    this.spatial?.detach(enemy.spatial);
+    enemy.spatial = null;
 
     if (this.lockedEnemy === enemy) this.lockedEnemy = null;
     enemy.isDead = true;
@@ -4091,6 +4168,7 @@ export class CombatManager {
     this.scene.remove(this.smokeMesh);
     this.smokeGeometry.dispose();
     this.smokeMaterial.dispose();
+    this.vfxAtlas?.dispose();
     this.explosionSprite.dispose();
     this.fragments.forEach((f) => this.scene.remove(f.mesh));
     this.fragmentGeometry.dispose();

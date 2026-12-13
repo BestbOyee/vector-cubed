@@ -1,5 +1,15 @@
 @import "tailwindcss";
 
+/* Military sci-fi display typography, self-hosted through @fontsource so the
+   build ships the woff2 files rather than reaching for a font CDN at runtime.
+   Orbitron carries headers/callsigns, Rajdhani the body copy and Share Tech
+   Mono the telemetry — the three families the HUD was designed around. */
+@theme {
+  --font-sans: "Rajdhani", system-ui, -apple-system, sans-serif;
+  --font-display: "Orbitron", "Rajdhani", system-ui, sans-serif;
+  --font-mono: "Share Tech Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
 :root {
   color-scheme: dark;
 }
@@ -9,7 +19,7 @@ body {
   padding: 0;
   overflow: hidden;
   background-color: #030712;
-  font-family: system-ui, -apple-system, sans-serif;
+  font-family: var(--font-sans);
 }
 
 /* Custom HUD classes live in the components layer so Tailwind utilities
@@ -83,7 +93,7 @@ body {
   }
 
   .hud-label {
-    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-family: var(--font-mono);
     font-size: 9px;
     font-weight: 700;
     letter-spacing: 0.22em;

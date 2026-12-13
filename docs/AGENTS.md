@@ -8,10 +8,15 @@ this file is how to work on it and what to do next.
 
 ## 1. Golden rules
 
-1. **NO EXTERNAL ASSETS.** No `.gltf`, `.obj`, `.fbx`, `.png`, `.jpg`, `.mp3`, `.wav`, icon fonts or
-   fetched textures/fonts in `src/`. Geometry is Three.js primitives and procedural deformation;
-   textures come from `src/utils/proceduralTextures.js`; audio from `src/audio/EngineSound.js`,
-   `src/audio/MenuMusic.js` and `src/audio/RadioAudio.js` via the Web Audio API. No samples, ever.
+1. **EXTERNAL ASSETS LIVE IN `public/` AND ARE CREDITED.** The presentation layer uses CC0
+   assets: HDR panoramas (`public/textures/sky`), ambientCG PBR sets (`public/textures/pbr`),
+   Draco GLB airframes (`public/models/airframes`), an OpenGameArt flipbook
+   (`public/textures/vfx`) and Freesound layers (`public/audio`), plus self-hosted
+   `@fontsource` faces. Every file is listed with its source and licence in `CREDITS.md`; add a
+   row there before shipping a new asset. Nothing is fetched from a CDN at runtime (the Draco
+   decoder is vendored in `public/draco`). Terrain, props and most VFX are still procedural:
+   `src/utils/proceduralTextures.js`, `src/utils/terrainMaterial.js` and the map modules remain the
+   source of ground and prop surfaces.
 2. **READ BEFORE PATCHING.** Never produce a diff for a file whose current contents you have not
    seen in this session. If it is missing from context, open it (or ask for it) first. Do not guess
    line numbers, constants or function signatures.
@@ -26,7 +31,9 @@ this file is how to work on it and what to do next.
    points (WebGL init, audio context, missing map module).
 6. **NO THIRD-PARTY PHYSICS OR STATE LIBRARIES.** The flight model and the React state shape are
    intentionally hand-written. Check `package.json` before reaching for any dependency; the current
-   runtime deps are only React, Three, lucide-react and Tailwind.
+   runtime deps are React, Three, lucide-react, Tailwind, `postprocessing`, `howler` and the
+   `@fontsource` faces. Rendering effects belong in `src/postfx/effects.js`, audio samples in
+   `src/audio/SfxSamples.js`; do not add a second post-processing or audio engine.
 7. **NO SILENT SCOPE CREEP.** Do what was asked plus the verification it needs. If a task implies a
    refactor or a new dependency, flag it first; it does not come free with the fix.
 
@@ -202,6 +209,15 @@ it to `CombatManager`; `useFlightLoop` drives the rotor each frame and fires thu
 the world teardown disposes it. Never construct the audio graph in `HomeScreen`, the shell or a
 module top level: the menu and debrief must not hold an `AudioContext`.
 
+Recorded layers are owned by `src/audio/SfxSamples.js` (Howler). Howler always creates its own
+context, so `dispose` unloads every Howl, closes that context and clears `Howler.ctx` /
+`Howler.masterGain`; the next mission builds a fresh one. Do not try to inject the mission context
+into Howler — `setupAudioContext` overwrites it. Positional audio (`src/audio/SpatialAudio.js`) uses
+`THREE.AudioListener` on the camera with `THREE.AudioContext.setContext(audio.ctx)`, so hostile
+engines and missiles get PannerNode Doppler and a terrain-occlusion low-pass. `CombatManager`
+attaches/detaches those sources; `useFlightLoop` calls `spatialRef.current.update(position, delta)`
+at 5 Hz occlusion cadence.
+
 `EngineSound` owns master + engine/weapons/atmosphere/avionics buses. Settings reach it through
 `useWorld.applySettings`; the radio squelch follows master × avionics via `setRadioLevel`. All cue
 methods must stay safe before `init()` (early-return on `!this.ready`) and all new voices must route
@@ -256,15 +272,22 @@ comms context. `muteOnBlur` mutes both graphs until focus returns.
 - Lightning is module-owned. A module atmosphere may expose a numeric `flash` (0–1); `useFlightLoop` applies a
   brief exposure kick and otherwise leaves exposure at the map's base value. Do not reintroduce the
   old global lightning system from the flight loop.
-- Post-processing lives in `useWorld.js`: `RenderPass → GTAOPass → UnrealBloomPass → OutputPass →
-  FinalGradeShader ShaderPass`, rendered with `composer.render(delta)` from `useFlightLoop.js`.
-- GTAO runs at `AO_SCALE = 0.5`: full resolution costs ~3.9 ms/frame at 1440×900, half resolution
-  ~2.0 ms. `composer.setSize` resizes every pass to the canvas, so re-apply `gtaoPass.setSize` after
-  it on resize. `radius` is in world metres (1.8 given drone/prop scale), not the addon's 0.25.
-- The final grade pass owns every boost/lens effect (radial smear, fringing, split tone, grain,
+- Post-processing lives in `useWorld.js` and uses pmndrs `postprocessing`: `RenderPass` → one
+  merged HDR `EffectPass` (motion blur, bloom, exposure, ACES `ToneMappingEffect`) → one merged
+  display `EffectPass` (chromatic aberration, grade, visor). Custom effects are in
+  `src/postfx/effects.js`; they are `mainImage` snippets, not standalone passes. Rendered with
+  `composer.render(delta)` from `useFlightLoop.js`.
+- `renderer.toneMapping` stays `NoToneMapping`: ACES runs once, in `ToneMappingEffect`. Exposure is
+  applied by `ExposureEffect`, which reads `renderer.toneMappingExposure` each frame so the
+  lightning kick still works.
+- The composer has no pixel-ratio setter. `composer.setSize` also resizes the renderer, so the
+  render scale is applied by sizing the whole surface to CSS × scale and letting CSS stretch it
+  back (`sizeSurface` in `useWorld.js`). Never call `composer.setSize` from inside the render loop:
+  the governor's scale changes are debounced to at most one per second, because a resize between
+  frames left the composer sampling a target it no longer owned (black frame).
+- The grade effect owns every boost/lens effect (radial smear, fringing, split tone, grain,
   vignette). Keep new full-screen effects there instead of adding passes; keep heavy loops behind
-  the `uBoost > 0.01` uniform branch so a stationary frame stays cheap, and refresh `uResolution`
-  on resize.
+  the `uBoost > 0.01` uniform branch so a stationary frame stays cheap.
 - Presentation VFX from the Phase 6 backlog share a light and pool budget: 2–3 pooled point lights for
   bolts and muzzle flashes, at most one searchlight pair, never a light per projectile or per LED;
   decals and hull fragments are pooled, capped and disposed with the map. VFX may add optional fields

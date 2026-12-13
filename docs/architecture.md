@@ -10,13 +10,17 @@ out in §5. Keep it that way: re-verify before trusting any number here.
 ## 1. What this is
 
 Vector³ is a browser-based 3D drone combat sim: one player quad/hex/octo rotor craft, a procedural
-heightfield arena, AI drone squadrons, traveling laser bolts, and zero external assets. Rotor,
-weapons, impacts and all ten arena ambience beds are synthesized at runtime by
-`src/audio/EngineSound.js`. React owns the HUD; Three.js owns everything visible; a hand-written
-flight model owns everything that moves.
+heightfield arena, AI drone squadrons and traveling laser bolts. Terrain, props and most VFX are
+still generated in code, but the presentation layer now ships external CC0 assets (see
+`CREDITS.md`): HDR panoramas for image-based lighting, ambientCG PBR sets on the hulls, Draco GLB
+airframes, an explosion flipbook and recorded Freesound layers under the procedural Web Audio
+graph. React owns the HUD; Three.js owns everything visible; a hand-written flight model owns
+everything that moves.
 
 Stack: **React 18.3 · Three.js 0.186 · Vite 5.4 · Tailwind CSS 4** (via `@tailwindcss/vite`) ·
-lucide-react icons. Plain JavaScript, JSX, no TypeScript, no test runner, no linter config.
+lucide-react icons · `postprocessing` (pmndrs) for the effect chain · `howler` for recorded SFX ·
+`@fontsource` Orbitron/Rajdhani/Share Tech Mono. Plain JavaScript, JSX, no TypeScript, no test
+runner, no linter config.
 Production build now ships two JS chunks: a ~774 kB entry (223 kB gzip) plus an
 ~792 kB `GameSession` chunk (217 kB gzip) that carries three.js, the flight loop and all ten map
 modules and only loads on deploy, because the world is reached through `GameSession` and nothing else.
@@ -31,6 +35,13 @@ Plus an ~83 kB stylesheet (13.5 kB gzip; the exact size moves with what Tailwind
 ├── docs/
 │   ├── architecture.md          # this file — as-built description + build plan
 │   └── AGENTS.md                # rules, contracts, ordered backlog
+├── public/
+│   ├── textures/sky/            # 1K HDR panoramas (Poly Haven, CC0) for IBL
+│   ├── textures/pbr/            # ambientCG 1K colour/normal/roughness/metalness sets
+│   ├── textures/vfx/            # 8x8 explosion flipbook atlas (OpenGameArt, CC0)
+│   ├── models/airframes/        # 7 Draco-compressed GLB hulls (3dassets, CC0)
+│   ├── audio/                   # recorded SFX layers (Freesound, CC0)
+│   └── draco/                   # vendored Draco decoder (three.js, MIT)
 ├── server/
 │   ├── README.md                # companion API setup and the serverless room flow
 │   ├── index.js                 # optional Express 5 + SQLite auth/profile API + static dist
@@ -47,8 +58,12 @@ Plus an ~83 kB stylesheet (13.5 kB gzip; the exact size moves with what Tailwind
 │   ├── index.css
 │   ├── audio/
 │   │   ├── EngineSound.js       # Web Audio: rotor/wind, weapons, 10 ambience beds, thunder, warnings, mixer
+│   │   ├── SfxSamples.js        # Howler recorded layers: engine/afterburner loops, layered gunshot, explosions
+│   │   ├── SpatialAudio.js      # PositionalAudio: enemy engines + missiles, Doppler, terrain occlusion
 │   │   ├── MenuMusic.js         # hangar score: procedural 4-chord ambient loop, reverb + delay
 │   │   └── RadioAudio.js        # comms squelch: 880/1760 Hz open chirp + high-passed close pop
+│   ├── postfx/
+│   │   └── effects.js           # postprocessing Effect subclasses: motion blur, exposure, grade, visor
 │   ├── components/
 │   │   ├── GameSession.jsx      # owns world + flight loop + HUD; keyed remount per run
 │   │   ├── narrative/
@@ -74,6 +89,7 @@ Plus an ~83 kB stylesheet (13.5 kB gzip; the exact size moves with what Tailwind
 │   │   └── auth.js              # JWT session, cloud profile pull/push, debounced sync
 │   ├── game/
 │   │   ├── airframes.js         # 7-chassis roster: Scrap cost, campaign unlock op, stats, ability
+│   │   ├── airframeModels.js    # Draco GLB loader: normalises and mounts the hull on the drone group
 │   │   ├── profile.js           # local save: scrap, owned/equipped, campaign, records, stats, achievements, upgrades, skins
 │   │   ├── profileDefaults.js   # shared starter profile for browser and server
 │   │   ├── devMode.js           # local-only DEV/DEV marker + all-content test profile
@@ -125,6 +141,8 @@ Plus an ~83 kB stylesheet (13.5 kB gzip; the exact size moves with what Tailwind
 │       ├── flora.js             # shared instanced tree geometries, props and colliders
 │       ├── buildings.js         # instanced box blocks + multi-sphere building colliders
 │       ├── atmosphere.js        # player-following particles/clouds/stars/mist/lightning + PMREM env
+│       ├── hdriEnvironment.js   # RGBELoader -> PMREM scene.environment, per-map preset + fallback
+│       ├── pbrTextures.js       # ambientCG hull sets + applyPbrMaps()
 │       ├── remoteDrone.js       # low-LOD opponent proxies, rotor discs, procedural callsign tags
 │       ├── spectatorCamera.js   # post-elimination orbit: proxy-hull focus, terrain pull-in, floor clamp
 │       ├── water.js             # 293 lines: river ribbon, dual-scroll ripples, depth tint, foam banks
@@ -145,10 +163,10 @@ Plus an ~83 kB stylesheet (13.5 kB gzip; the exact size moves with what Tailwind
 | Prop collision | ✅ | Every solid prop in all 10 modules has a world-space collider; no legacy generation branch remains |
 | Terrain materials | ✅ | Every heightfield uses the slope-splat shader (two procedural textures, macro noise, optional strata, drifting cloud shadows) and projects detail triplanar so cliffs do not smear; orbital uses a generated deck atlas |
 | Atmosphere | ✅ Improved | Soft player-following particle fields, clouds, valley mist and lightning; per-map tints/counts; jungle/storm/flooded/orbital own their atmosphere |
-| Lighting | ✅ | Per-map sun angle/colour/intensity, hemisphere bounce, exposure, three cascaded shadow maps out to 500 m and a visible procedural sun disc |
+| Lighting | ✅ | Per-map sun angle/colour/intensity, hemisphere bounce, exposure, three cascaded shadow maps out to 500 m, a visible procedural sun disc and a real 1K HDR panorama (`utils/hdriEnvironment.js`) feeding `scene.environment` through PMREM; the shader sky dome stays the visible backdrop |
 | Ground detail | ✅ | One instanced pool of tufts/pebbles/drifts/shards wrapped around the drone (72 m, 2 400 instances), snapped to `getHeightAt`, edge-faded, no colliders |
-| Post-processing | ✅ | EffectComposer: HDR render → half-res GTAO → camera motion smear → thresholded bloom → ACES/sRGB OutputPass → boost speed smear + fringing + split-tone + grain + vignette on a flat (undistorted) lens, on a 4× MSAA half-float target |
-| Audio | ✅ | Procedural Web Audio: acceleration-reactive rotor, wind, lasers/hits/explosions/impacts, thunder, proximity warning, all 10 per-map ambience beds and a 5-bus mixer; contexts live only inside a mission and are closed on teardown |
+| Post-processing | ✅ | pmndrs `postprocessing`: RenderPass → one merged HDR EffectPass (motion smear, mipmap bloom, exposure, ACES tone mapping) → one merged display pass (chromatic aberration, boost smear/speed lines/split-tone/grain/vignette, visor). 4× MSAA half-float target; the renderer's own tone mapping is off so ACES runs once. Ambient occlusion was dropped with the GTAO pass (the library's SSAO blanked the frame) |
+| Audio | ✅ | Procedural Web Audio (rotor, wind, lasers/hits/explosions/impacts, thunder, warnings, 10 ambience beds, 5-bus mixer) plus Howler recorded layers (engine/afterburner loops, three-layer gunshot, explosion, alarm/beep) and a three.js positional layer for hostile engines and missile fly-bys with PannerNode Doppler and terrain occlusion low-pass. Shield collapse rings at 6.2 kHz over a 1.5 s bass duck. Contexts live only inside a mission and are closed on teardown |
 | HUD | ✅ | Compass tape, hull percentage, telemetry, afterburner gauge, reticle ammo/active-reload bar, secondary selector with charge pips and lock bar, captionless colour pipper, radar with long-range threat arrows and the world-projected tactical map work |
 | Flight assists | ✅ | STAB/ACRO on `G` (auto-level default, ACRO holds attitude). Altitude hold was removed 2026-12-06: it fought the stick and duplicated a throttle skill |
 | Game loop | ✅ | Five-level campaign per arena (2–3 waves of 3–5, extraction at the (0,0) beacon, Dreadnought finale), endless survival, three-hull runs |

@@ -79,7 +79,6 @@ export const DEFAULT_SETTINGS = {
   autoQuality: true,
   renderScale: '1',
   shadows: 'high',
-  ao: 'half',
   bloom: true,
   motionBlur: true,
   filmGrain: true,
@@ -134,7 +133,6 @@ const PRESET_VALUES = {
   low: {
     renderScale: '0.75',
     shadows: 'off',
-    ao: 'off',
     bloom: false,
     motionBlur: false,
     filmGrain: false,
@@ -148,7 +146,6 @@ const PRESET_VALUES = {
   medium: {
     renderScale: '1',
     shadows: 'low',
-    ao: 'half',
     bloom: true,
     motionBlur: false,
     filmGrain: false,
@@ -162,7 +159,6 @@ const PRESET_VALUES = {
   high: {
     renderScale: '1',
     shadows: 'high',
-    ao: 'half',
     bloom: true,
     motionBlur: true,
     filmGrain: true,
@@ -176,7 +172,6 @@ const PRESET_VALUES = {
   ultra: {
     renderScale: '1.25',
     shadows: 'high',
-    ao: 'full',
     bloom: true,
     motionBlur: true,
     filmGrain: true,

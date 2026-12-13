@@ -426,7 +426,7 @@ export default function HomeScreen({
             <div className="font-mono text-[10px] font-bold uppercase tracking-[0.32em] text-cyan-400">
               Drone Combat
             </div>
-            <h1 className="mt-0.5 text-2xl font-black tracking-tight text-slate-100">
+            <h1 className="mt-0.5 font-display text-2xl font-black tracking-tight text-slate-100">
               Vector³
             </h1>
           </div>
@@ -1308,17 +1308,6 @@ export default function HomeScreen({
                         onChange={(value) => setGraphic({ shadows: value })}
                       />
                     </SettingRow>
-                    <SettingRow label="Ambient occlusion" hint="GTAO contact shading. Half-res is the current default.">
-                      <Segmented
-                        value={settings.ao}
-                        options={[
-                          { value: 'off', label: 'Off' },
-                          { value: 'half', label: 'Half' },
-                          { value: 'full', label: 'Full' },
-                        ]}
-                        onChange={(value) => setGraphic({ ao: value })}
-                      />
-                    </SettingRow>
                     <SettingRow label="Framerate target" hint="Caps rendering, not flight physics.">
                       <Segmented
                         value={settings.fpsTarget}
@@ -1333,7 +1322,7 @@ export default function HomeScreen({
                   </SettingsSection>
 
                   <SettingsSection title="Post Processing" subtitle="Lens & camera effects">
-                    <SettingRow label="Bloom" hint="Thresholded emitter glow. The biggest post pass after AO.">
+                    <SettingRow label="Bloom"                         hint="Thresholded emitter glow, merged into the main effect pass.">
                       <Toggle value={settings.bloom} onChange={(value) => setGraphic({ bloom: value })} />
                     </SettingRow>
                     <SettingRow label="Camera motion smear" hint="Reprojected peripheral blur during turns and boost.">
