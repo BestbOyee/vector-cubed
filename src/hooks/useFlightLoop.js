@@ -7,6 +7,7 @@ import { bestRun, recordKills, recordRun } from '../game/profile';
 import { flushProfileSync } from '../services/auth';
 import { updateTerrainShaders } from '../utils/terrainMaterial';
 import { placeSpectatorCamera } from '../utils/spectatorCamera';
+import { perfBegin, perfEnd, perfUpdate } from '../dev/devPerf';
 import {
   BEACON_ARMED_COLOR,
   BEACON_COLOR,
@@ -1221,7 +1222,11 @@ export function useFlightLoop({
           smoothedRenderFps = smoothedRenderFps * 0.9 + (1000 / Math.max(1, now - lastRenderAt)) * 0.1;
         }
         lastRenderAt = now;
+        // stats-gl needs the render bracketed to attribute GPU time.
+        perfBegin();
         composer.render(Math.min(renderBudget, 0.1));
+        perfEnd();
+        perfUpdate();
         renderBudget = 0;
         // The adaptive governor trims resolution only when renders are late, so
         // a machine holding its frame budget keeps the preset's full quality.

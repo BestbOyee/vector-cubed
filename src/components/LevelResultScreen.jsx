@@ -1,4 +1,5 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
+import gsap from 'gsap';
 import {
   ChevronRight,
   Clock,
@@ -40,6 +41,25 @@ function ResultStat({ icon: Icon, label, value, tone }) {
  */
 export default function LevelResultScreen({ result, mapName, onNext, onRetry, onCommand }) {
   const canNext = Boolean(result?.nextLevel);
+  // Scrap counts up instead of appearing at full value: the reward is the
+  // payoff of the run, so it gets a beat of its own.
+  const [scrapShown, setScrapShown] = useState(0);
+
+  useEffect(() => {
+    const reward = Number(result?.reward) || 0;
+    if (reward <= 0) {
+      setScrapShown(0);
+      return undefined;
+    }
+    const counter = { value: 0 };
+    const tween = gsap.to(counter, {
+      value: reward,
+      duration: 1.1,
+      ease: 'power2.out',
+      onUpdate: () => setScrapShown(Math.round(counter.value)),
+    });
+    return () => tween.kill();
+  }, [result?.reward]);
 
   useEffect(() => {
     const onKeyDown = (event) => {
@@ -177,7 +197,7 @@ export default function LevelResultScreen({ result, mapName, onNext, onRetry, on
 
           {cleared && !result.endless && !finalLevel && (
             <div className="mt-3 rounded-lg border border-cyan-500/20 bg-cyan-500/5 px-3 py-2 font-mono text-[9px] uppercase tracking-wider text-cyan-300">
-              Level {result.nextLevel} unlocked · {result.reward} Scrap banked
+              Level {result.nextLevel} unlocked · {scrapShown.toLocaleString()} Scrap banked
             </div>
           )}
 

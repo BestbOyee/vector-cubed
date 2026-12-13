@@ -4,6 +4,8 @@ import PauseMenu from './PauseMenu';
 import { useWorld } from '../hooks/useWorld';
 import { useFlightLoop } from '../hooks/useFlightLoop';
 import { TransmissionQueue } from '../game/narrative/TransmissionQueue';
+import { createDevPerf, disposeDevPerf } from '../dev/devPerf';
+import { createFlightTuner } from '../dev/FlightTuner';
 
 /**
  * The entire live 3D session. It is mounted only for PLAYING/PAUSED and keyed by
@@ -66,6 +68,18 @@ export default function GameSession({ shell, run }) {
     if (shell.appState === 'PAUSED') audio.pause();
     else if (shell.appState === 'PLAYING') audio.unpause();
   }, [shell.appState, world]);
+
+  // DEV account only: live flight tuning and a GPU/CPU frame-time overlay.
+  // Both are torn down with the session so a normal run never pays for them.
+  useEffect(() => {
+    if (!shell.devMode || !world) return undefined;
+    createDevPerf(world.renderer);
+    const tuner = createFlightTuner({ physics: world.physics, camera: world.camera });
+    return () => {
+      tuner?.dispose();
+      disposeDevPerf();
+    };
+  }, [shell.devMode, world]);
 
   return (
     <>
