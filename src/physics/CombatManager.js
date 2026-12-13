@@ -1145,7 +1145,7 @@ export class CombatManager {
     // hull moves, and the low-pass filter muffles it behind terrain.
     const spatial = this.spatial?.attach(droneGroup, {
       buffer: 'engine',
-      volume: isBoss ? 0.7 : 0.42,
+      volume: isBoss ? 0.32 : 0.2,
       refDistance: isBoss ? 26 : 14,
       rolloff: 1.1,
       rate: isBoss ? 0.55 : 0.78,
@@ -2061,7 +2061,7 @@ export class CombatManager {
       // A positional thrust loop gives the fly-by its Doppler sweep.
       spatial: this.spatial?.attach(mesh, {
         buffer: 'thrust',
-        volume: 0.55,
+        volume: 0.3,
         refDistance: 6,
         rolloff: 1.5,
         rate: 1.2,
@@ -2079,7 +2079,7 @@ export class CombatManager {
       if (enemy.isRemote || enemy.spatial) continue;
       enemy.spatial = spatial.attach(enemy.mesh, {
         buffer: 'engine',
-        volume: enemy.isBoss ? 0.7 : 0.42,
+        volume: enemy.isBoss ? 0.32 : 0.2,
         refDistance: enemy.isBoss ? 26 : 14,
         rolloff: 1.1,
         rate: enemy.isBoss ? 0.55 : 0.78,

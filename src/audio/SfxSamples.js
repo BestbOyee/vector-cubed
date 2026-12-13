@@ -38,18 +38,25 @@ const BUS = {
   beep: 'avionics',
 };
 
+// Recorded layers sit under the synthesized graph, so their trims are low by
+// design: the engine loop and the three-sample gunshot stack quickly if each
+// voice is mixed at its own natural level.
 const TRIM = {
-  engine: 0.5,
-  afterburner: 0.4,
-  laser: 0.45,
-  cannon: 0.32,
-  explosion: 0.75,
-  casing: 0.14,
-  alarm: 0.35,
-  beep: 0.4,
+  engine: 0.2,
+  afterburner: 0.16,
+  laser: 0.26,
+  cannon: 0.18,
+  explosion: 0.42,
+  casing: 0.07,
+  alarm: 0.2,
+  beep: 0.24,
 };
 
 const clamp01 = (value) => Math.min(1, Math.max(0, Number(value) || 0));
+
+// Global headroom for the recorded bank. The procedural graph was mixed for a
+// quiet bed; adding full-level samples on top read as overwhelming.
+const SAMPLE_GAIN = 0.62;
 
 export function createSampleBank() {
   if (typeof window === 'undefined') return null;
@@ -76,7 +83,8 @@ export function createSampleBank() {
     });
   }
 
-  const level = (name) => (muted ? 0 : clamp01(mix.master) * clamp01(mix[BUS[name]] ?? 1) * TRIM[name]);
+  const level = (name) =>
+    muted ? 0 : clamp01(mix.master) * clamp01(mix[BUS[name]] ?? 1) * TRIM[name] * SAMPLE_GAIN;
 
   const applyMix = () => {
     if (disposed) return;
@@ -91,6 +99,17 @@ export function createSampleBank() {
     setMuted(value) {
       muted = Boolean(value);
       applyMix();
+    },
+    /** Pause menu: Howler owns its own context, so suspend it separately. */
+    setPaused(paused) {
+      if (disposed) return;
+      const ctx = Howler.ctx;
+      if (!ctx) return;
+      if (paused) {
+        if (ctx.state === 'running') ctx.suspend().catch(() => {});
+      } else if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
     },
     /**
      * Layered gunshot: mechanical action, propellant snap, body thump. Three
@@ -122,7 +141,7 @@ export function createSampleBank() {
       }
       const speed = clamp01(airspeed / 60);
       sounds.engine.rate(0.8 + t * 0.5 + speed * 0.18);
-      sounds.engine.volume(level('engine') * (0.35 + t * 0.65));
+      sounds.engine.volume(level('engine') * (0.25 + t * 0.55));
       // Afterburner opens only in the top fifth of the throttle range.
       const boost = t > 0.8 ? (t - 0.8) * 5 : 0;
       sounds.afterburner.volume(level('afterburner') * boost);

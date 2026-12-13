@@ -71,7 +71,7 @@ export function createSpatialAudio(camera, { getGroundHeight = () => 0 } = {}) {
      * Attach a looping positional source to an object. Returns a handle for
      * `detach`, or null while the sample is still decoding.
      */
-    attach(object3d, { buffer = 'engine', volume = 0.5, refDistance = 12, rolloff = 1.1, rate = 1 } = {}) {
+    attach(object3d, { buffer = 'engine', volume = 0.22, refDistance = 12, rolloff = 1.1, rate = 1 } = {}) {
       if (disposed || !buffers[buffer]) return null;
       const audio = new THREE.PositionalAudio(listener);
       audio.setBuffer(buffers[buffer]);

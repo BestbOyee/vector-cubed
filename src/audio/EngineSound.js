@@ -105,8 +105,8 @@ export default class EngineSound {
     rotorCount = 4,
     idleFreq = 70,
     maxFreq = 230,
-    idleVolume = 0.05,
-    maxVolume = 0.35,
+    idleVolume = 0.035,
+    maxVolume = 0.26,
   } = {}) {
     this.rotorCount = rotorCount;
     this.idleFreq = idleFreq;
@@ -122,6 +122,9 @@ export default class EngineSound {
     this._ambienceTimer = null;
     // Recorded layers (Howler) that sit under the synthesized graph.
     this.samples = null;
+    // Paused by the pause menu: suspends the whole graph, including the
+    // positional layer that shares this context.
+    this.paused = false;
   }
 
   /** Build the graph. Returns false if Web Audio is unavailable/denied. */
@@ -371,10 +374,33 @@ export default class EngineSound {
     this.samples = createSampleBank();
     this.samples?.setMix(this._mix);
     this.samples?.setMuted(this.muted);
+    // A deploy can be paused before the graph finishes starting.
+    if (this.paused) {
+      this.samples?.setPaused(true);
+      this.ctx.suspend().catch(() => {});
+    }
     return true;
   }
 
+  /** Pause menu: silence everything immediately, including Howler and panners. */
+  pause() {
+    this.paused = true;
+    this.samples?.setPaused(true);
+    if (this.ctx && this.ctx.state === 'running') this.ctx.suspend().catch(() => {});
+  }
+
+  /** Resume from the pause menu (not the autoplay unlock path). */
+  unpause() {
+    this.paused = false;
+    this.samples?.setPaused(false);
+    return this.resume();
+  }
+
   async resume() {
+    // Autoplay unlock listeners fire on every key/pointer event, including the
+    // ones used inside the pause menu; they must not restart a paused mission.
+    if (this.paused) return;
+    this.samples?.setPaused(false);
     if (this.ctx && this.ctx.state === 'suspended') {
       try {
         await this.ctx.resume();
@@ -553,7 +579,7 @@ export default class EngineSound {
     osc.frequency.setValueAtTime(6200, now);
     const gain = ctx.createGain();
     gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.085, now + 0.02);
+    gain.gain.linearRampToValueAtTime(0.05, now + 0.02);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.6);
     osc.connect(gain);
     gain.connect(this.avionicsBus);

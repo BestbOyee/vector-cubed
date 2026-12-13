@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import HUD from './HUD';
 import PauseMenu from './PauseMenu';
 import { useWorld } from '../hooks/useWorld';
@@ -55,6 +55,17 @@ export default function GameSession({ shell, run }) {
     battleRoyale: shell.battleRoyale,
     brClient: shell.battleRoyale.clientRef.current,
   });
+
+  // Pause is immediate: the moment the menu opens, the mission graph is
+  // suspended (rotor, ambience, recorded layers, positional panners). Resume
+  // only happens on the PLAYING transition, so the pause menu's own key and
+  // pointer events cannot restart the audio.
+  useEffect(() => {
+    const audio = world?.audio;
+    if (!audio) return;
+    if (shell.appState === 'PAUSED') audio.pause();
+    else if (shell.appState === 'PLAYING') audio.unpause();
+  }, [shell.appState, world]);
 
   return (
     <>
