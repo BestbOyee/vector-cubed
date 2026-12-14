@@ -12,6 +12,7 @@ import { secondaryModesFor } from '../game/secondaryWeapons';
 import { createRingZone } from '../game/RingZone';
 import { createRelayTowers } from '../game/RelayTowers';
 import { createLootField } from '../game/LootManager';
+import { createCoopHostiles } from '../game/coopHostiles';
 import { createRemotePilotLayer } from '../utils/remoteDrone';
 import mapModules from '../maps/registry.js';
 import { buildSkyDome } from '../utils/skyDome';
@@ -972,6 +973,24 @@ export function useWorld({
 
     scene.add(droneGroup);
 
+    // Ghost pilot: a translucent copy of the same hull that replays the best
+    // run's path. It stays hidden until the flight loop loads a track for this
+    // arena and level, so an empty group costs nothing.
+    const ghostGroup = new THREE.Group();
+    ghostGroup.visible = false;
+    ghostGroup.renderOrder = 2;
+    scene.add(ghostGroup);
+    const ghostModel = attachAirframeModel({
+      group: ghostGroup,
+      airframeId: String(airframe?.id ?? selectedDrone?.id ?? '').toUpperCase(),
+      targetLength: hubWidth * 1.55,
+      ghost: true,
+    });
+
+    // Duo Survival: the room engine owns the hostile drones, so this world only
+    // mirrors the hulls it reports. A duel room never builds the layer.
+    const coopHostiles = run?.coop ? createCoopHostiles(scene, { camera }) : null;
+
     // Boost trail: world-space exhaust motes behind the thrusters. Points are
     // skipped by the GTAO G-buffer pass, which is why this is not a ribbon mesh
     // (an invisible mesh would still occlude the AO depth buffer).
@@ -1020,6 +1039,19 @@ export function useWorld({
       });
     };
 
+    // One primary-fire path for every input: the co-op shot test runs only when
+    // the weapon actually fired, so holding the trigger through a cooldown does
+    // not register hits the gun never earned.
+    const firePrimary = () => {
+      if (!combatManager.firePlayerLaser(physics.position, physics.rotation, physics.velocity)) return;
+      const hit = coopHostiles?.tryPlayerShot(
+        physics.position,
+        physics.rotation,
+        combatManager.playerWeapon.damage
+      );
+      if (hit) brClient?.send({ type: 'enemyHit', id: hit.id, damage: Math.round(hit.damage) });
+    };
+
     const handleKeyDown = (e) => {
       if (appStateRef?.current !== 'PLAYING') return;
       const action = bindingActionForCode(settingsRef.current?.bindings, e.code);
@@ -1046,7 +1078,7 @@ export function useWorld({
       if (e.code === 'Digit2') combatManager.selectSecondary(1);
       if (e.code === 'Digit3') combatManager.selectSecondary(2);
       if (action === 'fire') {
-        combatManager.firePlayerLaser(physics.position, physics.rotation, physics.velocity);
+        firePrimary();
         addShake(0.12);
       }
       if (action === 'ability' && !e.repeat) {
@@ -1061,7 +1093,7 @@ export function useWorld({
     const handleMouseDown = (e) => {
       if (appStateRef?.current !== 'PLAYING') return;
       if (e.button === 0) {
-        combatManager.firePlayerLaser(physics.position, physics.rotation, physics.velocity);
+        firePrimary();
         addShake(0.12);
       } else if (e.button === 2) {
         if (combatManager.fireSecondary(physics.position, physics.rotation)) addShake(0.16);
@@ -1146,13 +1178,14 @@ export function useWorld({
       activeMapModule, activeMapBuilt, hazardZones,
       groundGetHeightAt, particleField, cloudLayer, valleyMist, clutter, downwash,
       physics, combatManager, environmentManager, abilityManager, audio, spatialRef,
-      ringZone, remotePilotLayer, lootField, relayTowers,
+      ringZone, remotePilotLayer, lootField, relayTowers, coopHostiles,
       droneGroup, rotors, blurMat, heatMeshes, nacelles, gimbal,
+      ghostGroup, ghostModel,
       thrusterMat, thrusters, boostTrail, strobeMat, muzzleArmMat, beaconMat,
       rotorCount, heatEnabled, heatSources, heatVectors,
       keys, cameraShake, addShake, applyVision,
     };
-    worldRef.current = built;
+        worldRef.current = built;
     applySettings(settingsRef.current);
     setWorld(built);
 
@@ -1202,6 +1235,9 @@ export function useWorld({
         downwash.dispose();
       }
       ringZone?.dispose();
+      coopHostiles?.dispose();
+      ghostModel.dispose();
+      scene.remove(ghostGroup);
       remotePilotLayer?.dispose();
       lootField?.dispose();
       relayTowers?.dispose();
@@ -1246,7 +1282,7 @@ export function useWorld({
       renderer.domElement.remove();
       setWorld(null);
     };
-  }, [airframe, skin, selectedDrone, selectedMap, settings?.shadows, settings?.graphicsPreset, devRef, setVisionMode, onToggleCamera, run?.mode, brClient]);
+  }, [airframe, skin, selectedDrone, selectedMap, settings?.shadows, settings?.graphicsPreset, devRef, setVisionMode, onToggleCamera, run?.mode, run?.coop, brClient]);
 
   // Apply runtime settings after the world exists and whenever a toggle/slider
   // changes. The build effect above deliberately ignores the rest of `settings`

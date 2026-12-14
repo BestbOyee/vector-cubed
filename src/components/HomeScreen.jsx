@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
+  CalendarClock,
   Camera,
+  Timer,
   Check,
   Cloud,
   Cog,
@@ -44,6 +46,7 @@ import {
 import { getAirframeBars } from '../config/dronesConfig';
 import { SCRAP_EARN, airframeUnlockLabel, airframeUnlocked } from '../game/airframes';
 import { secondaryModesFor } from '../game/secondaryWeapons';
+import { offerPerks } from '../game/perks';
 import { BINDING_ACTIONS, DEFAULT_BINDINGS, formatBinding } from '../game/settings';
 import {
   applyUpgrades,
@@ -367,9 +370,12 @@ export default function HomeScreen({
   onBattleRoyaleJoin,
   onBattleRoyaleLeave,
   onBattleRoyaleStart,
+  daily = null,
+  onDeployDaily,
 }) {
   const [mode, setMode] = useState(defaultMode);
   const [briefingLevel, setBriefingLevel] = useState(null);
+  const [perkChoice, setPerkChoice] = useState('');
   const [settingsSection, setSettingsSection] = useState('CONTROLS');
   const [listening, setListening] = useState(null);
   const [resetText, setResetText] = useState('');
@@ -410,6 +416,16 @@ export default function HomeScreen({
   const equippedDrone = drones.find((drone) => drone.id === equipped) ?? drones[0];
   const equippedAirframe = applyUpgrades(equippedDrone, profile.upgrades?.[equippedDrone.id]);
   const bestEndless = profile.records?.endless?.[selectedMap.id] ?? null;
+  const dailyPlanInfo = daily?.plan ?? null;
+  const dailyUsed = Boolean(daily?.used);
+  const briefingPerks = briefingLevel ? offerPerks(selectedMap.id, briefingLevel) : [];
+  const bestRace = profile.records?.race?.[selectedMap.id] ?? null;
+  const openBriefing = (level) => {
+    // A fresh offer per mission: the first perk is the default, so a pilot who
+    // does not care about the choice still deploys with a bonus.
+    setPerkChoice(offerPerks(selectedMap.id, level)[0]?.id ?? '');
+    setBriefingLevel(level);
+  };
   const bindings = settings.bindings ?? DEFAULT_BINDINGS;
   // Any individual graphics change leaves the named preset; the screen shows
   // "Custom" until the player picks a bundle again.
@@ -596,6 +612,103 @@ export default function HomeScreen({
                 </p>
               </button>
 
+              <button
+                type="button"
+                onClick={() => setMode('daily')}
+                className={`w-full rounded-xl border p-4 text-left transition-colors ${
+                  mode === 'daily'
+                    ? 'border-cyan-500/60 bg-cyan-500/5'
+                    : 'border-slate-800 bg-slate-950/50 hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-2 text-sm font-bold text-slate-100">
+                    <CalendarClock className="h-4 w-4 text-cyan-400" /> Daily challenge
+                  </span>
+                  {mode === 'daily' && <Check className="h-4 w-4 text-cyan-400" />}
+                </div>
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                  One attempt on today's arena and level. Every pilot flies the same seed, and
+                  the fastest clear takes the day's board.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMode('race')}
+                className={`w-full rounded-xl border p-4 text-left transition-colors ${
+                  mode === 'race'
+                    ? 'border-cyan-500/60 bg-cyan-500/5'
+                    : 'border-slate-800 bg-slate-950/50 hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-2 text-sm font-bold text-slate-100">
+                    <Timer className="h-4 w-4 text-cyan-400" /> Time trial
+                  </span>
+                  {mode === 'race' && <Check className="h-4 w-4 text-cyan-400" />}
+                </div>
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                  Ten gates around {selectedMap.name}. No hostiles — only the clock.
+                  {bestRace ? ` Best ${formatRunTime(bestRace.time)}.` : ''}
+                </p>
+              </button>
+
+              {mode === 'daily' && dailyPlanInfo && (
+                <div className="rounded-xl border border-cyan-500/25 bg-cyan-500/[0.06] p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="hud-label">Daily · {dailyPlanInfo.dateKey}</span>
+                    <span className="font-mono text-[8px] uppercase tracking-wider text-slate-500">
+                      {daily?.boardStatus === 'ready'
+                        ? 'Board live'
+                        : daily?.boardStatus === 'offline'
+                          ? 'Board offline'
+                          : 'Local'}
+                    </span>
+                  </div>
+                  <div className="mt-2 flex items-baseline justify-between gap-2">
+                    <span className="text-sm font-bold text-slate-100">{dailyPlanInfo.mapName}</span>
+                    <span className="font-mono text-[10px] uppercase tracking-wider text-cyan-300">
+                      Level {dailyPlanInfo.level}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                    Same arena, same level, same clock for every pilot. A clear pays the mission
+                    reward; no campaign progress is written.
+                  </p>
+                  <div className="mt-2 rounded-lg border border-slate-800 bg-slate-950/60 px-2.5 py-2 font-mono text-[9px] uppercase tracking-wider">
+                    {dailyUsed ? (
+                      <span className="text-amber-300">
+                        Attempt used
+                        {daily?.best
+                          ? ` · ${daily.best.cleared ? formatRunTime(daily.best.time) : 'failed'}`
+                          : ''}
+                      </span>
+                    ) : (
+                      <span className="text-emerald-300">Attempt ready</span>
+                    )}
+                    {daily?.best?.cleared && (
+                      <span className="ml-2 text-cyan-300">· {daily.best.kills} kills</span>
+                    )}
+                  </div>
+                  {daily?.board?.length > 0 && (
+                    <ol className="mt-2 space-y-0.5">
+                      {daily.board.slice(0, 3).map((row, index) => (
+                        <li
+                          key={`${row.username}-${index}`}
+                          className="flex items-center justify-between gap-2 font-mono text-[9px] uppercase tracking-wider text-slate-400"
+                        >
+                          <span className="truncate">
+                            #{index + 1} {row.username}
+                          </span>
+                          <span className="shrink-0 text-cyan-300">{formatRunTime(row.time)}</span>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </div>
+              )}
+
               {mode === 'endless' && bestEndless && (
                 <div className="rounded-xl border border-slate-800 bg-slate-950/50 px-3 py-2 font-mono text-[9px] uppercase tracking-wider text-slate-400">
                   Best survival{' '}
@@ -624,7 +737,7 @@ export default function HomeScreen({
                           type="button"
                           disabled={locked}
                           title={best ? `${best.kills} kills` : undefined}
-                          onClick={() => setBriefingLevel(level)}
+                          onClick={() => openBriefing(level)}
                           className={`flex flex-col items-center gap-0.5 rounded-lg border py-2 transition-colors ${
                             locked
                               ? 'cursor-not-allowed border-slate-800 bg-slate-900/40 text-slate-600'
@@ -657,14 +770,25 @@ export default function HomeScreen({
 
               <button
                 type="button"
+                disabled={mode === 'daily' && (dailyUsed || daily?.boardStatus === 'loading')}
                 onClick={() => {
-                  if (mode === 'campaign') setBriefingLevel(unlockedLevel);
+                  if (mode === 'daily') onDeployDaily?.();
+                  else if (mode === 'race') onDeploy('race', 1);
+                  else if (mode === 'campaign') openBriefing(unlockedLevel);
                   else onDeploy('endless', unlockedLevel);
                 }}
-                className="flex w-full items-center justify-center gap-2 rounded-xl bg-cyan-500 py-3 font-mono text-xs font-black uppercase tracking-[0.2em] text-gray-950 transition-colors hover:bg-cyan-400"
+                className="flex w-full items-center justify-center gap-2 rounded-xl bg-cyan-500 py-3 font-mono text-xs font-black uppercase tracking-[0.2em] text-gray-950 transition-colors hover:bg-cyan-400 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
               >
                 <Play className="h-4 w-4" />
-                {mode === 'campaign' ? 'Launch' : 'Start survival'}
+                {mode === 'daily'
+                  ? dailyUsed
+                    ? 'Attempt used today'
+                    : 'Launch daily'
+                  : mode === 'race'
+                    ? 'Start time trial'
+                    : mode === 'campaign'
+                      ? 'Launch'
+                      : 'Start survival'}
               </button>
             </section>
 
@@ -1627,10 +1751,14 @@ export default function HomeScreen({
         <MissionBriefing
           map={selectedMap}
           level={briefingLevel}
+          perks={briefingPerks}
+          perk={perkChoice}
+          onSelectPerk={setPerkChoice}
           onDeploy={() => {
             const level = briefingLevel;
+            const perk = perkChoice || briefingPerks[0]?.id || '';
             setBriefingLevel(null);
-            onDeploy('campaign', level);
+            onDeploy('campaign', level, null, { perk });
           }}
           onAbort={() => setBriefingLevel(null)}
         />

@@ -153,6 +153,7 @@ export function normalizeProfile(saved) {
     records: {
       campaign: { ...(saved.records?.campaign || {}) },
       endless: { ...(saved.records?.endless || {}) },
+      race: { ...(saved.records?.race || {}) },
     },
     achievements: { ...(saved.achievements || {}) },
     upgrades: { ...(saved.upgrades || {}) },
@@ -320,12 +321,13 @@ export function recordKills(profile, count, scrapEach) {
 export function bestRun(profile, mode, mapId, level) {
   if (mode === 'campaign') return profile.records?.campaign?.[mapId]?.[level] ?? null;
   if (mode === 'endless') return profile.records?.endless?.[mapId] ?? null;
+  if (mode === 'race') return profile.records?.race?.[mapId] ?? null;
   return null;
 }
 
 export function recordRun(
   profile,
-  { mode = 'campaign', mapId, level, cleared, reward, time = 0, kills = 0 }
+  { mode = 'campaign', mapId, level, cleared, reward, time = 0, kills = 0, gates = 0 }
 ) {
   const campaign = { ...profile.campaign };
   if (cleared) {
@@ -353,6 +355,12 @@ export function recordRun(
     if (!previous || time > previous.time || (time === previous.time && kills > previous.kills)) {
       records = { ...records, endless: { ...records.endless, [mapId]: { time, kills } } };
     }
+  } else if (mode === 'race' && time > 0) {
+    // A time trial is ranked by the course clock, lowest first.
+    const previous = records.race[mapId];
+    if (!previous || time < previous.time) {
+      records = { ...records, race: { ...records.race, [mapId]: { time, gates } } };
+    }
   }
 
   return {
@@ -360,6 +368,24 @@ export function recordRun(
     scrap: profile.scrap + (cleared ? reward : 0),
     campaign,
     records,
+    stats: {
+      ...profile.stats,
+      runs: profile.stats.runs + 1,
+      cleared: profile.stats.cleared + (cleared ? 1 : 0),
+    },
+  };
+}
+
+/**
+ * Daily challenge finish: the run pays Scrap and counts toward lifetime stats,
+ * but it must not touch campaign progress or record books. A daily can be on
+ * an arena the pilot has not unlocked, so writing `campaign[mapId]` there would
+ * hand out levels the story has not reached.
+ */
+export function recordDailyFinish(profile, { cleared = false, reward = 0 } = {}) {
+  return {
+    ...profile,
+    scrap: profile.scrap + (cleared ? Math.max(0, Math.round(Number(reward) || 0)) : 0),
     stats: {
       ...profile.stats,
       runs: profile.stats.runs + 1,

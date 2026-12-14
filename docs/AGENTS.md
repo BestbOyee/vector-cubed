@@ -210,9 +210,14 @@ the world teardown disposes it. Never construct the audio graph in `HomeScreen`,
 module top level: the menu and debrief must not hold an `AudioContext`.
 
 Recorded layers are owned by `src/audio/SfxSamples.js` (Howler). Howler always creates its own
-context, so `dispose` unloads every Howl, closes that context and clears `Howler.ctx` /
-`Howler.masterGain`; the next mission builds a fresh one. Do not try to inject the mission context
-into Howler — `setupAudioContext` overwrites it. Positional audio (`src/audio/SpatialAudio.js`) uses
+context, so `dispose` unloads every Howl, clears `Howler.ctx` / `Howler.masterGain` / `Howler.state`
+and closes that context a second later; the next mission builds a fresh one. The delay matters: a
+click that quits while paused also resumes the context through Howler's document unlock handler, and
+closing in the same tick rejects that pending resume with `InvalidStateError: AudioContext is
+closed` (Howler does not catch it). `dispose` also sets `Howler._audioUnlocked = true` so the stale
+unlock handler cannot build nodes on the closed graph, and `createSampleBank` sets it back to
+`false` so the next mission can still unlock. Do not try to inject the mission context into Howler —
+`setupAudioContext` overwrites it. Positional audio (`src/audio/SpatialAudio.js`) uses
 `THREE.AudioListener` on the camera with `THREE.AudioContext.setContext(audio.ctx)`, so hostile
 engines and missiles get PannerNode Doppler and a terrain-occlusion low-pass. `CombatManager`
 attaches/detaches those sources; `useFlightLoop` calls `spatialRef.current.update(position, delta)`

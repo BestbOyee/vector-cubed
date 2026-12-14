@@ -75,6 +75,8 @@ export default function App() {
           onBattleRoyaleJoin={shell.battleRoyale.joinRoom}
           onBattleRoyaleLeave={shell.battleRoyale.leaveRoom}
           onBattleRoyaleStart={shell.battleRoyale.startMatch}
+          daily={shell.daily}
+          onDeployDaily={shell.handleDeployDaily}
         />
       )}
 

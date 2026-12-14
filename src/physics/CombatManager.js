@@ -33,6 +33,23 @@ const MUZZLE_LIGHT_INTENSITY = 6;
 // The flash lights the drone, not the canyon floor: keep its range short.
 const MUZZLE_LIGHT_DISTANCE = 10;
 
+/**
+ * Per-run combat counters. They feed the debrief telemetry panel, so they are
+ * reset with the mission and never accumulate across runs. Damage is kept as a
+ * float here and rounded once, at the debrief.
+ */
+function createRunTelemetry() {
+  return {
+    shots: 0,
+    hits: 0,
+    criticalHits: 0,
+    damageDealt: 0,
+    damageTaken: 0,
+    biggestHit: 0,
+    collisions: 0,
+  };
+}
+
 // Weapon-hit energy bursts: a 64-frame atlas (8x8) played on a billboard pool.
 // Frames 0-7 are the empty lead-in, so playback starts at frame 8.
 const ENERGY_BURST_COUNT = 10;
@@ -920,6 +937,7 @@ export class CombatManager {
     this.devInvulnerable = Boolean(options.devInvulnerable);
     this.playerCloaked = false;
     this.playerShotCount = 0;
+    this.runTelemetry = createRunTelemetry();
     this.collisionMinSpeed = 8;
     this.collisionDamagePerMps = 6;
     // Damage recorded during a frame; drained by update() into one HUD event.
@@ -1431,6 +1449,16 @@ export class CombatManager {
   // Shared damage entry points for environment effects: enemies keep the same
   // kill credit/death spiral as a bolt kill, and the player takes hazard damage
   // through the normal HUD damage event.
+  /** Count one player hit for the debrief (accuracy, damage, best hit). */
+  _recordPlayerHit(amount, critical = false) {
+    const dealt = Math.max(0, Math.round(Number(amount) || 0));
+    const stats = this.runTelemetry;
+    stats.hits += 1;
+    stats.damageDealt += dealt;
+    if (critical) stats.criticalHits += 1;
+    if (dealt > stats.biggestHit) stats.biggestHit = dealt;
+  }
+
   damageEnemy(enemy, amount, source = 'hazard') {
     if (!enemy || enemy.isDead) return false;
     if (enemy.isRemote) {
@@ -1473,6 +1501,7 @@ export class CombatManager {
       else this._spawnEnergyBurst(this._playerPosition, '#38bdf8', 3.4);
     }
     this.playerHealth = Math.max(0, this.playerHealth - remaining);
+    this.runTelemetry.damageTaken += scaled;
     this.shieldRegenDelay = SHIELD_REGEN_DELAY;
     return scaled;
   }
@@ -1561,6 +1590,7 @@ export class CombatManager {
     this.playerDamageScale = 1;
     this.playerCloaked = false;
     this.playerShotCount = 0;
+    this.runTelemetry = createRunTelemetry();
     this.pendingDamage = [];
     this.hazardDamageTimer = 0;
     this.tempJamTimer = 0;
@@ -2085,6 +2115,7 @@ export class CombatManager {
     this._spawnMuzzleFlash(spawnPos, boltVel);
     this.laserCooldown = this.playerWeapon.cooldown / this.playerFireRateScale;
     this.playerShotCount += 1;
+    this.runTelemetry.shots += 1;
     this.ammo = Math.max(0, this.ammo - 1);
     if (this.ammo === 0) this.startReload();
     this.audio?.playLaserFire(false);
@@ -2238,6 +2269,7 @@ export class CombatManager {
           continue;
         }
         enemy.health -= mode.damage;
+        this._recordPlayerHit(mode.damage);
         this._playHitSound();
         this.spawnExplosion(enemy.position);
         this._spawnShieldRipple(enemy.position, this.enemyLightColor, ENEMY_SHIELD_SIZE);
@@ -2286,6 +2318,7 @@ export class CombatManager {
       }
 
       enemy.health -= missile.damage ?? 32;
+      this._recordPlayerHit(missile.damage ?? 32);
       this._playHitSound();
       damaged = true;
       this._spawnShieldRipple(point, this.enemyLightColor, ENEMY_SHIELD_SIZE);
@@ -2942,6 +2975,7 @@ export class CombatManager {
 
     const damage = Math.round((impactSpeed - this.collisionMinSpeed) * this.collisionDamagePerMps);
     if (damage <= 0) return false;
+    this.runTelemetry.collisions += 1;
     if (this.networkControlled) {
       this.onSelfDamage?.(damage, 'collision');
       this.audio?.playImpact(impactSpeed);
@@ -3085,6 +3119,7 @@ export class CombatManager {
           if (enemy.isRemote) {
             hitRegistered = true;
             hit.component = 'hull';
+            this._recordPlayerHit(p.damage);
             this._playHitSound();
             this._spawnShieldRipple(hit.point, this.enemyLightColor, ENEMY_SHIELD_SIZE);
             this.onRemoteHit?.(enemy, p.damage, 'LASER');
@@ -3092,7 +3127,9 @@ export class CombatManager {
             const component = enemy.isBoss ? 'hull' : this._classifyEnemyHit(enemy, hit.point);
             const multiplier = component === 'core' ? 2.5
               : (component === 'optics' ? 1.15 : (component === 'rotor' ? 1.1 : 1));
-            enemy.health -= Math.round(p.damage * multiplier);
+            const dealt = Math.round(p.damage * multiplier);
+            enemy.health -= dealt;
+            this._recordPlayerHit(dealt, component === 'core');
             this._playHitSound();
             hitRegistered = true;
             hit.component = component;

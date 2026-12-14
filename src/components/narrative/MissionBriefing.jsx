@@ -22,7 +22,7 @@ const THREAT_TONE = {
  * it never starts a run itself, and the deploy handler still owns the world
  * teardown/build. Escape and a backdrop click abort.
  */
-export default function MissionBriefing({ map, level, onDeploy, onAbort }) {
+export default function MissionBriefing({ map, level, perks = [], perk = '', onSelectPerk, onDeploy, onAbort }) {
   const chapter = chapterFor(map.id);
   const speaker = chapter ? characterFor(chapter.briefing.speaker) : null;
   const threatTone = chapter ? THREAT_TONE[chapter.threat] ?? THREAT_TONE.GUARDED : '';
@@ -144,6 +144,47 @@ export default function MissionBriefing({ map, level, onDeploy, onAbort }) {
             <p className="rounded-lg border border-slate-800 bg-slate-950/50 p-3 text-[11px] leading-relaxed text-slate-400">
               No tactical dossier is filed for this sector. Deploy when ready.
             </p>
+          )}
+
+          {perks.length > 0 && (
+            <section className="rounded-lg border border-cyan-500/25 bg-cyan-500/[0.05] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-mono text-[9px] font-bold uppercase tracking-[0.18em] text-cyan-300">
+                  Mission perk · pick one
+                </span>
+                <span className="font-mono text-[8px] uppercase tracking-[0.14em] text-slate-500">
+                  This run only
+                </span>
+              </div>
+              <div className="mt-2 grid gap-2 sm:grid-cols-3">
+                {perks.map((option) => {
+                  const active = (perk || perks[0]?.id) === option.id;
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      onClick={() => onSelectPerk?.(option.id)}
+                      className={`rounded-lg border px-2.5 py-2 text-left transition-colors ${
+                        active
+                          ? 'border-cyan-400/70 bg-cyan-500/15'
+                          : 'border-slate-700 bg-slate-950/60 hover:border-slate-600'
+                      }`}
+                    >
+                      <div
+                        className={`font-mono text-[10px] font-black uppercase tracking-wider ${
+                          active ? 'text-cyan-200' : 'text-slate-300'
+                        }`}
+                      >
+                        {option.name}
+                      </div>
+                      <div className="mt-0.5 font-mono text-[9px] uppercase tracking-wider text-slate-500">
+                        {option.detail}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
           )}
         </div>
 

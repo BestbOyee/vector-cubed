@@ -5,13 +5,18 @@ import {
   Clock,
   Cog,
   Crosshair,
+  Flame,
+  Ghost,
+  Heart,
   Home,
   RotateCcw,
   Skull,
+  Target,
   Trophy,
   X,
 } from 'lucide-react';
 import { LEVELS_PER_MAP } from '../game/CampaignRun';
+import { perkById } from '../game/perks';
 
 function formatRunTime(seconds) {
   const total = Math.max(0, Math.floor(seconds || 0));
@@ -79,16 +84,26 @@ export default function LevelResultScreen({ result, mapName, onNext, onRetry, on
 
   const cleared = result.status === 'COMPLETE';
   const finalLevel = result.level >= LEVELS_PER_MAP;
-  const title = result.endless
-    ? 'Survival Over'
-    : cleared
-      ? finalLevel
-        ? 'Arena Secured'
-        : 'Level Complete'
-      : 'Mission Failed';
-  const subtitle = result.endless
-    ? `Survival · ${mapName}`
-    : `Level ${result.level} of ${LEVELS_PER_MAP} · ${mapName}`;
+  const daily = result.daily ?? null;
+  const race = Boolean(result.race);
+  const telemetry = result.telemetry ?? null;
+  const accuracy = telemetry ? Math.round((Number(telemetry.accuracy) || 0) * 100) : 0;
+  const title = race
+    ? 'Course Complete'
+    : result.endless
+      ? 'Survival Over'
+      : cleared
+        ? finalLevel
+          ? 'Arena Secured'
+          : 'Level Complete'
+        : 'Mission Failed';
+  const subtitle = race
+    ? `Time trial · ${mapName}`
+    : daily
+    ? `Daily challenge · ${mapName} L${result.level}`
+    : result.endless
+      ? `Survival · ${mapName}`
+      : `Level ${result.level} of ${LEVELS_PER_MAP} · ${mapName}`;
 
   return (
     <div className="absolute inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/95 px-4 py-8 backdrop-blur-md">
@@ -122,7 +137,7 @@ export default function LevelResultScreen({ result, mapName, onNext, onRetry, on
             <span className="mr-1 text-cyan-400/70">//</span>Vector³
           </span>
           <span className="font-mono text-[9px] font-bold uppercase tracking-[0.18em] text-slate-400">
-            {result.endless ? 'Debrief' : `Mission L${result.level}`}
+            {race ? 'Time trial' : result.endless ? 'Debrief' : `Mission L${result.level}`}
           </span>
         </div>
 
@@ -169,12 +184,21 @@ export default function LevelResultScreen({ result, mapName, onNext, onRetry, on
               value={formatRunTime(result.time)}
               tone="text-cyan-300"
             />
-            <ResultStat
-              icon={Crosshair}
-              label="Kills"
-              value={result.kills}
-              tone="text-red-300"
-            />
+            {race ? (
+              <ResultStat
+                icon={Target}
+                label="Gates"
+                value={`${result.gates ?? 0}/${result.gateTotal ?? 0}`}
+                tone="text-red-300"
+              />
+            ) : (
+              <ResultStat
+                icon={Crosshair}
+                label="Kills"
+                value={result.kills}
+                tone="text-red-300"
+              />
+            )}
             <ResultStat
               icon={Cog}
               label="Payout"
@@ -182,6 +206,62 @@ export default function LevelResultScreen({ result, mapName, onNext, onRetry, on
               tone={cleared ? 'text-amber-300' : 'text-slate-500'}
             />
           </div>
+
+          {telemetry && (
+            <div className="mt-2 grid grid-cols-3 gap-2">
+              <ResultStat
+                icon={Target}
+                label="Accuracy"
+                value={`${accuracy}%`}
+                tone="text-emerald-300"
+              />
+              <ResultStat
+                icon={Flame}
+                label="Damage out"
+                value={telemetry.damageDealt.toLocaleString()}
+                tone="text-amber-300"
+              />
+              <ResultStat
+                icon={Heart}
+                label="Damage in"
+                value={telemetry.damageTaken.toLocaleString()}
+                tone="text-rose-300"
+              />
+            </div>
+          )}
+
+          {telemetry && (
+            <div className="mt-1.5 font-mono text-[9px] uppercase tracking-wider text-slate-500">
+              {telemetry.hits}/{telemetry.shots} shots landed · best hit {telemetry.biggestHit} ·{' '}
+              {telemetry.collisions} collisions · {telemetry.dps} dps
+            </div>
+          )}
+
+          {daily && (
+            <div className="mt-3 rounded-lg border border-cyan-500/25 bg-cyan-500/5 px-3 py-2 font-mono text-[9px] uppercase tracking-wider text-cyan-200">
+              Daily {daily.dateKey} · {daily.mapName} L{daily.level}
+              {result.dailyRank ? ` · rank #${result.dailyRank}` : ''}
+              {result.dailySync === 'posted'
+                ? ' · posted'
+                : result.dailySync === 'local'
+                  ? ' · local only'
+                  : result.dailySync === 'DAILY_SUBMITTED'
+                    ? ' · already posted'
+                    : ''}
+            </div>
+          )}
+
+          {result.ghostSaved && (
+            <div className="mt-2 flex items-center justify-center gap-1.5 font-mono text-[9px] uppercase tracking-wider text-cyan-300">
+              <Ghost className="h-3 w-3" /> Ghost saved · race it on the next run
+            </div>
+          )}
+
+          {result.perk && (
+            <div className="mt-2 font-mono text-[9px] uppercase tracking-wider text-cyan-300">
+              Perk · {perkById(result.perk)?.name ?? result.perk}
+            </div>
+          )}
 
           {result.endless && result.wave > 0 && (
             <div className="mt-2 font-mono text-[9px] uppercase tracking-wider text-slate-500">
@@ -191,11 +271,12 @@ export default function LevelResultScreen({ result, mapName, onNext, onRetry, on
 
           {result.best && (
             <div className="mt-3 font-mono text-[9px] uppercase tracking-wider text-slate-500">
-              Best {formatRunTime(result.best.time)} · {result.best.kills} kills
+              Best {formatRunTime(result.best.time)} ·{' '}
+              {race ? `${result.best.gates ?? result.gateTotal ?? 0} gates` : `${result.best.kills} kills`}
             </div>
           )}
 
-          {cleared && !result.endless && !finalLevel && (
+          {cleared && !race && !result.endless && !finalLevel && (
             <div className="mt-3 rounded-lg border border-cyan-500/20 bg-cyan-500/5 px-3 py-2 font-mono text-[9px] uppercase tracking-wider text-cyan-300">
               Level {result.nextLevel} unlocked · {scrapShown.toLocaleString()} Scrap banked
             </div>
@@ -224,10 +305,18 @@ export default function LevelResultScreen({ result, mapName, onNext, onRetry, on
               <button
                 type="button"
                 onClick={onRetry}
-                className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-700 px-3 py-2.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-200 transition-colors hover:bg-slate-800"
+                disabled={Boolean(daily)}
+                title={daily ? 'The daily challenge allows one attempt per day' : undefined}
+                className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-700 px-3 py-2.5 font-mono text-[10px] font-bold uppercase tracking-wider text-slate-200 transition-colors hover:bg-slate-800 disabled:cursor-not-allowed disabled:border-slate-800 disabled:text-slate-600 disabled:hover:bg-transparent"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
-                {result.endless ? 'Retry survival' : 'Retry level'}
+                {daily
+                  ? 'One attempt only'
+                  : race
+                    ? 'Run the course again'
+                    : result.endless
+                      ? 'Retry survival'
+                      : 'Retry level'}
               </button>
               <button
                 type="button"

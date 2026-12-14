@@ -65,6 +65,10 @@ export function createSampleBank() {
   // clears the globals, so the next mission builds a fresh one instead of
   // connecting new-source nodes into a closed graph.
 
+  // A single Howler context is shared by every mission, so re-arm the unlock
+  // path that `dispose` disarms.
+  Howler._audioUnlocked = false;
+
   let mix = { master: 0.8, engine: 0.8, weapons: 0.8, atmosphere: 0.7, avionics: 0.7 };
   let muted = false;
   let disposed = false;
@@ -158,16 +162,26 @@ export function createSampleBank() {
         }
       }
       const ctx = Howler.ctx;
-      if (ctx) {
-        try {
-          ctx.close();
-        } catch {
-          // already closed
-        }
-      }
       Howler.ctx = null;
       Howler.masterGain = null;
       Howler.state = 'suspended';
+      // Howler keeps a document click/keydown unlock handler bound until the
+      // context reports unlocked. With the bank gone that handler must not
+      // resume or build nodes on the closed context.
+      Howler._audioUnlocked = true;
+      if (!ctx) return;
+      // Quitting while paused runs in one event: the click resumes the context,
+      // then this teardown closes it. Closing in the same tick rejects that
+      // pending resume with `InvalidStateError: AudioContext is closed`, which
+      // Howler does not catch. Close a beat later so the resume can settle.
+      window.setTimeout(() => {
+        if (ctx.state === 'closed') return;
+        try {
+          ctx.close().catch(() => {});
+        } catch {
+          // already closed
+        }
+      }, 1000);
     },
   };
 }

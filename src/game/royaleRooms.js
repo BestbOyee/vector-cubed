@@ -5,6 +5,13 @@
  * membership, the match clock, the ion-ring timeline, health, cache claims and
  * eliminations. It never simulates flight and knows nothing about the broker or
  * WebSocket — a connection is anything with `send(message)` and `ready`.
+ *
+ * A room is one of two modes. `duel` is Sky Collapse, the last-pilot-standing
+ * match this engine was written for. `coop` is Duo Survival: the same arena and
+ * roster, but no storm, no bots and no respawns — the room sends hostile wave
+ * drones against every pilot instead. Those hostiles are simulated here, so a
+ * shot from any client is resolved against one authoritative hull rather than
+ * two clients each deciding what died.
  */
 import {
   rigFor,
@@ -108,6 +115,34 @@ const SUPPLY_DROP_FRACTIONS = [0.25, 0.55, 0.8];
 const SUPPLY_DROP_TYPES = ['shield', 'overclock', 'ammo'];
 // Staged drops carry the modules a pilot cannot reliably find in the field.
 const SUPPLY_DROP_MODULES = ['aegis', 'phase'];
+
+// ------------------------------------------------------------ co-op survival
+// Duo Survival: five waves of drones, no storm, no bots, no second drop. The
+// hostiles live here for the same reason bot fire does — one hull per drone, so
+// two pilots shooting the same machine cannot both claim the kill. Positions are
+// re-sent in every snapshot and clients only mirror them.
+export const COOP_WAVES = 5;
+const COOP_MAX_PILOTS = 4;
+const COOP_WAVE_BASE = 3;
+const COOP_HOSTILE_HULL = 70;
+const COOP_HOSTILE_RANGE = 150;
+const COOP_HOSTILE_DAMAGE = 6;
+const COOP_FIRE_MS = 2400;
+const COOP_KINDS = ['interceptor', 'brawler', 'sniper', 'gunship'];
+// Steering runs at 10 Hz: the room tick is 20 Hz and the extra solve buys
+// nothing a client can see through a 15 Hz snapshot.
+const COOP_STEP_MS = 100;
+const COOP_MIN_RANGE = 26;
+// The last wave is the finale: one dreadnought with a three-drone escort, so a
+// run ends on a target worth focusing instead of another swarm.
+const COOP_BOSS_HULL = 900;
+const COOP_BOSS_DAMAGE = 12;
+const COOP_BOSS_FIRE_MS = 1500;
+const COOP_BOSS_SPEED = 9;
+const COOP_BOSS_ESCORTS = 3;
+// The ring stays open here: a collapsing storm would fight the wave clock, so
+// the boundary is visible and harmless for the whole run.
+const COOP_ZONE_PHASES = [{ key: 'OPEN SKY', start: 0, end: 3600, from: 1, to: 1, dps: 0, ceil: 260 }];
 
 // Phase windows in seconds for a full 32-pilot room. Radius is a fraction of the
 // arena's play radius; the ring centre eases toward `finalX/finalZ` over the same
@@ -258,13 +293,20 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     };
   }
 
+  function maxPilotsFor(room) {
+    return room.mode === 'coop' ? COOP_MAX_PILOTS : MAX_PILOTS;
+  }
+
   function publicRoom(room) {
     return {
       code: room.code,
       hostId: room.hostId,
       mapId: room.mapId,
       arenaRadius: room.arenaRadius,
-      maxPilots: MAX_PILOTS,
+      mode: room.mode ?? 'duel',
+      waves: room.mode === 'coop' ? COOP_WAVES : 0,
+      wave: room.wave ?? 0,
+      maxPilots: maxPilotsFor(room),
       state: room.state,
       aiFill: room.aiFill !== false,
       aiDifficulty: room.aiDifficulty ?? DEFAULT_AI_DIFFICULTY,
@@ -278,8 +320,17 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     return {
       type: 'snapshot',
       now: at,
+      mode: room.mode ?? 'duel',
       elapsed: Math.max(0, (at - room.startedAt) / 1000),
       zone,
+      ...(room.mode === 'coop'
+        ? {
+            wave: room.wave ?? 0,
+            waves: COOP_WAVES,
+            hostilesDown: room.hostilesDown ?? 0,
+            hostiles: [...room.hostiles.values()].map(publicHostile),
+          }
+        : {}),
       players: [...room.players.values()].map((player) => ({
         ...publicPlayer(player),
         x: player.x,
@@ -297,6 +348,199 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
 
   function livePlayers(room) {
     return [...room.players.values()].filter((player) => player.alive);
+  }
+
+  // ------------------------------------------------------- co-op survival
+
+  /** Wire form of one hostile drone: rounded so a snapshot stays small. */
+  function publicHostile(hostile) {
+    return {
+      id: hostile.id,
+      kind: hostile.kind,
+      x: Math.round(hostile.x * 10) / 10,
+      y: Math.round(hostile.y * 10) / 10,
+      z: Math.round(hostile.z * 10) / 10,
+      yaw: Math.round(hostile.yaw * 100) / 100,
+      hp: Math.max(0, Math.round(hostile.hp)),
+      maxHp: hostile.maxHp,
+    };
+  }
+
+  /** One wave of drones, ringed around the arena centre so they arrive together. */
+  function spawnCoopWave(room, at) {
+    const bossWave = room.wave >= COOP_WAVES;
+    const count = bossWave ? COOP_BOSS_ESCORTS : COOP_WAVE_BASE + room.wave;
+    const hull = COOP_HOSTILE_HULL + (room.wave - 1) * 20;
+    const radius = Math.min(room.arenaRadius * 0.62, 70 + room.wave * 16);
+    const base = Math.random() * Math.PI * 2;
+    room.hostiles ??= new Map();
+    for (let i = 0; i < count; i++) {
+      const angle = base + (i / count) * Math.PI * 2;
+      const distance = radius * (0.7 + Math.random() * 0.5);
+      const x = Math.cos(angle) * distance;
+      const z = Math.sin(angle) * distance;
+      const id = ++room.hostileSeq;
+      room.hostiles.set(id, {
+        id,
+        kind: COOP_KINDS[(i + room.wave) % COOP_KINDS.length],
+        x,
+        y: 36 + Math.random() * 34,
+        z,
+        yaw: Math.atan2(-x, -z),
+        hp: hull,
+        maxHp: hull,
+        speed: 15 + room.wave * 1.6,
+        damage: COOP_HOSTILE_DAMAGE,
+        fireMs: COOP_FIRE_MS,
+        nextFireAt: at + 1200 + Math.random() * 1800,
+      });
+    }
+    if (bossWave) {
+      // The dreadnought holds the arena centre and takes its time: a slow hull
+      // that hits twice as hard, so the escorts are the pressure and it is the
+      // clock.
+      const id = ++room.hostileSeq;
+      room.hostiles.set(id, {
+        id,
+        kind: 'boss',
+        x: 0,
+        y: 58,
+        z: -room.arenaRadius * 0.3,
+        yaw: 0,
+        hp: COOP_BOSS_HULL,
+        maxHp: COOP_BOSS_HULL,
+        speed: COOP_BOSS_SPEED,
+        damage: COOP_BOSS_DAMAGE,
+        fireMs: COOP_BOSS_FIRE_MS,
+        nextFireAt: at + 2200,
+      });
+    }
+    broadcast(room, {
+      type: 'hostileWave',
+      wave: room.wave,
+      waves: COOP_WAVES,
+      count: room.hostiles.size,
+      boss: bossWave,
+      elapsed: Math.max(0, (at - room.startedAt) / 1000),
+    });
+  }
+
+  /**
+   * Steer every drone toward the nearest pilot and let it fire in range. One
+   * nearest-target solve and one shot roll per drone per step, the same budget
+   * the bot pilots run on.
+   */
+  function updateCoop(room, at) {
+    if (room.mode !== 'coop' || room.state !== 'playing') return;
+    if (!room.hostiles) return;
+    // The steering step is deliberately slower than the tick: only stamp the
+    // clock once a step actually runs, or the gap resets to 50 ms every tick
+    // and no step ever passes the threshold.
+    const since = room.lastCoopAt || room.startedAt;
+    if (at - since < COOP_STEP_MS) return;
+    room.lastCoopAt = at;
+    const dt = Math.min(0.5, (at - since) / 1000);
+    const pilots = livePlayers(room);
+    if (pilots.length === 0) return;
+
+    for (const hostile of room.hostiles.values()) {
+      let target = null;
+      let best = Infinity;
+      for (const pilot of pilots) {
+        const distance = Math.hypot(pilot.x - hostile.x, pilot.z - hostile.z);
+        if (distance < best) {
+          best = distance;
+          target = pilot;
+        }
+      }
+      if (!target) continue;
+
+      const dx = target.x - hostile.x;
+      const dz = target.z - hostile.z;
+      const distance = Math.max(1, Math.hypot(dx, dz));
+      // Close in from range, then hold an orbit instead of ramming the hull.
+      const approach = distance > COOP_MIN_RANGE + 12 ? 1 : distance < COOP_MIN_RANGE ? -0.6 : 0;
+      const step = hostile.speed * dt;
+      hostile.x += (dx / distance) * step * approach;
+      hostile.z += (dz / distance) * step * approach;
+      // Match the pilot's altitude, so a drone that cannot climb is still a
+      // threat to a pilot hugging the canopy.
+      const aimY = Math.max(14, target.y + 6);
+      hostile.y += Math.max(-step, Math.min(step, (aimY - hostile.y) * 1.5 * dt));
+      hostile.yaw = Math.atan2(dx, dz);
+
+      if (distance > COOP_HOSTILE_RANGE || at < hostile.nextFireAt) continue;
+      hostile.nextFireAt = at + (hostile.fireMs ?? COOP_FIRE_MS) * (0.75 + Math.random() * 0.5);
+      const damage = Math.max(
+        1,
+        Math.round((hostile.damage ?? COOP_HOSTILE_DAMAGE) * (0.7 + Math.random() * 0.6))
+      );
+      broadcast(room, {
+        type: 'hostileFire',
+        id: hostile.id,
+        x: hostile.x,
+        y: hostile.y,
+        z: hostile.z,
+        targetId: target.id,
+        targetX: target.x,
+        targetY: target.y,
+        targetZ: target.z,
+        damage,
+      });
+      applyDamage(room, target, damage, null, 'HOSTILE', at);
+      if (room.state !== 'playing') return;
+    }
+
+    if (room.hostiles.size > 0) return;
+    if (room.wave >= COOP_WAVES) {
+      endCoop(room, at, 'CLEAR');
+      return;
+    }
+    room.wave += 1;
+    spawnCoopWave(room, at);
+  }
+
+  /** Every seat goes back to the lobby after a co-op run, win or wipe. */
+  function resetRoster(room) {
+    room.state = 'lobby';
+    for (const player of room.players.values()) {
+      player.alive = true;
+      player.maxHealth = player.baseMaxHealth;
+      player.rigTier = 0;
+      player.modules = [];
+      player.cacheHeal = SHIELD_HEAL;
+      player.stormHit = false;
+      player.health = player.maxHealth;
+      player.kills = 0;
+      player.lives = 1;
+      player.respawnAt = 0;
+    }
+    broadcast(room, { type: 'lobby', room: publicRoom(room) });
+  }
+
+  /** Co-op end: `CLEAR` when the last wave dies, `WIPED` when no pilot is left. */
+  function endCoop(room, at, outcome) {
+    if (room.state !== 'playing' || room.mode !== 'coop') return;
+    room.state = 'ended';
+    room.endedAt = at;
+    const standings = [...room.players.values()]
+      .sort((a, b) => b.kills - a.kills)
+      .map(publicPlayer);
+    broadcast(room, {
+      type: 'matchEnd',
+      coop: true,
+      outcome,
+      wave: room.wave,
+      waves: COOP_WAVES,
+      hostilesDown: room.hostilesDown ?? 0,
+      standings,
+      elapsed: Math.max(0, (at - room.startedAt) / 1000),
+      room: publicRoom(room),
+    });
+    room.hostiles?.clear();
+    room.wave = 0;
+    room.hostilesDown = 0;
+    resetRoster(room);
   }
 
   /** Pilots whose second drop is still in the air — they are still in the match. */
@@ -334,20 +578,7 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     // The room outlives the match. Every pilot keeps their seat, the roster is
     // reset to a clean lobby and the host's Launch button starts the next drop
     // for the same code, so nobody has to re-join between games.
-    room.state = 'lobby';
-    for (const player of room.players.values()) {
-      player.alive = true;
-      player.maxHealth = player.baseMaxHealth;
-      player.rigTier = 0;
-      player.modules = [];
-      player.cacheHeal = SHIELD_HEAL;
-      player.stormHit = false;
-      player.health = player.maxHealth;
-      player.kills = 0;
-      player.lives = 1;
-      player.respawnAt = 0;
-    }
-    broadcast(room, { type: 'lobby', room: publicRoom(room) });
+    resetRoster(room);
   }
 
   function eliminate(room, victim, attackerId = null, weapon = 'ION RING', at = now()) {
@@ -361,18 +592,20 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     // Vulture wreckage: the hull's remaining scrap hangs in the air where it
     // died for a moment, so the pilot who wins the duel can scoop it by flying
     // through instead of stopping to loot.
-    room.wreckSeq = (room.wreckSeq ?? 0) + 1;
-    broadcast(room, {
-      type: 'supplyDrop',
-      id: `wreck-${room.matchId}-${room.wreckSeq}`,
-      kind: 'ammo',
-      wreck: true,
-      x: victim.x,
-      // The scrap hangs just below the current lid, never inside the storm.
-      y: Math.max(15, Math.min(victim.y, zoneAt(room, at).ceiling)),
-      z: victim.z,
-      elapsed: Math.max(0, (at - room.startedAt) / 1000),
-    });
+    if (room.mode !== 'coop') {
+      room.wreckSeq = (room.wreckSeq ?? 0) + 1;
+      broadcast(room, {
+        type: 'supplyDrop',
+        id: `wreck-${room.matchId}-${room.wreckSeq}`,
+        kind: 'ammo',
+        wreck: true,
+        x: victim.x,
+        // The scrap hangs just below the current lid, never inside the storm.
+        y: Math.max(15, Math.min(victim.y, zoneAt(room, at).ceiling)),
+        z: victim.z,
+        elapsed: Math.max(0, (at - room.startedAt) / 1000),
+      });
+    }
 
     const secondChance = room.respawns && victim.lives > 1 && !victim.gone;
     if (secondChance) {
@@ -393,6 +626,12 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       elapsed: Math.max(0, (at - room.startedAt) / 1000),
     });
 
+    // Duo Survival ends only when nobody is still flying; one pilot up keeps the
+    // run alive, and there is no second drop to wait for.
+    if (room.mode === 'coop') {
+      if (livePlayers(room).length === 0) endCoop(room, at, 'WIPED');
+      return;
+    }
     finishMatch(room, at);
   }
 
@@ -547,26 +786,34 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
 
   function startMatch(room, at = now()) {
     if (room.state !== 'lobby') return;
-    if (room.players.size < (room.aiFill === false ? 2 : 1)) return;
-    syncBots(room);
-    if (room.players.size < 2) return;
+    const coop = room.mode === 'coop';
+    // A co-op run needs one pilot; a duel lobby needs a partner or AI fill.
+    const minimum = coop ? 1 : room.aiFill === false ? 2 : 1;
+    if (room.players.size < minimum) return;
+    if (!coop) syncBots(room);
+    if (room.players.size < (coop ? 1 : 2)) return;
     room.state = 'playing';
     room.startedAt = at;
     room.matchId = nextMatchId++;
-    room.finalX = (Math.random() - 0.5) * room.arenaRadius * 0.34;
-    room.finalZ = (Math.random() - 0.5) * room.arenaRadius * 0.34;
+    room.finalX = coop ? 0 : (Math.random() - 0.5) * room.arenaRadius * 0.34;
+    room.finalZ = coop ? 0 : (Math.random() - 0.5) * room.arenaRadius * 0.34;
     room.pickedCaches = new Set();
     room.lastZoneAt = at;
     room.lastSnapshotAt = at;
     room.lastBotAt = at;
+    room.lastCoopAt = at;
+    room.wave = coop ? 1 : 0;
+    room.hostileSeq = 0;
+    room.hostilesDown = 0;
+    room.hostiles = new Map();
     const roster = [...room.players.values()];
     // Second drops are about keeping *people* flying; filling a room with bots
     // should not silently take the extra life away from a small human lobby.
-    room.respawns = roster.filter((player) => !player.isBot).length <= RESPAWN_MAX_PILOTS;
-    room.zonePhases = zonePhasesFor(roster.length);
+    room.respawns = coop ? false : roster.filter((player) => !player.isBot).length <= RESPAWN_MAX_PILOTS;
+    room.zonePhases = coop ? COOP_ZONE_PHASES : zonePhasesFor(roster.length);
     const dropCount = roster.length <= 4 ? 2 : SUPPLY_DROP_FRACTIONS.length;
     const matchLength = room.zonePhases[room.zonePhases.length - 1].end;
-    room.drops = SUPPLY_DROP_FRACTIONS.slice(0, dropCount).map((fraction, index) => ({
+    room.drops = coop ? [] : SUPPLY_DROP_FRACTIONS.slice(0, dropCount).map((fraction, index) => ({
       id: `drop-${room.matchId}-${index}`,
       at: Math.round(matchLength * fraction),
       kind: SUPPLY_DROP_TYPES[index % SUPPLY_DROP_TYPES.length],
@@ -625,15 +872,20 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
         zone,
       });
     }
+    if (coop) spawnCoopWave(room, at);
   }
 
   function createRoom(connection, payload = {}) {
     const at = now();
     const requested = cleanText(payload.code, 8).toUpperCase();
     const code = requested && !rooms.has(requested) ? requested : makeRoomCode((candidate) => rooms.has(candidate));
+    const mode = payload.mode === 'coop' ? 'coop' : 'duel';
     const room = {
       code,
       hostId: null,
+      // `duel` is Sky Collapse; `coop` is Duo Survival, where the room owns the
+      // hostile waves and AI fill has no meaning.
+      mode,
       mapId: cleanText(payload.mapId, 24) || 'verdant',
       arenaRadius: clampNumber(payload.arenaRadius, 200, 450, 390),
       state: 'lobby',
@@ -649,15 +901,20 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       wreckSeq: 0,
       lastDamageAt: 0,
       lastAegisAt: 0,
-      aiFill: payload.aiFill !== false,
+      aiFill: mode === 'coop' ? false : payload.aiFill !== false,
       aiDifficulty: cleanAiDifficulty(payload.aiDifficulty),
       bots: [],
       lastBotAt: 0,
       lastZoneAt: 0,
       lastSnapshotAt: 0,
       respawns: false,
-      zonePhases: ZONE_PHASES,
+      zonePhases: mode === 'coop' ? COOP_ZONE_PHASES : ZONE_PHASES,
       drops: [],
+      wave: 0,
+      hostiles: new Map(),
+      hostileSeq: 0,
+      hostilesDown: 0,
+      lastCoopAt: 0,
     };
     rooms.set(code, room);
     return joinExistingRoom(connection, payload, room);
@@ -690,7 +947,7 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       send(connection, { type: 'error', error: 'MATCH_IN_PROGRESS' });
       return null;
     }
-    if (room.players.size >= MAX_PILOTS) {
+    if (room.players.size >= maxPilotsFor(room)) {
       send(connection, { type: 'error', error: 'ROOM_FULL' });
       return null;
     }
@@ -726,7 +983,11 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
         eliminate(room, player, null, 'DISCONNECT', at);
       } else {
         player.respawnAt = 0;
-        finishMatch(room, at);
+        if (room.mode === 'coop') {
+          if (livePlayers(room).length === 0) endCoop(room, at, 'WIPED');
+        } else {
+          finishMatch(room, at);
+        }
       }
     } else if (room.state === 'lobby') {
       broadcast(room, { type: 'lobby', room: publicRoom(room) });
@@ -775,7 +1036,8 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
           send(connection, { type: 'error', error: 'HOST_ONLY' });
           return;
         }
-        if (typeof message.aiFill === 'boolean') room.aiFill = message.aiFill;
+        // AI fill is a duel setting; Duo Survival fills its arena with hostiles.
+        if (room.mode !== 'coop' && typeof message.aiFill === 'boolean') room.aiFill = message.aiFill;
         if (typeof message.aiDifficulty === 'string') {
           room.aiDifficulty = cleanAiDifficulty(message.aiDifficulty);
         }
@@ -817,6 +1079,27 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       case 'selfHit': {
         if (room.state !== 'playing' || !player.alive) return;
         applyDamage(room, player, message.damage, null, cleanText(message.source, 16) || 'IMPACT');
+        return;
+      }
+      case 'enemyHit': {
+        // A client reports what it hit; the room owns the hostile's hull, so two
+        // pilots shooting the same drone cannot both claim the kill.
+        if (room.mode !== 'coop' || room.state !== 'playing' || !player.alive) return;
+        const hostile = room.hostiles?.get(Number(message.id));
+        if (!hostile) return;
+        hostile.hp = Math.max(0, hostile.hp - clampNumber(message.damage, 1, MAX_HIT_DAMAGE, 1));
+        if (hostile.hp > 0) return;
+        room.hostiles.delete(hostile.id);
+        room.hostilesDown = (room.hostilesDown ?? 0) + 1;
+        player.kills += 1;
+        broadcast(room, {
+          type: 'hostileDown',
+          id: hostile.id,
+          byId: player.id,
+          byCallsign: player.callsign,
+          wave: room.wave,
+          remaining: room.hostiles.size,
+        });
         return;
       }
       case 'pickup': {
@@ -925,6 +1208,8 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
   }
 
   function applyZoneDamage(room, at) {
+    // Duo Survival has an open ring: the storm is decoration, never a clock.
+    if (room.mode === 'coop') return;
     const zone = zoneAt(room, at);
     for (const player of room.players.values()) {
       if (!player.alive) continue;
@@ -1144,6 +1429,10 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       if (room.state !== 'playing') continue;
       updateBots(room, at);
       if (room.state !== 'playing') continue;
+      if (room.mode === 'coop') {
+        updateCoop(room, at);
+        if (room.state !== 'playing') continue;
+      }
       const elapsed = (at - room.startedAt) / 1000;
       for (const drop of room.drops) {
         if (drop.announced || elapsed < drop.at) continue;
@@ -1178,6 +1467,7 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
         (player) => Math.hypot(player.x - zoneNow.cx, player.z - zoneNow.cz) > zoneNow.radius * 0.72
       );
       if (
+        room.mode !== 'coop' &&
         elapsed > AEGIS_MIN_ELAPSED &&
         aliveNow.length >= 3 &&
         (!anyoneHurt || rimCamping) &&

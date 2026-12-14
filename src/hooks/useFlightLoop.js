@@ -3,7 +3,11 @@ import * as THREE from 'three';
 import { CampaignRun, LEVELS_PER_MAP } from '../game/CampaignRun';
 import { NarrativeDirector } from '../game/narrative/NarrativeDirector';
 import { BARK_TRIGGERS, TRIGGERS } from '../game/narrative/dialogueScripts';
-import { bestRun, recordKills, recordRun } from '../game/profile';
+import { addScrap, bestRun, recordDailyFinish, recordKills, recordRun } from '../game/profile';
+import { RACE_REWARD, createRaceCourse, planRaceGates } from '../game/raceCourse';
+import { perkPayoutScale } from '../game/perks';
+import { createGhostRecorder, decodeGhostTrack, sampleGhostTrack } from '../game/ghost';
+import { ghostTrackKey, loadGhostTrack, saveGhostTrack } from '../game/ghostStore';
 import { flushProfileSync } from '../services/auth';
 import { updateTerrainShaders } from '../utils/terrainMaterial';
 import { placeSpectatorCamera } from '../utils/spectatorCamera';
@@ -38,6 +42,34 @@ const CAMERA_BANK_RESPONSE = 4;
 // terrain or prop contact. The beep stays off until audio is re-enabled, but
 // the HUD chevrons are independent of it.
 const PROXIMITY_MIN_SPEED = 6;
+
+// Ghost replay: the look-ahead used to aim the hull down its own path. Bank is
+// derived from the yaw change over this window, so the ghost leans into turns
+// without storing attitude in the track.
+const GHOST_LOOKAHEAD = 0.2;
+const GHOST_BANK_GAIN = 2.2;
+const GHOST_BANK_LIMIT = 0.8;
+
+function updateGhostPilot(group, track, t) {
+  const pose = sampleGhostTrack(track, t);
+  if (!pose) {
+    group.visible = false;
+    return;
+  }
+  const ahead = sampleGhostTrack(track, t + GHOST_LOOKAHEAD) ?? pose;
+  const dx = ahead.x - pose.x;
+  const dz = ahead.z - pose.z;
+  const horizontal = Math.hypot(dx, dz);
+  const climb = ahead.y - pose.y;
+  const pitch = Math.atan2(climb, Math.max(0.08, horizontal));
+  let turn = ahead.yaw - pose.yaw;
+  if (turn > Math.PI) turn -= Math.PI * 2;
+  if (turn < -Math.PI) turn += Math.PI * 2;
+  const bank = Math.max(-GHOST_BANK_LIMIT, Math.min(GHOST_BANK_LIMIT, -turn * GHOST_BANK_GAIN));
+  group.visible = !pose.finished;
+  group.position.set(pose.x, pose.y, pose.z);
+  group.rotation.set(pitch, pose.yaw, bank, 'YXZ');
+}
 const PROXIMITY_HORIZON = 2.4; // seconds to impact
 const PROXIMITY_HULL = 2.4; // metres
 const PROXIMITY_STEP = 2.5;
@@ -138,7 +170,7 @@ export function useFlightLoop({
       particleField, cloudLayer, valleyMist, clutter, downwash,
       physics, combatManager, abilityManager, audio, spatialRef,
       ringZone, remotePilotLayer, relayTowers,
-      droneGroup, rotors, blurMat, heatMeshes, nacelles, gimbal,
+      droneGroup, ghostGroup, rotors, blurMat, heatMeshes, nacelles, gimbal,
       thrusterMat, thrusters, boostTrail, strobeMat, muzzleArmMat, beaconMat,
       heatEnabled, heatSources, heatVectors,
       keys, cameraShake, addShake, rotorCount,
@@ -163,6 +195,31 @@ export function useFlightLoop({
         let playerDeaths = 0;
         let wasDead = false;
 
+        // Daily challenge: one attempt, no campaign progress, and a board row
+        // instead of a personal record. The run is still a campaign mission.
+        const dailyRun = run?.daily ?? null;
+        // Ghost replay belongs to the campaign's own records and to the time
+        // trial, where the course is fixed and a best path is worth racing. A
+        // daily is a different arena each day, and an Endless path has no finish
+        // line, so neither keeps one.
+        const ghostSlot = dailyRun
+          ? null
+          : run?.mode === 'campaign'
+            ? ghostTrackKey({ mode: 'campaign', mapId: selectedMap.id, level: run?.level ?? 1 })
+            : run?.mode === 'race'
+              ? ghostTrackKey({ mode: 'race', mapId: selectedMap.id, level: 0 })
+              : null;
+        let ghostTrack = null;
+        let ghostRecorder = null;
+
+        // Time trial: a fixed gate course around the arena, no hostiles. The
+        // clock runs from launch and stops on the last gate.
+        const isRace = run?.mode === 'race';
+        const runPerk = run?.perk ?? '';
+        let raceCourse = null;
+        let raceElapsed = 0;
+        let raceFinished = false;
+
         // Battle Royale state. The relay owns the clock and zone; the loop only
         // mirrors the latest snapshot into the mesh layer and HUD telemetry.
         const isBattleRoyale = run?.mode === 'battleRoyale';
@@ -171,6 +228,14 @@ export function useFlightLoop({
         let brZone = brMatch?.zone ?? null;
         let brElapsed = 0;
         let brLocalEliminated = false;
+        // Duo Survival readouts: the room's wave clock and how many drones are
+        // still up. Zero waves means a duel room, and the HUD strip stays off.
+        const coopField = isBattleRoyale ? world.coopHostiles ?? null : null;
+        let coopWave = 0;
+        let coopWaves = 0;
+        let coopUp = 0;
+        let coopDown = 0;
+        let coopBoss = false;
         let spectatorId = null;
         let lastCachePickupAt = 0;
         // Relay slicing: the mast the local hull is skimming and how long it has
@@ -184,6 +249,14 @@ export function useFlightLoop({
               if (message.type === 'snapshot') {
                 brZone = message.zone;
                 brElapsed = message.elapsed;
+                if (message.mode === 'coop') {
+                  coopField?.applySnapshot(message.hostiles ?? []);
+                  coopWave = message.wave ?? 0;
+                  coopWaves = message.waves ?? 0;
+                  coopUp = message.hostiles?.length ?? 0;
+                  coopDown = message.hostilesDown ?? 0;
+                  coopBoss = (message.hostiles ?? []).some((hostile) => hostile.kind === 'boss');
+                }
                 const self = message.players.find((player) => player.id === brSelfId);
                 if (self) {
                   combatManager.kills = self.kills;
@@ -199,6 +272,13 @@ export function useFlightLoop({
                     combatManager.playerHealth = self.health;
                   }
                 }
+              } else if (message.type === 'hostileFire') {
+                coopField?.spawnTracer(message);
+              } else if (message.type === 'hostileWave') {
+                coopWave = message.wave ?? coopWave;
+                coopWaves = message.waves ?? coopWaves;
+              } else if (message.type === 'hostileDown') {
+                coopDown += 1;
               } else if (message.type === 'damage') {
                 if (message.targetId === brSelfId) {
                   combatManager.applyNetworkDamage(message.amount, message.source);
@@ -274,20 +354,44 @@ export function useFlightLoop({
           const mode = modeRef.current;
           const cleared = status === 'COMPLETE';
           const previousBest = bestRun(profileRef.current, mode, selectedMap.id, plan.level);
-          const next = recordRun(profileRef.current, {
-            mode,
-            mapId: selectedMap.id,
-            level: plan.level,
-            cleared,
-            reward: cleared ? plan.reward : 0,
-            time: elapsed,
-            kills,
-          });
+          // A daily run is scored against the day's board, not against campaign
+          // progress: it must not unlock levels or overwrite a best time.
+          const raceRun = mode === 'race';
+          // Read before the record is written: `recordRun` takes the gate count,
+          // and a `const` declared further down would be in its temporal dead
+          // zone here, which threw on every mission end.
+          const raceGates = raceCourse?.splits.length ?? 0;
+          const reward = cleared
+            ? Math.round(plan.reward * perkPayoutScale(runPerk))
+            : 0;
+          let next = dailyRun
+            ? recordDailyFinish(profileRef.current, { cleared, reward })
+            : recordRun(profileRef.current, {
+                mode,
+                mapId: selectedMap.id,
+                level: plan.level,
+                // A time trial is not a campaign clear: it must not unlock the
+                // next level, so it is recorded as a finish and paid separately.
+                cleared: cleared && !raceRun,
+                reward: cleared && !raceRun ? reward : 0,
+                time: elapsed,
+                kills,
+                gates: raceGates,
+              });
+          if (raceRun && cleared) next = addScrap(next, reward);
           grant(next);
           // A finished mission is a discrete save point: push immediately instead
           // of waiting for the debounced profile effect.
           flushProfileSync(profileRef.current);
-          const best = bestRun(next, mode, selectedMap.id, plan.level);
+          const best = dailyRun ? null : bestRun(next, mode, selectedMap.id, plan.level);
+          const isRecord = !dailyRun && best !== previousBest;
+          // Only a beaten record is worth replaying: a slower path would be a
+          // ghost nobody wants to race.
+          const ghostSaved = Boolean(
+            cleared && ghostSlot && ghostRecorder && isRecord && saveGhostTrack(ghostSlot, ghostRecorder.build())
+          );
+          const stats = combatManager.runTelemetry;
+          const accuracy = stats.shots > 0 ? stats.hits / stats.shots : 0;
           setRunResult({
             status,
             mode,
@@ -299,11 +403,32 @@ export function useFlightLoop({
             wave,
             endless: mode === 'endless',
             best,
-            isRecord: best !== previousBest,
+            isRecord,
+            daily: dailyRun,
+            perk: runPerk || null,
+            race: raceRun,
+            gates: raceGates,
+            gateTotal: raceCourse?.total ?? 0,
+            splits: raceCourse?.splits ?? [],
+            ghostSaved,
+            ghostDuration: ghostTrack?.duration ?? 0,
+            // Combat telemetry for the debrief panel. Rounded once here so the
+            // result screen renders plain numbers.
+            telemetry: {
+              shots: stats.shots,
+              hits: stats.hits,
+              accuracy: Math.round(accuracy * 1000) / 1000,
+              damageDealt: Math.round(stats.damageDealt),
+              damageTaken: Math.round(stats.damageTaken),
+              biggestHit: Math.round(stats.biggestHit),
+              collisions: stats.collisions,
+              criticalHits: stats.criticalHits,
+              dps: elapsed > 0 ? Math.round(stats.damageDealt / elapsed) : 0,
+            },
             // Campaign clears unlock the next level; the result screen uses this
             // as its primary action instead of sending the player back to deploy.
             nextLevel:
-              cleared && mode === 'campaign' && plan.level < LEVELS_PER_MAP
+              cleared && !dailyRun && mode === 'campaign' && plan.level < LEVELS_PER_MAP
                 ? plan.level + 1
                 : null,
           });
@@ -322,6 +447,20 @@ export function useFlightLoop({
             abilityManager.reset();
             combatManager.resetForRun(physics);
             radio?.clear();
+            // Ghost replay: load the best path for this arena and level and
+            // start recording this attempt. The group stays hidden until a
+            // track exists, so a first clear has no invisible hitbox.
+            ghostRecorder = null;
+            ghostTrack = null;
+            if (ghostGroup) ghostGroup.visible = false;
+            if (!options.endless && ghostSlot) {
+              ghostTrack = decodeGhostTrack(loadGhostTrack(ghostSlot));
+              ghostRecorder = createGhostRecorder();
+              if (ghostTrack && ghostGroup) {
+                ghostGroup.visible = true;
+                updateGhostPilot(ghostGroup, ghostTrack, 0);
+              }
+            }
             narrative =
               !options.endless && radio ? new NarrativeDirector(radio, selectedMap.id) : null;
             physics.autoLevel = settingsRef.current?.flightAssistDefault !== 'ACRO';
@@ -381,6 +520,46 @@ export function useFlightLoop({
           combatManager.applyModules([], physics);
           lastKills = 0;
           brElapsed = Math.max(0, (Date.now() - (brMatch?.startedAt ?? Date.now())) / 1000);
+          setCampaignState(null);
+        } else if (isRace) {
+          // Time trial: no waves and no hostiles, just the gate course. The
+          // spawn sits 70 m behind gate one, facing it, so the first pass is a
+          // straight run rather than a search.
+          combatManager.resetForRun(physics);
+          combatManager.autoRespawn = false;
+          combatManager.clearEnemies();
+          const gates = planRaceGates({
+            mapId: selectedMap.id,
+            groundHeight: groundGetHeightAt,
+            arenaRadius: physics.arenaRadius,
+          });
+          raceCourse = createRaceCourse(scene, gates);
+          // Race ghost: the best course path for this arena, replayed on the
+          // course clock. A first run records one for the next attempt.
+          ghostRecorder = null;
+          ghostTrack = null;
+          if (ghostGroup) ghostGroup.visible = false;
+          if (ghostSlot) {
+            ghostTrack = decodeGhostTrack(loadGhostTrack(ghostSlot));
+            ghostRecorder = createGhostRecorder();
+            if (ghostTrack && ghostGroup) {
+              ghostGroup.visible = true;
+              updateGhostPilot(ghostGroup, ghostTrack, 0);
+            }
+          }
+          const first = gates[0];
+          const spawnX = first.x - Math.sin(first.yaw) * 70;
+          const spawnZ = first.z - Math.cos(first.yaw) * 70;
+          physics.position.set(
+            spawnX,
+            Math.max(first.y + 4, groundGetHeightAt(spawnX, spawnZ) + 12),
+            spawnZ
+          );
+          physics.velocity.set(0, 0, 0);
+          physics.rotation.set(0, first.yaw, 0);
+          physics.throttle = 0;
+          raceElapsed = 0;
+          raceFinished = false;
           setCampaignState(null);
         }
 
@@ -483,6 +662,7 @@ export function useFlightLoop({
       }
 
       if (isBattleRoyale) {
+        coopField?.update(delta);
         remotePilotLayer?.update(delta, brClient?.remotePlayers, combatManager);
         lootField?.update(delta, brElapsed);
         const outside = brZone
@@ -607,8 +787,37 @@ export function useFlightLoop({
         wasDead = false;
       }
 
+      if (isRace && !raceFinished) {
+        raceElapsed += delta;
+        // The ghost runs on the course clock, not the mission clock: a time
+        // trial has no CampaignRun to sample.
+        if (ghostRecorder) ghostRecorder.capture(raceElapsed, physics.position, physics.rotation.y);
+        if (ghostTrack && ghostGroup) updateGhostPilot(ghostGroup, ghostTrack, raceElapsed);
+        raceCourse.update(delta, physics.position);
+        if (raceCourse.finished) {
+          // Freeze the clock on the last gate and hand the course to the
+          // debrief; the world unmounts behind the result screen.
+          raceFinished = true;
+          endRun('COMPLETE', {
+            plan: { level: 1, reward: RACE_REWARD, waves: 0, quota: 0 },
+            elapsed: raceElapsed,
+            kills: combatManager.kills,
+            wave: raceCourse.total,
+          });
+        }
+      }
+
       if (campaignRun) {
         campaignRun.update(delta, physics.position, groundGetHeightAt);
+        // Ghost path: sampled on the mission clock, which stops with the game
+        // on pause, so a paused run never records a straight line through the
+        // terrain it was hovering over.
+        if (ghostRecorder && !combatManager.isPlayerDead) {
+          ghostRecorder.capture(campaignRun.elapsed, physics.position, physics.rotation.y);
+        }
+        if (ghostTrack && ghostGroup) {
+          updateGhostPilot(ghostGroup, ghostTrack, campaignRun.elapsed);
+        }
         if (campaignRun) {
           const snapshot = campaignRun.snapshot();
           if (
@@ -1119,7 +1328,19 @@ export function useFlightLoop({
           stabilized: physics.autoLevel,
           boostGauge: physics.boostGauge,
           boostReady: physics.boostReady,
-          missionTime: isBattleRoyale ? brElapsed : (campaignRun?.elapsed ?? 0),
+          missionTime: isBattleRoyale ? brElapsed : (isRace ? raceElapsed : (campaignRun?.elapsed ?? 0)),
+          race: isRace && raceCourse
+            ? {
+                next: Math.min(raceCourse.next, raceCourse.total),
+                total: raceCourse.total,
+                time: raceElapsed,
+                finished: raceFinished,
+                lastSplit: raceCourse.splits[raceCourse.splits.length - 1] ?? 0,
+              }
+            : null,
+          coop: isBattleRoyale && coopWaves > 0
+            ? { wave: coopWave, waves: coopWaves, up: coopUp, down: coopDown, boss: coopBoss }
+            : null,
           spectator:
             isBattleRoyale && combatManager.isPlayerDead && spectatorId
               ? (() => {
@@ -1245,6 +1466,8 @@ export function useFlightLoop({
       cancelAnimationFrame(animationFrameId);
       unsubscribeBattleRoyale?.();
       window.removeEventListener('keydown', handleSpectatorKey);
+      raceCourse?.dispose();
+      raceCourse = null;
       gameRef.current = {};
     };
   }, [

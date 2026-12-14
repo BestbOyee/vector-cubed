@@ -102,6 +102,7 @@ Plus an ~83 kB stylesheet (13.5 kB gzip; the exact size moves with what Tailwind
 │   │   ├── campaignTimeline.js  # story-ordered route + chain unlock from previous operation
 │   │   ├── RingZone.js          # server-timed ion-ring cylinder shader and radius smoothing
 │   │   ├── LootManager.js       # seeded nanite-cache layout, beacons, pickup detection/disposal
+│   │   ├── coopHostiles.js      # co-op drone mirror: meshes from snapshots, tracers, shot test
 │   │   └── narrative/
 │   │       ├── characters.js    # Tethered Sky cast: callsign tags, theme colours, emblem keys
 │   │       ├── campaignChapters.js # 10 mission dossiers + named level-5 Dreadnoughts
@@ -172,11 +173,17 @@ Plus an ~83 kB stylesheet (13.5 kB gzip; the exact size moves with what Tailwind
 | Flight assists | ✅ | STAB/ACRO on `G` (auto-level default, ACRO holds attitude). Altitude hold was removed 2026-12-06: it fought the stick and duplicated a throttle skill |
 | Game loop | ✅ | Five-level campaign per arena (2–3 waves of 3–5, extraction at the (0,0) beacon, Dreadnought finale), endless survival, three-hull runs |
 | Campaign route | ✅ | Home renders the ten operations in chapter order (not `MAPS` order) across three acts. Each arena after Verdant requires the previous operation at 5/5; DEV and a save that already has progress on that arena bypass the gate. Locked nodes are disabled and the shell rejects locked selections |
+| Duo Survival (co-op) | ✅ Room mode | Same room code and relay as Sky Collapse, created in `coop` mode: up to four pilots, five hostile waves of 4/5/6/7/8 drones with a dreadnought finale, no storm, no bot pilots, no second drop. The room engine simulates every drone, so both guns take hull from one machine; clients mirror positions, draw tracers from `hostileFire` packets and claim hits with `enemyHit`. Wave strip in the HUD, wave/drone/clear payout on the shared debrief |
 | Sky Collapse (Battle Royale) | ✅ Browser-hosted rooms | Up to 32 pilots join by five-character room code, drop in under the ion lid, one or two lives (rooms of four or fewer grant a second drop), a 3D ion storm that shrinks and whose ceiling descends to 40 m, lobby-paced timeline, 18 seeded nanite caches plus timed supply drops (shield/overclock/ammo), kill siphon, camper pings, toggleable AI fill to eight combatants, an Aegis hunter-killer override for stalled matches, a five-tier weapon ladder plus two collectable module slots (mixed builds), PvP laser/secondary damage, kill feed, spectator orbit with pilot cycling and itemised salvage payout. The host's browser owns room/clock/ring/health/cache claims and relays over a public MQTT broker on `wss` 443 (or an optional same-origin Cloudflare Worker, `server/cloudflare/`), so school Chromebooks join; clients own flight and projectile detection. The room survives the match, and the host can relaunch it |
 | Narrative | ✅ Complete | Cast, chapter dossiers, dialogue scripts, the priority-FIFO `TransmissionQueue` and a per-mission `NarrativeDirector`; the radio strip and synthesized squelch are live, mission triggers (launch, wave clear, boss spawn/enrage/defeat, extraction) and reactive barks fire, and the level-5 plate names the arena's Dreadnought. Campaign launches open a pre-mission dossier with DEPLOY/ABORT, and the INTEL tab shows operation debriefs, personnel files and intercepts unlocked by persisted arena clears |
 | Dev tooling | ✅ | `DEV` / `DEV` local account plus, in a dev session, a stats-gl overlay (FPS, CPU/GPU frame time, draw calls) driven from the render loop and a tweakpane flight tuner bound to the live `DronePhysics` with JSON export. Both mount with the session and are torn down with it |
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
 | Accounts & sync | ✅ Optional | Username/password JWT auth on a companion Express/SQLite server; local-first profile, guest backup, 5 s debounced cloud saves plus run-end/beforeunload flushes; a local-only `DEV` / `DEV` test account bypasses the server entirely |
+| Daily challenge | ✅ | One attempt per UTC day on a date-hashed arena and level (`game/dailyChallenge.js`, FNV-1a over `YYYY-MM-DD`), so every client agrees with no lookup table. The local gate (`drone-combat-daily-v1`) works for guests and offline; a signed-in pilot also reserves and posts through `/api/daily/start` and `/api/daily/submit`, one row per account per day. A daily bypasses the arena unlock but never writes campaign progress |
+| Ghost runs | ✅ | A campaign clear that beats the stored time saves its path (`game/ghost.js`): timed int16 samples at 8 Hz in base64, ~6 kB per minute, kept in `drone-combat-ghosts-v1` rather than the synced profile. The next run mounts a translucent cyan copy of the same GLB (`airframeModels.attachAirframeModel({ ghost: true })`) and replays it on the mission clock, deriving pitch and bank from the path. A time trial keeps its own slot (`race:<map>:0`) and replays on the course clock, so a course is raced against the best lap on that arena |
+| Time trial | ✅ | Ten seeded gates per arena (`game/raceCourse.js`), placed on a ring 44–70 % of the arena radius, 32–96 m over the terrain, each aimed at its successor. A pass needs a forward plane crossing inside the 11 m ring, so a backwards or off-centre crossing does not count. No hostiles; the mission clock stops on the last gate. Best time per arena lives in `records.race` |
+| Mission perks | ✅ | `game/perks.js`: six data-driven perks (hull, damage, fire rate, thrust, magazine, payout). The briefing offers three, seeded per arena and level so the offer is stable, and the pick is applied to the airframe for that run only; the payout perk scales the mission reward at the debrief |
+| Debrief telemetry | ✅ | `CombatManager.runTelemetry` counts shots, hits, critical hits, damage dealt/taken, best hit and collisions per run; the debrief prints accuracy, damage out/in, best hit, collisions and DPS beside the clock and payout |
 | Home menu | ✅ | Full-viewport shell (no `max-w-5xl` cap) with responsive 4/6/8 padding, seven tabs, story-ordered campaign timeline, Royale lobby and a garage that previews the equipped airframe's own secondary hardpoint; a local DEV tools panel covers invulnerability, time scale, wave/boss control and Scrap top-up |
 | Settings | ✅ | Persisted controls, device-detected Auto quality plus Low/Medium/High/Ultra presets and post toggles, adaptive render resolution, camera/FOV, HUD scale/opacity, aim assist/radar/pipper, live 5-bus audio mixer with focus mute, profile export/import and diagnostics; gamepad and HUD color themes are deferred |
 
@@ -1306,6 +1313,29 @@ the roster to a clean lobby (alive, full hull, zero kills) and keeps every pilot
 **Back to the room** button returns the pilot to the lobby still linked, so the host's Launch button
 starts the next drop for the same code and every client is pulled in by its new `matchStart` — no
 re-join, no new code.
+
+**Duo Survival (co-op room mode).** A room is created as `duel` (the default) or `coop`. The order
+flow, relay, code and roster are identical; the room fields change: `aiFill` is forced off, bots and
+supply drops are skipped, respawns are off, one pilot may launch, the cap is four, and the zone is a
+single open phase (`dps: 0`) so `applyZoneDamage` returns at once — the ring is scenery, not a clock.
+
+The hostiles are simulated **in the room engine**, not on a client, for the same reason bot fire is:
+one hull per drone. `spawnCoopWave` rings `3 + wave` drones (five waves, hull `70 + 20` per wave)
+around the arena centre; wave five is the finale — a 900-hull dreadnought (`kind: 'boss'`, drawn on
+the ASCENDANT hull at 7.4 m, 12 damage a shot) with three escorts; `updateCoop` runs a 10 Hz nearest-pilot steer with a hold range, one shot roll
+per drone per `COOP_FIRE_MS` (6 hull base), and applies the damage through the ordinary
+`applyDamage` path, so the victim client gets the same `damage` packet a duel hit sends. Each shot
+also broadcasts `hostileFire` (muzzle position, aim point, target) and clients draw the tracer from
+it — the room, not the shooter's client, decides what was hit.
+
+The reverse direction is a claim, not a decision: the local client ray-tests its own shot at the rail
+(`src/game/coopHostiles.js`, 4.5 m hit radius, 520 m range) and sends `enemyHit { id, damage }`; the
+room clamps the damage, takes it off the hostile hull, credits the kill and broadcasts `hostileDown`.
+A snapshot carries `mode`, `wave`, `waves`, `hostilesDown` and a rounded hostile list, so the client
+layer only mirrors meshes, hull pips and hit flashes. Killing the last drone of wave 5 ends the run
+with `outcome: 'CLEAR'`; losing every pilot ends it with `'WIPED'`; both go out as one `matchEnd`
+(`coop: true`) and reset the room to its lobby. The debrief pays per wave (120), per drone (25) and a
+600 clear bonus.
 
 Zone phases: stable for 20 s, collapse I to 240 m at 120 s, collapse II to 120 m at 210 s and the
 final 35 m vortex at 270 s (values are fractions of a 390 m arena, so smaller arenas scale down). The

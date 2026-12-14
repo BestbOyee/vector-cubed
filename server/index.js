@@ -38,6 +38,22 @@ db.exec(`
     profile_data TEXT NOT NULL,
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
   );
+
+  -- One attempt per pilot per UTC day. started_at is written when the run is
+  -- launched and submitted_at when it ends, so a client cannot retry a bad
+  -- run by asking again: the primary key is the gate.
+  CREATE TABLE IF NOT EXISTS daily_attempts (
+    day TEXT NOT NULL,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    username TEXT NOT NULL,
+    started_at TEXT NOT NULL DEFAULT (datetime('now')),
+    submitted_at TEXT,
+    time REAL,
+    kills INTEGER,
+    cleared INTEGER,
+    telemetry TEXT,
+    PRIMARY KEY (day, user_id)
+  );
 `);
 
 const insertUser = db.prepare(
@@ -58,6 +74,30 @@ const upsertProfile = db.prepare(`
   ON CONFLICT(user_id) DO UPDATE SET
     profile_data = excluded.profile_data,
     updated_at = datetime('now')
+`);
+
+const insertDailyAttempt = db.prepare(
+  'INSERT INTO daily_attempts (day, user_id, username) VALUES (?, ?, ?)'
+);
+const findDailyAttempt = db.prepare(
+  'SELECT day, username, started_at, submitted_at, time, kills, cleared FROM daily_attempts WHERE day = ? AND user_id = ?'
+);
+const submitDailyAttempt = db.prepare(`
+  UPDATE daily_attempts
+  SET submitted_at = datetime('now'), time = ?, kills = ?, cleared = ?, telemetry = ?
+  WHERE day = ? AND user_id = ? AND submitted_at IS NULL
+`);
+const selectDailyBoard = db.prepare(`
+  SELECT username, time, kills
+  FROM daily_attempts
+  WHERE day = ? AND submitted_at IS NOT NULL AND cleared = 1
+  ORDER BY time ASC, submitted_at ASC
+  LIMIT ?
+`);
+const selectDailyRank = db.prepare(`
+  SELECT COUNT(*) AS faster
+  FROM daily_attempts
+  WHERE day = ? AND submitted_at IS NOT NULL AND cleared = 1 AND time < ?
 `);
 
 const createAccount = db.transaction((username, passwordHash) => {
@@ -88,23 +128,38 @@ function issueToken(user) {
   );
 }
 
-function authRequired(req, res, next) {
-  const header = req.headers.authorization || '';
-  const [scheme, token] = header.split(' ');
-  if (scheme !== 'Bearer' || !token) {
-    return res.status(401).json({ error: 'AUTH_REQUIRED' });
-  }
+function verifyToken(header) {
+  const [scheme, token] = String(header || '').split(' ');
+  if (scheme !== 'Bearer' || !token) return null;
   try {
     const payload = jwt.verify(token, JWT_SECRET);
-    req.user = {
-      id: Number(payload.sub),
-      username: payload.username,
-    };
-    if (!Number.isInteger(req.user.id)) throw new Error('Bad subject');
-    return next();
+    const id = Number(payload.sub);
+    if (!Number.isInteger(id)) return null;
+    return { id, username: payload.username };
   } catch {
-    return res.status(401).json({ error: 'INVALID_TOKEN' });
+    return null;
   }
+}
+
+function authRequired(req, res, next) {
+  req.user = verifyToken(req.headers.authorization);
+  if (!req.user) return res.status(401).json({ error: 'AUTH_REQUIRED' });
+  return next();
+}
+
+// The daily board is public; the caller's own row is only attached when the
+// request carries a valid token.
+function authOptional(req, _res, next) {
+  req.user = verifyToken(req.headers.authorization);
+  return next();
+}
+
+function utcDay(date = new Date()) {
+  return date.toISOString().slice(0, 10);
+}
+
+function isDayKey(value) {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value);
 }
 
 function validateCredentials(username, password) {
@@ -228,6 +283,98 @@ app.put('/api/profile', authRequired, (req, res) => {
     return res.json({ ok: true, savedAt: new Date().toISOString() });
   } catch (error) {
     console.error('profile write failed', error);
+    return res.status(500).json({ error: 'SERVER_ERROR' });
+  }
+});
+
+// ---- Daily challenge ------------------------------------------------------
+// One attempt per account per UTC day. `start` reserves the day and `submit`
+// closes it; the primary key is the gate, so no retry can buy a second run.
+
+app.get('/api/daily', authOptional, (req, res) => {
+  const day = isDayKey(req.query.date) ? req.query.date : utcDay();
+  const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 20));
+  try {
+    const board = selectDailyBoard.all(day, limit);
+    let self = null;
+    if (req.user) {
+      const row = findDailyAttempt.get(day, req.user.id);
+      if (row) {
+        const faster = row.submitted_at && row.cleared
+          ? selectDailyRank.get(day, row.time).faster
+          : null;
+        self = {
+          time: row.time,
+          kills: row.kills,
+          cleared: Boolean(row.cleared),
+          submitted: Boolean(row.submitted_at),
+          startedAt: row.started_at ?? null,
+          rank: Number.isFinite(faster) ? faster + 1 : null,
+        };
+      }
+    }
+    return res.json({ day, board, self });
+  } catch (error) {
+    console.error('daily board failed', error);
+    return res.status(500).json({ error: 'SERVER_ERROR' });
+  }
+});
+
+app.post('/api/daily/start', authRequired, (req, res) => {
+  const day = req.body?.date;
+  if (!isDayKey(day)) return res.status(400).json({ error: 'INVALID_DATE' });
+  // Only today can be reserved: a client cannot pre-spend tomorrow.
+  if (day !== utcDay()) return res.status(409).json({ error: 'DAILY_CLOSED' });
+
+  try {
+    insertDailyAttempt.run(day, req.user.id, req.user.username);
+    return res.status(201).json({ ok: true, day });
+  } catch (error) {
+    if (String(error?.code || '').startsWith('SQLITE_CONSTRAINT')) {
+      return res.status(409).json({ error: 'DAILY_USED' });
+    }
+    console.error('daily start failed', error);
+    return res.status(500).json({ error: 'SERVER_ERROR' });
+  }
+});
+
+app.post('/api/daily/submit', authRequired, (req, res) => {
+  const { date: day, time, kills, cleared, telemetry } = req.body || {};
+  if (!isDayKey(day)) return res.status(400).json({ error: 'INVALID_DATE' });
+  const seconds = Number(time);
+  if (!Number.isFinite(seconds) || seconds < 0 || seconds > 36000) {
+    return res.status(400).json({ error: 'INVALID_TIME' });
+  }
+  const killCount = Math.max(0, Math.min(9999, Math.round(Number(kills) || 0)));
+  let payload = null;
+  if (telemetry && typeof telemetry === 'object') {
+    try {
+      const serialized = JSON.stringify(telemetry);
+      payload = serialized.length <= 2000 ? serialized : null;
+    } catch {
+      payload = null;
+    }
+  }
+
+  try {
+    const attempt = findDailyAttempt.get(day, req.user.id);
+    if (!attempt) return res.status(409).json({ error: 'DAILY_NOT_STARTED' });
+    if (attempt.submitted_at) return res.status(409).json({ error: 'DAILY_SUBMITTED' });
+    const result = submitDailyAttempt.run(
+      Math.round(seconds),
+      killCount,
+      cleared ? 1 : 0,
+      payload,
+      day,
+      req.user.id
+    );
+    if (!result.changes) return res.status(409).json({ error: 'DAILY_SUBMITTED' });
+    const rank = cleared
+      ? selectDailyRank.get(day, Math.round(seconds)).faster + 1
+      : null;
+    return res.json({ ok: true, rank });
+  } catch (error) {
+    console.error('daily submit failed', error);
     return res.status(500).json({ error: 'SERVER_ERROR' });
   }
 });

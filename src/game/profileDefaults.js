@@ -11,8 +11,9 @@ export function defaultProfile() {
     // mapId -> highest cleared level (0 means none)
     campaign: {},
     // Best runs: campaign is mapId -> level -> { time, kills }; endless is
-    // mapId -> { time, kills }. Times are seconds.
-    records: { campaign: {}, endless: {} },
+    // mapId -> { time, kills }; race is mapId -> { time, gates }. Times are
+    // seconds.
+    records: { campaign: {}, endless: {}, race: {} },
     stats: { kills: 0, runs: 0, cleared: 0 },
     achievements: {},
     // Cosmetic titles earned in Battle Royale (e.g. STRATOSPHERIC GHOST).

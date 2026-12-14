@@ -18,6 +18,7 @@ import {
   syncAchievements,
 } from '../game/profile';
 import { applyUpgrades, equippedSkin } from '../game/upgrades';
+import { applyPerk } from '../game/perks';
 import { isMapUnlocked, mapUnlockRequirement } from '../game/campaignTimeline';
 import {
   createDevProfile,
@@ -35,7 +36,9 @@ import {
   saveSettings,
 } from '../game/settings';
 import { weaponFor, modulesLabel } from '../config/rigConfig';
+import { dailyPlan } from '../game/dailyChallenge';
 import { useBattleRoyale } from './useBattleRoyale';
+import { useDailyChallenge } from './useDailyChallenge';
 import {
   commitSession,
   flushProfileSync,
@@ -163,14 +166,29 @@ export function useGameShell() {
   const [authChoice, setAuthChoice] = useState(false);
   const pendingAuthRef = useRef(null);
 
+  // Daily challenge: today's arena and level, the one-attempt gate and the
+  // board. It is independent of the campaign, so it lives beside the profile
+  // rather than inside the run state.
+  const daily = useDailyChallenge({ authUser, devMode });
+  const dailySubmittedRef = useRef(null);
+  // The mission perk is chosen in the briefing and lives for one run, so it is
+  // state here rather than part of the saved profile.
+  const [runPerk, setRunPerk] = useState('');
+  const runPerkRef = useRef(runPerk);
+  runPerkRef.current = runPerk;
+
   // The equipped airframe is the single source of truth: the HUD's loadout tab
   // and the shop both write `profile.equipped`, and the world rebuilds off it.
   const selectedDrone = DRONES.find((drone) => drone.id === profile.equipped) ?? DRONES[0];
   // Garage modules scale the catalog frame into the airframe actually flown;
   // buying one changes `profile.upgrades`, which rebuilds the paused world.
   const airframe = useMemo(
-    () => applyUpgrades(selectedDrone, profile.upgrades?.[selectedDrone.id]),
-    [selectedDrone, profile.upgrades]
+    () =>
+      applyPerk(
+        applyUpgrades(selectedDrone, profile.upgrades?.[selectedDrone.id]),
+        runPerk
+      ),
+    [selectedDrone, profile.upgrades, runPerk]
   );
   const skin = equippedSkin(profile);
   const [selectedMap, setSelectedMap] = useState(
@@ -514,23 +532,47 @@ export function useGameShell() {
     transitionAppState(tab === 'DEPLOY' ? APP_STATES.MENU : APP_STATES.HANGAR);
   };
 
-  const handleDeploy = (nextMode, level = 1, mapOverride = null) => {
-    if (nextMode !== 'campaign' && nextMode !== 'endless' && nextMode !== 'battleRoyale') return;
+  const handleDeploy = (nextMode, level = 1, mapOverride = null, options = {}) => {
+    if (
+      nextMode !== 'campaign' &&
+      nextMode !== 'endless' &&
+      nextMode !== 'battleRoyale' &&
+      nextMode !== 'race'
+    ) {
+      return;
+    }
     if (nextMode === 'battleRoyale' && !battleRoyale.match) return;
     const nextMap = mapOverride ?? selectedMap;
     // A relay host can bring a lower-progress friend into a later arena; the
     // campaign and endless routes remain gated by the local story timeline.
-    if (nextMode !== 'battleRoyale' && !isMapUnlocked(profileRef.current, nextMap.id, devMode)) {
+    // A daily challenge is the one exception: the day picks an arena for
+    // everyone, cleared or not.
+    if (
+      nextMode !== 'battleRoyale' &&
+      !options.daily &&
+      !isMapUnlocked(profileRef.current, nextMap.id, devMode)
+    ) {
       setToast(`Complete the previous operation to unlock ${nextMap.name}`);
       return;
     }
     if (mapOverride) setSelectedMap(mapOverride);
+    // A perk belongs to a mission attempt: the briefing passes the one the pilot
+    // picked, and every other mode deploys clean.
+    const perkId = nextMode === 'campaign' || nextMode === 'endless' ? options.perk ?? '' : '';
+    const deployedAirframe = applyPerk(airframe, perkId);
+    setRunPerk(perkId);
     runSequence.current += 1;
     const nextRun = {
       id: runSequence.current,
       mode: nextMode,
       level: nextMode === 'campaign' ? level : 1,
       brMatchId: nextMode === 'battleRoyale' ? battleRoyale.match.matchId : null,
+      // A co-op room is still a battle-Royale run for the flight loop (remote
+      // pilots, relay clock, no campaign writes); `coop` only adds the hostile
+      // mirror and the wave strip.
+      coop: nextMode === 'battleRoyale' && battleRoyale.match?.room?.mode === 'coop',
+      daily: options.daily ?? null,
+      perk: perkId,
     };
     runRef.current = nextRun;
     setRun(nextRun);
@@ -560,10 +602,10 @@ export function useGameShell() {
     }));
     setCombatState((prev) => ({
       ...prev,
-      health: airframe.hull,
-      maxHealth: airframe.hull,
-      shield: airframe.shield ?? 0,
-      maxShield: airframe.shield ?? 0,
+      health: deployedAirframe.hull,
+      maxHealth: deployedAirframe.hull,
+      shield: deployedAirframe.shield ?? 0,
+      maxShield: deployedAirframe.shield ?? 0,
       kills: 0,
       score: 0,
       isDead: false,
@@ -572,8 +614,8 @@ export function useGameShell() {
       playerDamageFlash: false,
       damageEvent: null,
       radarEnemies: [],
-      ammo: airframe.weapon.magSize,
-      maxAmmo: airframe.weapon.magSize,
+      ammo: deployedAirframe.weapon.magSize,
+      maxAmmo: deployedAirframe.weapon.magSize,
       isReloading: false,
       reloadProgress: 0,
       secondaryAmmo: prev.secondaryMax ?? 3,
@@ -585,6 +627,55 @@ export function useGameShell() {
     }));
     transitionAppState(APP_STATES.PLAYING);
   };
+
+  /**
+   * Launch the daily. The attempt is spent before the world is built, so an
+   * abandoned run still counts: that is the point of one attempt.
+   */
+  const handleDeployDaily = async () => {
+    if (appStateRef.current !== APP_STATES.MENU && appStateRef.current !== APP_STATES.HANGAR) {
+      return;
+    }
+    const started = await daily.start();
+    if (!started.ok) {
+      setToast(
+        started.error === 'DAILY_USED'
+          ? 'Daily attempt already used today'
+          : 'Daily attempt unavailable'
+      );
+      daily.refresh();
+      return;
+    }
+    const plan = dailyPlan();
+    const map = MAPS.find((item) => item.id === plan.mapId) ?? MAPS[0];
+    handleDeploy('campaign', plan.level, map, { daily: plan });
+  };
+
+  // Post the daily result once the debrief is on screen. The run result carries
+  // the plan, so the board row is keyed by the day the run was launched on.
+  useEffect(() => {
+    const result = runResult;
+    if (!result?.daily) return;
+    const stamp = `${result.daily.dateKey}:${result.status}:${Math.round(result.time || 0)}`;
+    if (dailySubmittedRef.current === stamp) return;
+    dailySubmittedRef.current = stamp;
+    daily
+      .submit({
+        dateKey: result.daily.dateKey,
+        time: result.time,
+        kills: result.kills,
+        cleared: result.status === 'COMPLETE',
+        telemetry: result.telemetry,
+      })
+      .then((info) => {
+        if (!info) return;
+        setRunResult((prev) =>
+          prev === result
+            ? { ...prev, dailyRank: info.rank ?? null, dailySync: info.status }
+            : prev
+        );
+      });
+  }, [runResult, daily]);
 
   const handlePause = () => {
     if (appStateRef.current !== APP_STATES.PLAYING) return;
@@ -599,7 +690,11 @@ export function useGameShell() {
   const handleRestartRun = () => {
     const current = runRef.current;
     if (!current || current.mode === 'battleRoyale') return;
-    handleDeploy(current.mode, current.level);
+    if (current.daily) {
+      setToast('Daily attempt already used');
+      return;
+    }
+    handleDeploy(current.mode, current.level, null, { perk: current.perk ?? '' });
   };
 
   // Leaving a run is always a teardown: the GameSession unmounts, disposing the
@@ -608,6 +703,9 @@ export function useGameShell() {
     if (runRef.current?.mode === 'battleRoyale') battleRoyale.leaveRoom();
     runRef.current = null;
     setRun(null);
+    // Back in the menu the airframe is the garage build again, not last
+    // mission's perk.
+    setRunPerk('');
     setCampaignState(null);
     setRunResult(null);
     setHomeTab('DEPLOY');
@@ -622,7 +720,17 @@ export function useGameShell() {
   };
   const handleResultRetry = () => {
     if (!runResult) return;
-    handleDeploy(runResult.endless ? 'endless' : 'campaign', runResult.level ?? 1);
+    // A daily is one attempt by definition: retry would be a second run.
+    if (runResult.daily) {
+      setToast('Daily attempt already used');
+      return;
+    }
+    handleDeploy(
+      runResult.race ? 'race' : runResult.endless ? 'endless' : 'campaign',
+      runResult.level ?? 1,
+      null,
+      { perk: runResult.perk ?? '' }
+    );
   };
   // A Sky Collapse debrief does not disband the room: the pilot goes back to
   // the lobby still linked, so the host can launch the next drop for the same
@@ -696,6 +804,51 @@ export function useGameShell() {
     if (!end || runRef.current?.mode !== 'battleRoyale') return;
     if (brEndConsumedRef.current === end) return;
     brEndConsumedRef.current = end;
+
+    // Duo Survival pays per wave and per drone, not per placement: the room
+    // sends one end packet for both outcomes, and `outcome` says which.
+    if (end.coop) {
+      const self = end.standings.find((pilot) => pilot.id === battleRoyale.selfId);
+      const cleared = end.outcome === 'CLEAR';
+      const kills = self?.kills ?? 0;
+      const wave = end.wave ?? 0;
+      const waveBonus = wave * 120;
+      const killBonus = kills * 25;
+      const clearBonus = cleared ? 600 : 0;
+      const reward = waveBonus + killBonus + clearBonus;
+      const nextProfile = {
+        ...profileRef.current,
+        scrap: profileRef.current.scrap + reward,
+        stats: {
+          ...profileRef.current.stats,
+          runs: (profileRef.current.stats?.runs ?? 0) + 1,
+        },
+      };
+      grant(nextProfile);
+      setRunResult({
+        mode: 'battleRoyale',
+        coop: true,
+        status: cleared ? 'COMPLETE' : 'FAILED',
+        won: cleared,
+        outcome: end.outcome,
+        wave,
+        waves: end.waves ?? 0,
+        hostilesDown: end.hostilesDown ?? 0,
+        kills,
+        reward,
+        waveBonus,
+        killBonus,
+        clearBonus,
+        weapon: weaponFor(self?.rigTier ?? 0).label,
+        moduleLabel: modulesLabel(self?.modules),
+        time: end.elapsed,
+        mapId: battleRoyale.match?.room?.mapId ?? selectedMap.id,
+        roomCode: battleRoyale.match?.room?.code ?? '',
+        callsigns: end.standings.map((pilot) => pilot.callsign),
+      });
+      transitionAppState(APP_STATES.GAME_OVER);
+      return;
+    }
 
     const self = end.standings.find((pilot) => pilot.id === battleRoyale.selfId);
     const placement = self
@@ -836,7 +989,9 @@ export function useGameShell() {
     gameRef,
     grant,
     battleRoyale,
+    daily,
     handleDeploy,
+    handleDeployDaily,
     handlePause,
     handleResume,
     handleRestartRun,

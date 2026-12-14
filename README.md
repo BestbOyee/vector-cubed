@@ -49,12 +49,35 @@ Defaults, all rebindable in **Settings → Controls**.
 ## Modes
 
 - **Campaign** — five levels per arena: two or three waves, then an extraction at the centre
-  beacon, with a Dreadnought finale on level 5. Arenas unlock in chapter order.
+  beacon, with a Dreadnought finale on level 5. Arenas unlock in chapter order. The briefing offers
+  three mission perks (hull, gun damage, fire rate, thrust, magazine or payout); the pick lasts for
+  that run only.
 - **Survival** — endless waves on any unlocked arena, scored on kills and time.
 - **Sky Collapse (battle royale)** — up to 32 pilots in a room code, dropping under a shrinking ion
   lid with caches, supply drops, a weapon ladder and an Aegis hunter-killer for stalled matches.
   Rooms are hosted by a player's browser and relayed over a public MQTT broker, so a static host is
   enough; see [`server/README.md`](server/README.md).
+- **Duo survival** — a room mode next to Sky Collapse: up to four pilots share one arena and five
+  hostile waves, and the last wave is a dreadnought with a three-drone escort. The room engine simulates the drones and owns every hull, so both guns damage the
+  same machine; clients only mirror positions and draw the tracers. No storm, no bot pilots, no
+  second drop. Paid per wave, per drone and for a full clear.
+- **Time trial** — ten seeded gates around any unlocked arena, no hostiles, ranked by course time.
+  A finished course that beats your best saves its path, so the next attempt races your own ghost.
+  The active gate is bright and carries a light column, and the clock stops on the last ring.
+- **Daily challenge** — one attempt per UTC day on a fixed arena and level. The plan is hashed from
+  the date, so every client agrees without a server. The local attempt gate works for guests and
+  offline; a signed-in pilot also posts to the day's board. A daily never writes campaign progress.
+
+### Ghost runs and debrief telemetry
+
+A campaign clear that beats your best time saves its flight path. The next run on that arena and
+level shows it as a translucent cyan hull that banks into its own turns, so a level is a race
+against your last one. A time trial keeps its own ghost per arena, replayed on the course clock. Ghosts live in `localStorage` (`drone-combat-ghosts-v1`), never in the
+profile: about 6 kB per minute of flight.
+
+The debrief now prints combat telemetry as well as the clock: accuracy, damage dealt, damage taken,
+best single hit, collisions and damage per second. `CombatManager` keeps those counters per run and
+resets them with the mission.
 
 ## Airframes
 

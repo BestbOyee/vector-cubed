@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  Activity, Compass, BatteryCharging, Zap, Camera, Navigation, MapPin,
+  Activity, Compass, BatteryCharging, Zap, Camera, Navigation, MapPin, Timer,
   Shield, Crosshair, Skull, Award, Radar, Swords, Wind,
   Cog, Pause,
 } from 'lucide-react';
@@ -375,7 +375,56 @@ export default function HUD({
         />
       )}
 
-      {brActive && !brEliminated && (
+      {telemetry.race && (
+        <div className="pointer-events-none fixed left-1/2 top-[92px] z-20 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-cyan-500/25 bg-slate-950/75 px-4 py-2 font-mono text-[9px] uppercase tracking-[0.16em] text-slate-300 backdrop-blur-sm">
+          <span className="flex items-center gap-1.5 text-cyan-300">
+            <Timer className="h-3 w-3" /> Gate
+            <b className="hud-num text-sm text-cyan-200">
+              {telemetry.race.next}/{telemetry.race.total}
+            </b>
+          </span>
+          <span className="h-4 w-px bg-slate-700" />
+          <span className="flex items-center gap-1.5 text-slate-200">
+            Clock <b className="hud-num text-sm text-cyan-200">{formatMissionTime(telemetry.race.time)}</b>
+          </span>
+          {telemetry.race.lastSplit > 0 && (
+            <>
+              <span className="h-4 w-px bg-slate-700" />
+              <span className="text-slate-400">Split {formatMissionTime(telemetry.race.lastSplit)}</span>
+            </>
+          )}
+        </div>
+      )}
+
+      {telemetry.coop && (
+        <div className="pointer-events-none fixed left-1/2 top-[92px] z-20 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-cyan-500/25 bg-slate-950/75 px-4 py-2 font-mono text-[9px] uppercase tracking-[0.16em] text-slate-300 backdrop-blur-sm">
+          <span className="flex items-center gap-1.5 text-cyan-300">
+            <Timer className="h-3 w-3" /> Wave
+            <b className="hud-num text-sm text-cyan-200">
+              {telemetry.coop.wave}/{telemetry.coop.waves}
+            </b>
+          </span>
+          <span className="h-4 w-px bg-slate-700" />
+          <span className="flex items-center gap-1.5">
+            <Radar className="h-3 w-3 text-cyan-300" /> Drones up{' '}
+            <b className="hud-num text-sm text-cyan-200">{telemetry.coop.up}</b>
+          </span>
+          <span className="h-4 w-px bg-slate-700" />
+          <span className="flex items-center gap-1.5 text-red-300">
+            <Skull className="h-3 w-3" /> {telemetry.coop.down} down
+          </span>
+          {telemetry.coop.boss && (
+            <>
+              <span className="h-4 w-px bg-slate-700" />
+              <span className="font-black text-red-300">Dreadnought</span>
+            </>
+          )}
+          <span className="h-4 w-px bg-slate-700" />
+          <span className="text-slate-400">Co-op survival</span>
+        </div>
+      )}
+
+      {brActive && !brEliminated && !telemetry.coop && (
         <div className="pointer-events-none fixed left-1/2 top-[92px] z-20 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-cyan-500/25 bg-slate-950/75 px-4 py-2 font-mono text-[9px] uppercase tracking-[0.16em] text-slate-300 backdrop-blur-sm">
           <span className="flex items-center gap-1.5 text-cyan-300">
             <Radar className="h-3 w-3" /> Alive

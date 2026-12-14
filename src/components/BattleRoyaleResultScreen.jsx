@@ -35,6 +35,11 @@ export default function BattleRoyaleResultScreen({ result, mapName, onCommand })
   if (!result) return null;
   const won = Boolean(result.won);
   const placement = Math.max(1, result.placement || result.total || 1);
+  // Duo Survival shares this screen: same room, same payout table, but the run
+  // is scored on waves and drones instead of placement.
+  const coop = Boolean(result.coop);
+  const waves = result.waves ?? 0;
+  const wave = result.wave ?? 0;
 
   return (
     <div className="absolute inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-950/95 px-4 py-8 backdrop-blur-md">
@@ -63,7 +68,7 @@ export default function BattleRoyaleResultScreen({ result, mapName, onCommand })
           }`}
         >
           <span className="font-mono text-[9px] font-bold uppercase tracking-[0.28em] text-slate-400">
-            <span className="mr-1 text-cyan-400/70">//</span>Sky Collapse
+            <span className="mr-1 text-cyan-400/70">//</span>{coop ? 'Duo Survival' : 'Sky Collapse'}
           </span>
           <span className="font-mono text-[9px] font-bold uppercase tracking-[0.18em] text-slate-400">
             Room {result.roomCode || '—'}
@@ -78,31 +83,46 @@ export default function BattleRoyaleResultScreen({ result, mapName, onCommand })
           </div>
 
           <div className={`font-mono text-2xl font-black uppercase tracking-[0.2em] ${won ? 'text-emerald-300' : 'text-red-400'}`}>
-            {won ? 'Apex Predator' : 'Airframe Lost'}
+            {coop ? (won ? 'Waves Cleared' : 'Team Wiped') : won ? 'Apex Predator' : 'Airframe Lost'}
           </div>
           <div className="mt-1 font-mono text-[10px] uppercase tracking-[0.2em] text-slate-400">
-            {mapName} · Placed #{placement} of {result.total || '—'}
+            {coop
+              ? `${mapName} · Wave ${wave}/${waves || '—'} · ${result.hostilesDown ?? 0} drones down`
+              : `${mapName} · Placed #${placement} of ${result.total || '—'}`}
           </div>
 
           <div className="mt-5 grid grid-cols-3 gap-2">
-            <Stat icon={Users} label="Placement" value={`#${placement}`} tone={won ? 'text-emerald-300' : 'text-cyan-300'} />
-            <Stat icon={Radio} label="Kills" value={result.kills ?? 0} tone="text-red-300" />
+            {coop ? (
+              <Stat icon={Users} label="Waves" value={`${wave}/${waves || '—'}`} tone={won ? 'text-emerald-300' : 'text-cyan-300'} />
+            ) : (
+              <Stat icon={Users} label="Placement" value={`#${placement}`} tone={won ? 'text-emerald-300' : 'text-cyan-300'} />
+            )}
+            <Stat
+              icon={Radio}
+              label={coop ? 'Drone kills' : 'Kills'}
+              value={result.kills ?? 0}
+              tone="text-red-300"
+            />
             <Stat icon={Cog} label="Payout" value={`+${result.reward ?? 0}`} tone="text-amber-300" />
           </div>
 
           <div className="mt-3 space-y-1 rounded-lg border border-slate-800/70 bg-slate-950/40 px-3 py-2 font-mono text-[9px] uppercase tracking-wider">
             <div className="flex items-center justify-between">
-              <span className="text-slate-500">Placement bonus</span>
-              <span className="hud-num text-amber-200">+{result.placementBonus ?? result.reward ?? 0}</span>
+              <span className="text-slate-500">{coop ? 'Wave bonus' : 'Placement bonus'}</span>
+              <span className="hud-num text-amber-200">
+                +{coop ? result.waveBonus ?? 0 : result.placementBonus ?? result.reward ?? 0}
+              </span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-slate-500">Kill bonus ({result.kills ?? 0} × 25)</span>
+              <span className="text-slate-500">
+                {coop ? 'Drone kills' : 'Kill bonus'} ({result.kills ?? 0} × 25)
+              </span>
               <span className="hud-num text-amber-200">+{result.killBonus ?? 0}</span>
             </div>
             <div className="flex items-center justify-between">
-              <span className="text-slate-500">No-storm bonus</span>
-              <span className={`hud-num ${result.stormBonus ? 'text-emerald-300' : 'text-slate-600'}`}>
-                +{result.stormBonus ?? 0}
+              <span className="text-slate-500">{coop ? 'Clear bonus' : 'No-storm bonus'}</span>
+              <span className={`hud-num ${coop ? (result.clearBonus ? 'text-emerald-300' : 'text-slate-600') : result.stormBonus ? 'text-emerald-300' : 'text-slate-600'}`}>
+                +{coop ? result.clearBonus ?? 0 : result.stormBonus ?? 0}
               </span>
             </div>
             <div className="flex items-center justify-between border-t border-slate-800/80 pt-1">
@@ -127,9 +147,9 @@ export default function BattleRoyaleResultScreen({ result, mapName, onCommand })
           <div className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-slate-800/70 bg-slate-950/40 px-3 py-2 font-mono text-[9px] uppercase tracking-wider">
             <span className="text-slate-500">Match time</span>
             <span className="hud-num font-bold text-cyan-200">{formatRunTime(result.time)}</span>
-            <span className="text-slate-500">Winner</span>
+            <span className="text-slate-500">{coop ? 'Wing' : 'Winner'}</span>
             <span className={`min-w-0 truncate font-bold ${won ? 'text-emerald-300' : 'text-slate-200'}`}>
-              {result.winnerCallsign}
+              {coop ? (result.callsigns ?? []).join(' · ') : result.winnerCallsign}
             </span>
           </div>
 

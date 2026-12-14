@@ -24,7 +24,7 @@ const ERROR_COPY = {
   CONNECT_TIMEOUT: 'The room relay did not answer. Check the network, then try Test connection.',
   CONNECTION_LOST: 'The link to the room dropped. Press Create room to host a fresh room, or join the code again.',
   ROOM_NOT_FOUND: 'No pilot is hosting that code. Check the five characters, and ask the host to keep the game open.',
-  ROOM_FULL: 'That room already has 32 pilots.',
+  ROOM_FULL: 'That room is full. A duel holds 32 pilots, a survival room four.',
   MATCH_IN_PROGRESS: 'That match has already started.',
   HOST_ONLY: 'Only the room host can launch.',
   JOIN_FIRST: 'Join a room first.',
@@ -113,6 +113,8 @@ export default function BattleRoyaleLobby({
   );
   const [callsign, setCallsign] = useState(defaultCallsign);
   const [code, setCode] = useState('');
+  // The host chooses what the room is for: Sky Collapse, or Duo Survival.
+  const [roomMode, setRoomMode] = useState('duel');
   const [copied, setCopied] = useState(false);
   const [probing, setProbing] = useState(false);
   const [relayProbe, setRelayProbe] = useState(null);
@@ -145,7 +147,9 @@ export default function BattleRoyaleLobby({
   const fillBots = aiFill ? Math.max(botCount, AI_FILL_TARGET - humanCount) : botCount;
   const aiGuns = aiGunsPerPilot(aiDifficulty, humanCount, fillBots);
   // With AI fill on, one pilot is a valid lobby: the room fills itself to eight.
-  const canStart = battleRoyale.isHost && (pilots.length >= 2 || aiFill);
+  const coop = inRoom ? room?.mode === 'coop' : roomMode === 'coop';
+  // A survival run needs one pilot; a duel lobby still needs a partner or fill.
+  const canStart = battleRoyale.isHost && (coop ? pilots.length >= 1 : pilots.length >= 2 || aiFill);
   const mapName = useMemo(() => {
     const map = selectedMap;
     return map?.name ?? 'Verdant Park';
@@ -161,6 +165,7 @@ export default function BattleRoyaleLobby({
       mapId: selectedMap.id,
       arenaRadius: selectedMap.arenaRadius ?? 390,
       aiDifficulty: savedAiDifficulty,
+      mode: roomMode,
     });
   };
 
@@ -206,10 +211,10 @@ export default function BattleRoyaleLobby({
           <div className="flex items-start justify-between gap-3">
             <div>
               <div className="font-mono text-[9px] font-black uppercase tracking-[0.3em] text-cyan-400">
-                Sky Collapse
+                {coop ? 'Duo Survival' : 'Sky Collapse'}
               </div>
               <h2 className="mt-1 text-2xl font-black tracking-tight text-slate-100">
-                Battle Royale
+                {coop ? 'Co-op survival' : 'Battle Royale'}
               </h2>
             </div>
             <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-cyan-500/30 bg-cyan-500/10">
@@ -217,17 +222,23 @@ export default function BattleRoyaleLobby({
             </span>
           </div>
           <p className="mt-3 max-w-xl text-[12px] leading-relaxed text-slate-400">
-            Up to 32 pilots drop from 450 m into the ion ring. The wall collapses in
-            three phases and its ceiling descends with it, so climbing above the
-            fight is not a strategy. Rooms of two to four get a second drop — one
-            extra life — and AI fill tops the lobby up to eight combatants.
+            {coop
+              ? 'Up to four pilots share one arena and one hostile wave clock. Five waves of drones arrive in growing numbers; the room owns every hull, so both guns hit the same machine. No storm, no bot pilots, no second drop — keep the wing flying and clear all five.'
+              : 'Up to 32 pilots drop from 450 m into the ion ring. The wall collapses in three phases and its ceiling descends with it, so climbing above the fight is not a strategy. Rooms of two to four get a second drop — one extra life — and AI fill tops the lobby up to eight combatants.'}
           </p>
           <div className="mt-4 grid grid-cols-3 gap-2">
-            {[
-              ['FORMAT', '32 pilots'],
-              ['RING', '2:15–4:30'],
-              ['LIVES', '1–2'],
-            ].map(([label, value]) => (
+            {(coop
+              ? [
+                  ['FORMAT', '4 pilots'],
+                  ['WAVES', '5'],
+                  ['LIVES', '1'],
+                ]
+              : [
+                  ['FORMAT', '32 pilots'],
+                  ['RING', '2:15–4:30'],
+                  ['LIVES', '1–2'],
+                ]
+            ).map(([label, value]) => (
               <div key={label} className="rounded-lg border border-slate-800 bg-slate-950/50 px-2.5 py-2">
                 <div className="font-mono text-[7px] font-bold uppercase tracking-wider text-slate-600">
                   {label}
@@ -327,6 +338,37 @@ export default function BattleRoyaleLobby({
                 Run this on the Chromebook before blaming the room code.
               </p>
             )}
+          </div>
+        )}
+
+        {!inRoom && (
+          <div className="mb-2 grid grid-cols-2 gap-2">
+            {[
+              { id: 'duel', label: 'Sky Collapse', note: 'Last pilot standing' },
+              { id: 'coop', label: 'Duo Survival', note: 'Shared waves, no storm' },
+            ].map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                onClick={() => setRoomMode(option.id)}
+                className={`rounded-xl border px-3 py-2 text-left transition-colors ${
+                  roomMode === option.id
+                    ? 'border-cyan-500/40 bg-cyan-500/10'
+                    : 'border-slate-800 bg-slate-950/40 hover:border-slate-700'
+                }`}
+              >
+                <span
+                  className={`block font-mono text-[10px] font-black uppercase tracking-[0.16em] ${
+                    roomMode === option.id ? 'text-cyan-200' : 'text-slate-400'
+                  }`}
+                >
+                  {option.label}
+                </span>
+                <span className="mt-0.5 block font-mono text-[8px] uppercase tracking-wider text-slate-500">
+                  {option.note}
+                </span>
+              </button>
+            ))}
           </div>
         )}
 
@@ -445,7 +487,13 @@ export default function BattleRoyaleLobby({
               </div>
             </div>
 
-            <button
+            {coop && (
+              <div className="rounded-xl border border-cyan-500/25 bg-cyan-500/5 px-3 py-2 font-mono text-[8px] uppercase tracking-wider text-cyan-200">
+                Duo survival · five waves of drones, no storm, no AI pilots. Up to four pilots.
+              </div>
+            )}
+
+            {!coop && (<button
               type="button"
               onClick={() => battleRoyale.setAiFill?.(!aiFill)}
               disabled={!battleRoyale.isHost}
@@ -459,18 +507,18 @@ export default function BattleRoyaleLobby({
                 <Bot className="h-3.5 w-3.5" /> AI fill
               </span>
               <span>{aiFill ? 'On · fills to 8 bots and pilots' : 'Off · human pilots only'}</span>
-            </button>
+            </button>)}
 
-            <div className="flex items-center justify-between px-0.5 font-mono text-[8px] font-bold uppercase tracking-wider text-slate-600">
+            {!coop && (<div className="flex items-center justify-between px-0.5 font-mono text-[8px] font-bold uppercase tracking-wider text-slate-600">
               <span>AI skill</span>
               <span className="text-slate-700">
                 {aiFill
                   ? `${aiGuns} gun${aiGuns === 1 ? '' : 's'} per pilot`
                   : 'how hard the fill shoots'}
               </span>
-            </div>
+            </div>)}
 
-            <div
+            {!coop && (<div
               className={`grid grid-cols-3 gap-1.5 transition-opacity ${
                 aiFill ? 'opacity-100' : 'pointer-events-none opacity-40'
               }`}
@@ -497,7 +545,7 @@ export default function BattleRoyaleLobby({
                   </button>
                 );
               })}
-            </div>
+            </div>)}
 
             <div className="grid grid-cols-[1fr_auto] gap-2">
               <button
@@ -508,11 +556,15 @@ export default function BattleRoyaleLobby({
               >
                 <Play className="h-4 w-4" />
                 {battleRoyale.isHost
-                  ? pilots.length < 2
-                    ? aiFill
-                      ? 'Launch solo vs AI'
-                      : 'Need one more pilot'
-                    : `Launch ${pilots.length} pilots`
+                  ? coop
+                    ? pilots.length === 0
+                      ? 'Need one pilot'
+                      : `Launch survival · ${pilots.length}`
+                    : pilots.length < 2
+                      ? aiFill
+                        ? 'Launch solo vs AI'
+                        : 'Need one more pilot'
+                      : `Launch ${pilots.length} pilots`
                   : 'Host launches the match'}
               </button>
               <button

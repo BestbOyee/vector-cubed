@@ -77,6 +77,7 @@ export function attachAirframeModel({
   targetLength = 2.4,
   targetY = 0.02,
   tint = null,
+  ghost = false,
   onMounted,
 }) {
   const url = MODEL_FILES[airframeId];
@@ -115,14 +116,29 @@ export function attachAirframeModel({
       const tintColor = tint ? new THREE.Color(tint) : null;
       model.traverse((child) => {
         if (!child.isMesh) return;
-        child.castShadow = true;
-        child.receiveShadow = true;
+        // A ghost is a see-through replay of the hull, so it must not write
+        // shadow: a translucent caster reads as a solid drone in the grid.
+        child.castShadow = !ghost;
+        child.receiveShadow = !ghost;
         // Per-mount material clone: tinting one hostile must not repaint the
         // player's hull, and the visor's FLIR swap mutates materials in place.
         const source = Array.isArray(child.material) ? child.material : [child.material];
         const cloned = source.map((material) => {
           const copy = material.clone();
           if (tintColor && copy.color) copy.color.multiply(tintColor);
+          if (ghost) {
+            // Emissive cyan keeps the replay readable in fog and at night; the
+            // low opacity and disabled depth write stop it hiding the player.
+            copy.transparent = true;
+            copy.opacity = 0.34;
+            copy.depthWrite = false;
+            copy.side = THREE.DoubleSide;
+            if (copy.color) copy.color.set('#67e8f9');
+            if (copy.emissive) {
+              copy.emissive.set('#22d3ee');
+              copy.emissiveIntensity = 0.8;
+            }
+          }
           ownedMaterials.push(copy);
           return copy;
         });
