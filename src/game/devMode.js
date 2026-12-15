@@ -19,14 +19,11 @@ const DEV_SESSION_KEY = 'drone-combat-dev-v1';
 export const DEV_SCRAP = 999_999_999;
 
 /**
- * Dev tools exist only in a development build (`npm run dev`) or in a build
- * that asks for them with `VITE_DEV_TOOLS=true`. A production bundle ignores
- * the DEV account, so the known `DEV / DEV` password cannot unlock it. Every
- * entry point — the credential check, a stored dev session and the panel —
- * reads this one flag.
+ * Dev tools are available in every build, dev and production. The constant
+ * stays so callers and the `DevPanel` branch do not change, and so a build can
+ * turn the tools off again by editing this one line.
  */
-export const DEV_TOOLS_ENABLED =
-  import.meta.env.DEV || import.meta.env.VITE_DEV_TOOLS === 'true';
+export const DEV_TOOLS_ENABLED = true;
 
 export function isDevCredentials(username, password) {
   if (!DEV_TOOLS_ENABLED) return false;
@@ -34,8 +31,7 @@ export function isDevCredentials(username, password) {
 }
 
 export function isDevSession() {
-  // A marker written by a dev build must not open the tools in a release
-  // build; the flag, not the marker, decides.
+  // The flag, not the stored marker, decides whether the tools open.
   if (!DEV_TOOLS_ENABLED) return false;
   try {
     return window.localStorage.getItem(DEV_SESSION_KEY) === '1';

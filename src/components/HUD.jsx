@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   Activity, Compass, BatteryCharging, Zap, Camera, Navigation, MapPin, Timer,
   Shield, Crosshair, Skull, Award, Radar, Swords, Wind,
-  Cog, Pause,
+  Cog, Pause, Ghost,
 } from 'lucide-react';
 import { BINDING_ACTIONS, DEFAULT_BINDINGS, formatBinding } from '../game/settings';
 import { chapterFor } from '../game/narrative/campaignChapters';
@@ -391,6 +391,15 @@ export default function HUD({
             <>
               <span className="h-4 w-px bg-slate-700" />
               <span className="text-slate-400">Split {formatMissionTime(telemetry.race.lastSplit)}</span>
+            </>
+          )}
+          {telemetry.race.ghost != null && (
+            <>
+              <span className="h-4 w-px bg-slate-700" />
+              <span className="flex items-center gap-1.5 text-cyan-300">
+                <Ghost className="h-3 w-3" /> Ghost
+                <b className="hud-num text-sm text-cyan-200">{telemetry.race.ghost} m</b>
+              </span>
             </>
           )}
         </div>

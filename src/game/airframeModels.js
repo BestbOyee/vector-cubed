@@ -128,15 +128,17 @@ export function attachAirframeModel({
           if (tintColor && copy.color) copy.color.multiply(tintColor);
           if (ghost) {
             // Emissive cyan keeps the replay readable in fog and at night; the
-            // low opacity and disabled depth write stop it hiding the player.
+            // disabled depth write stops it hiding the player. Opacity sits
+            // high enough to read against a bright sky, which is where the
+            // replay used to disappear.
             copy.transparent = true;
-            copy.opacity = 0.34;
+            copy.opacity = 0.5;
             copy.depthWrite = false;
             copy.side = THREE.DoubleSide;
             if (copy.color) copy.color.set('#67e8f9');
             if (copy.emissive) {
               copy.emissive.set('#22d3ee');
-              copy.emissiveIntensity = 0.8;
+              copy.emissiveIntensity = 0.85;
             }
           }
           ownedMaterials.push(copy);

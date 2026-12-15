@@ -362,10 +362,10 @@ comms context. `muteOnBlur` mutes both graphs until focus returns.
   schedules a cloud PUT; logout removes the marker and restores the guest backup saved when DEV was
   opened. `createDevProfile` in `src/game/devMode.js` is the only place that seeds test content
   (999,999,999 Scrap, seven airframes, all modules at 5, five paints, all ten arenas at 5/5 and every
-  award). Never create a server user/token for it. The credential, a stored dev session and the
-  `DevPanel` all read one flag, `DEV_TOOLS_ENABLED` in `src/game/devMode.js`: it is
-  `import.meta.env.DEV` or `VITE_DEV_TOOLS=true`, so a release bundle ignores `DEV / DEV` and the
-  panel is tree-shaken out. A dev build still accepts it (`npm run dev`, or a build with the flag).
+  award). Never create a server user/token for it. The credential, a stored dev session and   the `DevPanel` all read one flag, `DEV_TOOLS_ENABLED` in `src/game/devMode.js`. The flag is `true`
+  in every build, so `DEV / DEV` also works on the deployed site. Set it to `false` to close the
+  account everywhere: the credential check then rejects it and Rollup drops `DevPanel` from the
+  bundle.
 - `DevPanel` (`src/components/DevPanel.jsx`) is the DEV-only test console, opened from the home
   header/banner or the pause menu. It writes invulnerability and time scale through `devRef` (read
   each frame, never a world rebuild), and calls `gameRef.devSkipWave()` / `gameRef.devSpawnBoss()`,

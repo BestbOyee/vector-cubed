@@ -1336,6 +1336,12 @@ export function useFlightLoop({
                 time: raceElapsed,
                 finished: raceFinished,
                 lastSplit: raceCourse.splits[raceCourse.splits.length - 1] ?? 0,
+                // Distance to the replay hull, so the HUD can point the player
+                // at a ghost that is out of view. Null when no track is loaded.
+                ghost:
+                  ghostTrack && ghostGroup?.visible
+                    ? Math.round(physics.position.distanceTo(ghostGroup.position))
+                    : null,
               }
             : null,
           coop: isBattleRoyale && coopWaves > 0

@@ -123,6 +123,46 @@ function applyCsmToScene(csm, scene) {
   });
 }
 
+// Ghost marker: the replay hull is translucent, so a soft cyan ring above it
+// carries the eye to the ghost from a distance. A sprite always faces the
+// camera, which keeps the ring readable from any angle.
+function createGhostMarker() {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const centre = size / 2;
+  const ring = ctx.createRadialGradient(centre, centre, size * 0.2, centre, centre, centre);
+  ring.addColorStop(0, 'rgba(103,232,249,0)');
+  ring.addColorStop(0.7, 'rgba(103,232,249,0)');
+  ring.addColorStop(0.84, 'rgba(103,232,249,0.5)');
+  ring.addColorStop(1, 'rgba(103,232,249,0)');
+  ctx.fillStyle = ring;
+  ctx.beginPath();
+  ctx.arc(centre, centre, centre, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(207,250,254,0.95)';
+  ctx.beginPath();
+  ctx.arc(centre, centre, size * 0.09, 0, Math.PI * 2);
+  ctx.fill();
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const material = new THREE.SpriteMaterial({
+    map: texture,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    toneMapped: false,
+  });
+  const sprite = new THREE.Sprite(material);
+  sprite.scale.setScalar(1.3);
+  sprite.position.y = 1.5;
+  sprite.renderOrder = 3;
+  return sprite;
+}
+
 function disposeMaterial(material) {
   if (!material) return;
   MATERIAL_TEXTURE_SLOTS.forEach((slot) => material[slot]?.dispose?.());
@@ -986,6 +1026,8 @@ export function useWorld({
       targetLength: hubWidth * 1.55,
       ghost: true,
     });
+    const ghostMarker = createGhostMarker();
+    ghostGroup.add(ghostMarker);
 
     // Duo Survival: the room engine owns the hostile drones, so this world only
     // mirrors the hulls it reports. A duel room never builds the layer.
@@ -1237,6 +1279,8 @@ export function useWorld({
       ringZone?.dispose();
       coopHostiles?.dispose();
       ghostModel.dispose();
+      ghostMarker.material.map?.dispose();
+      ghostMarker.material.dispose();
       scene.remove(ghostGroup);
       remotePilotLayer?.dispose();
       lootField?.dispose();

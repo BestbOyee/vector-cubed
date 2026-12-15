@@ -180,7 +180,7 @@ Plus an ~83 kB stylesheet (13.5 kB gzip; the exact size moves with what Tailwind
 | Lifecycle | ✅ Phase 0 | Scene graph, map modules, renderer and WebGL context all disposed on rebuild |
 | Accounts & sync | ✅ Optional | Username/password JWT auth on a companion Express/SQLite server; local-first profile, guest backup, 5 s debounced cloud saves plus run-end/beforeunload flushes; a local-only `DEV` / `DEV` test account bypasses the server entirely |
 | Daily challenge | ✅ | One attempt per UTC day on a date-hashed arena and level (`game/dailyChallenge.js`, FNV-1a over `YYYY-MM-DD`), so every client agrees with no lookup table. The local gate (`drone-combat-daily-v1`) works for guests and offline; a signed-in pilot also reserves and posts through `/api/daily/start` and `/api/daily/submit`, one row per account per day. A daily bypasses the arena unlock but never writes campaign progress |
-| Ghost runs | ✅ | A campaign clear that beats the stored time saves its path (`game/ghost.js`): timed int16 samples at 8 Hz in base64, ~6 kB per minute, kept in `drone-combat-ghosts-v1` rather than the synced profile. The next run mounts a translucent cyan copy of the same GLB (`airframeModels.attachAirframeModel({ ghost: true })`) and replays it on the mission clock, deriving pitch and bank from the path. A time trial keeps its own slot (`race:<map>:0`) and replays on the course clock, so a course is raced against the best lap on that arena |
+| Ghost runs | ✅ | A campaign clear that beats the stored time saves its path (`game/ghost.js`): timed int16 samples at 8 Hz in base64, ~6 kB per minute, kept in `drone-combat-ghosts-v1` rather than the synced profile. The next run mounts a translucent cyan copy of the same GLB (`airframeModels.attachAirframeModel({ ghost: true })`) and replays it on the mission clock, deriving pitch and bank from the path. A time trial keeps its own slot (`race:<map>:0`) and replays on the course clock, so a course is raced against the best lap on that arena. The replay hull is 50 % opaque with a cyan emissive so it reads against a bright sky, and a soft ring sprite above it (`createGhostMarker` in `useWorld`) marks it from a distance; the time-trial HUD strip adds a `GHOST n m` chip with the live distance to the replay |
 | Time trial | ✅ | Ten seeded gates per arena (`game/raceCourse.js`), placed on a ring 44–70 % of the arena radius, 32–96 m over the terrain, each aimed at its successor. A pass needs a forward plane crossing inside the 11 m ring, so a backwards or off-centre crossing does not count. No hostiles; the mission clock stops on the last gate. Best time per arena lives in `records.race` |
 | Mission perks | ✅ | `game/perks.js`: six data-driven perks (hull, damage, fire rate, thrust, magazine, payout). The briefing offers three, seeded per arena and level so the offer is stable, and the pick is applied to the airframe for that run only; the payout perk scales the mission reward at the debrief |
 | Debrief telemetry | ✅ | `CombatManager.runTelemetry` counts shots, hits, critical hits, damage dealt/taken, best hit and collisions per run; the debrief prints accuracy, damage out/in, best hit, collisions and DPS beside the clock and payout |
@@ -1208,13 +1208,13 @@ The profile saver is `if (authUser && !devMode) scheduleProfileSync(profile)`, s
 cloud request. The session is intentionally local to one browser; there is no server row, JWT or
 cross-device sync.
 
-**Release gate (2026-12-14).** `DEV_TOOLS_ENABLED` is `import.meta.env.DEV || VITE_DEV_TOOLS === 'true'`.
-`isDevCredentials` and `isDevSession` return false when it is off, `AuthModal` uses the same helper for
-its password-length exemption, and `App.jsx` renders the panel only behind the flag. In a production
-build the constant folds to `false`, the panel branch goes away and Rollup drops `DevPanel` from the
-bundle (the `DEV / DEV` string is no longer in `dist/assets/index-*.js`). Verified in `vite preview`:
-`DEV / DEV` is rejected by the ordinary six-character rule, no dev session marker is written and the
-wallet stays at 0; the same credentials still open the panel on `npm run dev`.
+**Release gate (2026-12-14).** `DEV_TOOLS_ENABLED` in `src/game/devMode.js` is the single switch for
+the DEV account: `isDevCredentials`, `isDevSession` and the `App.jsx` panel branch all read it, and
+`AuthModal` uses the same helper for its password-length exemption. It was briefly build-dependent
+(`import.meta.env.DEV || VITE_DEV_TOOLS === 'true'`), which kept `DEV / DEV` out of production
+bundles. It is now `true` in every build again, so the owner can open DEV on the deployed site. To
+close it again, set the constant to `false`: Rollup then folds the branch away and drops `DevPanel`
+from the bundle.
 
 **Full-width home.** The menu root is a full-viewport scroll container; the content wrapper is
 `mx-auto flex min-h-full w-full flex-col px-4 py-4 sm:px-6 lg:px-8 lg:py-6` with no `max-w-5xl`.
@@ -2225,6 +2225,8 @@ bigger than "juice" and several items depend on Phase 2's projectile resolution 
 2. **DEV level jump and teleport (S).** The panel covers survivability, speed, wave/boss and coins;
    add start-at-level, beacon teleport and a free-camera toggle to make map and boss checks faster.
 3. ~~**Gate DEV in production (S).**~~ Shipped 2026-12-14: `DEV_TOOLS_ENABLED` is the single gate.
+   ~~**Race ghost visibility (S).**~~ Shipped 2026-12-14: brighter replay hull, a ring marker above
+   it and a `GHOST n m` HUD chip.
 4. **Responsive audit (S).** Check 1920 ultrawide and 1024 tablet: long settings rows and the
    garage's two-card row are the likely pressure points.
 5. **Begin Phase 5 (M).** Code-split `three` and lazy-load the HUD; the single chunk is ~1.47 MB
