@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BattleRoyaleClient } from '../network/BattleRoyaleClient';
-import { cacheLabel, cacheTier } from '../game/LootManager';
+import { cacheLabel, cacheTier } from '../game/lootLabels';
 import { weaponFor, moduleFor, modulesLabel } from '../config/rigConfig';
 
 /** What a crate actually paid, appended to the pickup banner. */

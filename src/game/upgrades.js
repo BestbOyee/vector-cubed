@@ -1,5 +1,5 @@
 /**
- * Garage progression: three upgrade modules per airframe and a set of paint
+ * Garage progression: four upgrade modules per airframe and a set of paint
  * jobs shared by every frame.
  *
  * Everything here is data plus pure math. Costs, levels and skins live in the
@@ -41,7 +41,22 @@ export const UPGRADE_MODULES = [
     label: 'Thrust',
     description: '+6% max thrust per level',
   },
+  {
+    // The secondary hardpoint is the answer to a Dreadnought, so it gets its own
+    // rack ladder: damage up, reload down. Keep the cooldown step in
+    // `ORDNANCE_COOLDOWN_PER_LEVEL` in sync with the copy below.
+    id: 'ordnance',
+    name: 'Ordnance Bay',
+    stat: 'secondary',
+    perLevel: 0.12,
+    label: 'Secondary',
+    description: '+12% secondary damage, -4% cooldown per level',
+  },
 ];
+
+/** Secondary cooldown lost per Ordnance level, floored at `ORDNANCE_MIN_COOLDOWN`. */
+export const ORDNANCE_COOLDOWN_PER_LEVEL = 0.04;
+export const ORDNANCE_MIN_COOLDOWN = 0.6;
 
 export const UPGRADE_MODULE_BY_ID = Object.fromEntries(
   UPGRADE_MODULES.map((module) => [module.id, module])
@@ -65,19 +80,29 @@ export function upgradeLevel(profile, droneId, moduleId) {
 }
 
 /**
- * Effective airframe: hull, weapon damage and max thrust scaled by the saved
- * module levels. Geometry and everything else pass through untouched.
+ * Effective airframe: hull, weapon damage, max thrust and the secondary rack
+ * scaled by the saved module levels. Geometry and everything else pass through
+ * untouched. `ordnance` is the pair of scales `secondaryModesFor` applies to
+ * the hardpoint; it must not overwrite the `secondary` rack-id array.
  */
 export function applyUpgrades(drone, levels) {
   const clean = cleanLevels(levels);
   const plating = clean.plating * UPGRADE_MODULE_BY_ID.plating.perLevel;
   const weapons = clean.weapons * UPGRADE_MODULE_BY_ID.weapons.perLevel;
   const motors = clean.motors * UPGRADE_MODULE_BY_ID.motors.perLevel;
+  const ordnance = clean.ordnance * UPGRADE_MODULE_BY_ID.ordnance.perLevel;
   return {
     ...drone,
     hull: Math.round(drone.hull * (1 + plating)),
     maxThrust: Math.round(drone.maxThrust * (1 + motors) * 100) / 100,
     weapon: { ...drone.weapon, damage: Math.round(drone.weapon.damage * (1 + weapons)) },
+    ordnance: {
+      damageScale: 1 + ordnance,
+      cooldownScale: Math.max(
+        ORDNANCE_MIN_COOLDOWN,
+        1 - clean.ordnance * ORDNANCE_COOLDOWN_PER_LEVEL
+      ),
+    },
     upgradeLevels: clean,
   };
 }

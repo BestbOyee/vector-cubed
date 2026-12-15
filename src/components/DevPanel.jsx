@@ -1,8 +1,9 @@
 import React, { useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { Cog, Gauge, Shield, Skull, Timer, Wrench, X, Zap } from 'lucide-react';
+import { Camera, Cog, Gauge, MapPin, Shield, Skull, Timer, Wrench, X, Zap } from 'lucide-react';
 
 const TIME_SCALES = [0.5, 1, 2];
+const LEVELS = [1, 2, 3, 4, 5];
 
 /**
  * Local-only DEV tools. It is rendered at App level so the same panel can open
@@ -18,6 +19,10 @@ export default function DevPanel({
   onTopUpScrap,
   onSkipWave,
   onSpawnBoss,
+  onTeleport,
+  onLevelJump,
+  freeCamera = false,
+  onToggleFreeCamera,
   canControlMission = false,
   scrap = 0,
 }) {
@@ -146,7 +151,55 @@ export default function DevPanel({
             <p className="mt-1.5 text-[9px] leading-relaxed text-slate-500">
               {canControlMission
                 ? 'Skip wave clears the current squad; spawn boss summons a Dreadnought.'
-                : 'Start or resume a mission to use wave and boss controls.'}
+                : 'Start or resume a mission to use the mission controls.'}
+            </p>
+          </section>
+
+          <section>
+            <div className="hud-label flex items-center gap-1.5">
+              <MapPin className="h-3 w-3" /> Mission
+            </div>
+            <div className="mt-2 grid grid-cols-5 gap-1.5">
+              {LEVELS.map((value) => (
+                <button
+                  key={value}
+                  type="button"
+                  onClick={() => onLevelJump?.(value)}
+                  className="rounded-lg border border-slate-700 bg-slate-950/60 py-2 font-mono text-[10px] font-black uppercase tracking-wider text-slate-300 transition-colors hover:border-cyan-400/50 hover:bg-cyan-400/10 hover:text-cyan-200"
+                >
+                  {value}
+                </button>
+              ))}
+            </div>
+            <p className="mt-1.5 text-[9px] leading-relaxed text-slate-500">
+              Starts the campaign at that level of the selected arena.
+            </p>
+            <div className="mt-2 grid gap-1.5 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={onTeleport}
+                disabled={!canControlMission}
+                className="flex items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-950/60 px-2 py-2.5 font-mono text-[9px] font-bold uppercase tracking-wider text-slate-300 transition-colors hover:border-cyan-400/40 hover:bg-cyan-400/5 disabled:cursor-not-allowed disabled:opacity-35"
+              >
+                <MapPin className="h-4 w-4" /> Go to beacon
+              </button>
+              <button
+                type="button"
+                onClick={onToggleFreeCamera}
+                disabled={!canControlMission}
+                className={`flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2.5 font-mono text-[9px] font-bold uppercase tracking-wider transition-colors disabled:cursor-not-allowed disabled:opacity-35 ${
+                  freeCamera
+                    ? 'border-cyan-400/50 bg-cyan-400/15 text-cyan-200'
+                    : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-cyan-400/40 hover:bg-cyan-400/5'
+                }`}
+              >
+                <Camera className="h-4 w-4" /> Free camera
+              </button>
+            </div>
+            <p className="mt-1.5 text-[9px] leading-relaxed text-slate-500">
+              {canControlMission
+                ? 'Go to beacon drops you on the pad once it is armed; free camera orbits your airframe.'
+                : 'Start a mission to use beacon drop and free camera.'}
             </p>
           </section>
 

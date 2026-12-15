@@ -8,40 +8,15 @@ import * as THREE from 'three';
  * The relay still adjudicates the first claim for each cache id.
  */
 
-export const CACHE_TYPES = {
-  shield: {
-    name: 'Shield Recharger',
-    short: 'Shield',
-    detail: '+300 hull',
-    color: '#22d3ee',
-  },
-  overclock: {
-    name: 'Overclock Battery',
-    short: 'Overclock',
-    detail: 'Boost refilled',
-    color: '#fbbf24',
-  },
-  ammo: {
-    name: 'Nanite Ammo',
-    short: 'Ammo',
-    detail: 'Magazine refilled',
-    color: '#c084fc',
-  },
-};
-
-export function cacheLabel(type) {
-  return CACHE_TYPES[type]?.name ?? 'Nanite Cache';
-}
+// The copy and rarity labels live in `lootLabels.js`, which has no three.js
+// import, so the battle-royale hook can read them without the renderer.
+export { CACHE_TYPES, cacheLabel, cacheTier } from './lootLabels';
 
 // The rarity ladder lives in `config/rigConfig.js` so the room, the airframe and
 // the HUD read the same table; the loot field only needs the display half.
 export { CACHE_TIERS } from '../config/rigConfig';
-import { rigFor, MODULE_ORDER, moduleFor } from '../config/rigConfig';
-
-export function cacheTier(tier) {
-  const rig = rigFor(tier);
-  return { tier: rig.tier, key: rig.key, label: rig.label, color: rig.color };
-}
+import { MODULE_ORDER, moduleFor } from '../config/rigConfig';
+import { cacheTier } from './lootLabels';
 
 // Seeded roll so every client agrees on which float is worth diving for.
 const TIER_ROLL = [0, 1, 1, 2, 2, 3, 4];

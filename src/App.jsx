@@ -102,6 +102,10 @@ export default function App() {
           onTopUpScrap={shell.handleDevTopUp}
           onSkipWave={shell.handleDevSkipWave}
           onSpawnBoss={shell.handleDevSpawnBoss}
+          onTeleport={shell.handleDevTeleport}
+          onLevelJump={shell.handleDevLevelJump}
+          freeCamera={shell.devFreeCamera}
+          onToggleFreeCamera={shell.handleDevToggleFreeCamera}
           canControlMission={inSession}
           scrap={shell.profile.scrap}
         />

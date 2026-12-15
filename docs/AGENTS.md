@@ -170,10 +170,15 @@ Non-negotiable details:
 - Secondary hardpoints (`Q`, right-click, or `1` to select) are airframe data:
   `dronesConfig.secondary` lists the frame's rack id, and `secondaryModesFor(drone)` resolves it from
   `src/game/secondaryWeapons.js` (the garage reads the same helper). Five modes ship: `MICRO`
-  (3 charges, 1.2 s lock, twin 135 m/s missiles, 32 damage, 4 m splash), `SWARM` (2 charges, 0.9 s
-  lock, four 18-damage darts), `TORPEDO` (2 charges, 1.6 s lock, one 95-damage heavy missile, 7 m
+  (3 charges, 1.2 s lock, twin 135 m/s missiles, 36 damage, 4 m splash), `SWARM` (3 charges, 0.85 s
+  lock, four 22-damage darts), `TORPEDO` (3 charges, 1.4 s lock, one 210-damage heavy missile, 6.5 m
   splash), `EMP` (2 charges, 30 m / 3 s stun) and `FLAK` (2 charges, 26 m / 55 damage). Homing
-  variants share `kind: 'micro'`; `fireSecondary` branches on `kind`, never on id. Missiles reuse
+  variants share `kind: 'micro'`; `fireSecondary` branches on `kind`, never on id. Torpedo is tuned
+  as the Dreadnought answer (three 210 hits clear its 900 hull), so keep its damage above Swarm's
+  four-dart volley when retuning. The Ordnance Bay module reaches the rack only through
+  `applyUpgrades` → `drone.ordnance` → `secondaryModesFor(drone)`, which copies the modes; never
+  mutate `SECONDARY_MODES` or store tuned numbers in `dronesConfig`. Stat copy comes from
+  `secondarySummary(mode)`, not a hand-written string. Missiles reuse
   eight pooled cone meshes, `_sweepProjectile`, the smoke/explosion pools and impact decals — no
   second collision path or new light; EMP/flak are radial queries. Refill all charges on respawn and
   `resetForRun`; `selectSecondary` rejects indices the rack does not carry and clears `lockTime`.
@@ -366,10 +371,12 @@ comms context. `muteOnBlur` mutes both graphs until focus returns.
   in every build, so `DEV / DEV` also works on the deployed site. Set it to `false` to close the
   account everywhere: the credential check then rejects it and Rollup drops `DevPanel` from the
   bundle.
-- `DevPanel` (`src/components/DevPanel.jsx`) is the DEV-only test console, opened from the home
-  header/banner or the pause menu. It writes invulnerability and time scale through `devRef` (read
-  each frame, never a world rebuild), and calls `gameRef.devSkipWave()` / `gameRef.devSpawnBoss()`,
-  which delegate to `CampaignRun.skipWave()` / `spawnBossNow()`. Scrap top-up is a profile grant.
+-   `DevPanel` (`src/components/DevPanel.jsx`) is the DEV-only test console, opened from the home
+  header/banner or the pause menu. It writes invulnerability, time scale and the free camera through
+  `devRef` (read each frame, never a world rebuild), and calls `gameRef.devSkipWave()` /
+  `devSpawnBoss()` / `devTeleportBeacon()`, which delegate to `CampaignRun.skipWave()` /
+  `spawnBossNow()` and the origin pad. Level jump reuses `handleDeploy('campaign', level)`. Scrap
+  top-up is a profile grant.
   Keep these behind `devMode`; do not add gameplay branches outside the existing damage, campaign
   and time-step paths.
 - Secondary hardpoints have one definition in `src/game/secondaryWeapons.js`; `CombatManager` and
@@ -429,7 +436,8 @@ comms context. `muteOnBlur` mutes both graphs until focus returns.
   `src/game/airframes.js`. `normalizeProfile` migrates the retired `coins` key; never write it
   again.
 - Garage modules are relative multipliers in `src/game/upgrades.js`; the catalog stays the base
-  airframe and `applyUpgrades` is the only place levels become hull/damage/thrust. Never bake
+  airframe and `applyUpgrades` is the only place levels become hull/damage/thrust/secondary scales
+  (the Ordnance Bay writes `drone.ordnance`, never `drone.secondary`). Never bake
   upgraded numbers back into `dronesConfig.js` or branch on module ids outside the UI. Buying an
   upgrade or paint is a profile mutation through the pure helpers; the next run's world rebuild
   uses the effective airframe and skin. Paint is cosmetic only: never let a skin touch stats or
@@ -874,16 +882,17 @@ denied, and the offline auth-server error path.
    trigger path and there are no per-secondary upgrades. Tune Swarm/Torpedo against the Dreadnought,
    then add a secondary module ladder or alternate fire mode without growing `CombatManager` into a
    weapon framework.
-3. **DEV level jump and teleport (S).** The panel covers survivability, speed, wave/boss and Scrap;
-   add start-at-level, beacon teleport and a free-camera toggle for faster map checks.
-4. ~~**Gate the credential (S).**~~ Shipped 2026-12-14. `DEV_TOOLS_ENABLED` in `src/game/devMode.js`
-   now gates the credential check, a stored dev session and the panel; a release build ignores
-   `DEV / DEV` and the panel is tree-shaken out of `dist`. The dev build keeps working.
-5. **Responsive pass (S).** The 1440 layout is full-width; check 1920 ultrawide and 1024 tablet for
-   over-long settings rows, the Royale lobby and the garage's two-card row, then add breakpoints/tests
-   only where the screenshots show a problem.
-6. **Continue Phase 5 (M).** Code-split `three` and lazy-load the HUD before adding more content;
-   the single chunk is already ~1.47 MB (406 kB gzip).
+3. ~~**DEV level jump and teleport (S).**~~ Shipped 2026-12-14: level buttons 1–5, Go to beacon and a
+   Free camera toggle in the Mission section of `DevPanel`.
+4. ~~**Gate the credential (S).**~~ Shipped 2026-12-14, then reversed on request: `DEV_TOOLS_ENABLED`
+   in `src/game/devMode.js` is `true` in every build, so `DEV / DEV` also works on the deployed site.
+   Set it to `false` to close the account everywhere.
+5. ~~**Responsive pass (S).**~~ Shipped 2026-12-14: 1920×1080, 1280×800 and 1024×768 home, garage and
+   settings tabs had no horizontal overflow; settings bindings now use two columns at `2xl`.
+6. ~~**Continue Phase 5 (M).**~~ Shipped 2026-12-14: `three`/`postprocessing` chunks plus a lazy HUD;
+   home loads one 485 kB script (154 kB gzip). **Rule:** a module on the home graph must not import
+   three statically. `useBattleRoyale` read loot copy from `LootManager`, which pulled the renderer
+   into the entry chunk; the copy now lives in three-free `src/game/lootLabels.js`.
 
 ### Phase 5 — Performance & structure
 - [x] Collider spatial hash (2026-12-06): `utils/colliderGrid.js`, built once per map and shared by

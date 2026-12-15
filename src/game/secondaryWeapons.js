@@ -6,8 +6,9 @@
  * `id`, `kind`, `ammo`, `cooldown` and the per-mode effect fields are the
  * gameplay contract. Homing variants share `kind: 'micro'` and differ only by
  * their missile count/damage/lock time; `kind` is what the fire path branches
- * on, while `id` is the unique shop/loadout key. `title`, `tag`, `description`
- * and `summary` are display copy for the garage.
+ * on, while `id` is the unique shop/loadout key. `title`, `tag` and
+ * `description` are display copy; the stat line comes from `secondarySummary`
+ * so it always shows the tuned numbers.
  */
 export const SECONDARY_MODES = [
   {
@@ -17,14 +18,13 @@ export const SECONDARY_MODES = [
     title: 'Micro Missiles',
     tag: 'LOCK-ON',
     description: 'Homing pair that needs a short sticky lock before it will leave the rail.',
-    summary: '2 missiles · 32 dmg each · 4 m splash',
     ammo: 3,
-    cooldown: 1.3,
-    lockTime: 1.2,
+    cooldown: 1.2,
+    lockTime: 1.1,
     missiles: 2,
     speed: 135,
     turnRate: 6.0,
-    damage: 32,
+    damage: 36,
     splash: 4,
     life: 4.5,
   },
@@ -35,14 +35,13 @@ export const SECONDARY_MODES = [
     title: 'Swarm Pod',
     tag: 'MULTI-LOCK',
     description: 'Four light darts that saturate point defence; each hits softer than a Micro.',
-    summary: '4 missiles · 18 dmg each · 3 m splash',
-    ammo: 2,
-    cooldown: 2.4,
-    lockTime: 0.9,
+    ammo: 3,
+    cooldown: 2.2,
+    lockTime: 0.85,
     missiles: 4,
     speed: 145,
     turnRate: 7.5,
-    damage: 18,
+    damage: 22,
     splash: 3,
     life: 4.2,
   },
@@ -53,15 +52,14 @@ export const SECONDARY_MODES = [
     title: 'Siege Torpedo',
     tag: 'HEAVY LOCK',
     description: 'One slow, heavy warhead built to crack a Dreadnought’s plating.',
-    summary: '1 missile · 95 dmg · 7 m splash',
-    ammo: 2,
-    cooldown: 5.0,
-    lockTime: 1.6,
+    ammo: 3,
+    cooldown: 4.2,
+    lockTime: 1.4,
     missiles: 1,
-    speed: 110,
+    speed: 120,
     turnRate: 3.2,
-    damage: 95,
-    splash: 7,
+    damage: 210,
+    splash: 6.5,
     life: 5.5,
   },
   {
@@ -71,7 +69,6 @@ export const SECONDARY_MODES = [
     title: 'EMP Burst',
     tag: 'DISRUPT',
     description: 'Radial discharge that freezes hostile rotors and guns inside the bubble.',
-    summary: '30 m blast · 3 s stun · no lock',
     ammo: 2,
     cooldown: 4.5,
     radius: 30,
@@ -84,7 +81,6 @@ export const SECONDARY_MODES = [
     title: 'Flak Scatter',
     tag: 'RADIAL',
     description: 'Instant close-range burst for when a hostile has already closed the gap.',
-    summary: '26 m blast · 55 dmg · no lock',
     ammo: 2,
     cooldown: 3.0,
     radius: 26,
@@ -96,10 +92,37 @@ export const SECONDARY_BY_ID = Object.fromEntries(
   SECONDARY_MODES.map((mode) => [mode.id, mode])
 );
 
-/** The equipped airframe's rack; missing/invalid loadouts fall back to all modes. */
+/**
+ * One-line stat copy built from the live numbers, so a tuned rack can never
+ * show the catalog figure. The garage card and the loadout preview both read it.
+ */
+export function secondarySummary(mode) {
+  if (!mode) return '';
+  if (mode.kind === 'emp') return `${mode.radius} m blast · ${mode.stun} s stun · no lock`;
+  if (mode.kind === 'flak') return `${mode.radius} m blast · ${mode.damage} dmg · no lock`;
+  const splash = Math.round((mode.splash ?? 0) * 10) / 10;
+  return `${mode.missiles} missile${mode.missiles > 1 ? 's' : ''} · ${mode.damage} dmg each · ${splash} m splash`;
+}
+
+/**
+ * The equipped airframe's rack; missing/invalid loadouts fall back to all modes.
+ * `applyUpgrades` puts the Ordnance Bay scales on `drone.ordnance`, so a tuned
+ * frame resolves to its own damage and cooldown figures. The catalog objects
+ * are never mutated — each call copies the modes it changes.
+ */
 export function secondaryModesFor(drone) {
   const ids = Array.isArray(drone?.secondary) ? drone.secondary : null;
-  if (!ids?.length) return SECONDARY_MODES;
-  const modes = ids.map((id) => SECONDARY_BY_ID[id]).filter(Boolean);
-  return modes.length ? modes : SECONDARY_MODES;
+  let modes = SECONDARY_MODES;
+  if (ids?.length) {
+    const resolved = ids.map((id) => SECONDARY_BY_ID[id]).filter(Boolean);
+    if (resolved.length) modes = resolved;
+  }
+  const damageScale = drone?.ordnance?.damageScale ?? 1;
+  const cooldownScale = drone?.ordnance?.cooldownScale ?? 1;
+  if (damageScale === 1 && cooldownScale === 1) return modes;
+  return modes.map((mode) => ({
+    ...mode,
+    damage: mode.damage == null ? mode.damage : Math.round(mode.damage * damageScale),
+    cooldown: Math.round(mode.cooldown * cooldownScale * 100) / 100,
+  }));
 }

@@ -314,9 +314,9 @@ only dropped a bouncing sphere. `H` altitude hold was removed in the same pass.
   `isReloading` and the 0–1 reload progress; the HUD puts the counter beside the reticle with a
   `RELOADING` bar underneath. Respawning refills the magazine.
 - Secondary hardpoints: `SECONDARY_MODES` in `src/game/secondaryWeapons.js` (shared with the
-  garage) holds five modes — `MICRO` (3 charges, 1.2 s lock, twin 135 m/s missiles, 32 damage,
-  4 m splash), `SWARM` (2 charges, 0.9 s lock, four 18-damage darts), `TORPEDO` (2 charges, 1.6 s
-  lock, one 95-damage heavy missile, 7 m splash), `EMP` (2 charges, 30 m / 3 s stun) and `FLAK`
+  garage) holds five modes — `MICRO` (3 charges, 1.2 s lock, twin 135 m/s missiles, 36 damage,
+  4 m splash), `SWARM` (3 charges, 0.85 s lock, four 22-damage darts), `TORPEDO` (3 charges, 1.4 s
+  lock, one 210-damage heavy missile, 6.5 m splash), `EMP` (2 charges, 30 m / 3 s stun) and `FLAK`
   (2 charges, 26 m / 55 damage). Each airframe declares one rack id in `dronesConfig.secondary`;
   useWorld resolves it with `secondaryModesFor()` and passes only that mode to `CombatManager`, so
   `1` selects the frame's rack and unlisted modes are inert. Homing variants carry `kind: 'micro'` and the
@@ -996,8 +996,9 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   OP 01 is the tutorial clear at 1,500. `HUD` shows the mode, Scrap balance, live
   level/wave/remaining strip, `00:00.00` mission clock and a pause button;
   the loadout tab lists only owned airframes.
-- **Garage** (`src/game/upgrades.js`, home tab `GARAGE`): three modules per owned airframe — Plating
-  (+10 % hull/level), Weapon Core (+12 % damage/level) and Motors (+6 % max thrust/level) — five
+- **Garage** (`src/game/upgrades.js`, home tab `GARAGE`): four modules per owned airframe — Plating
+  (+10 % hull/level), Weapon Core (+12 % damage/level), Motors (+6 % max thrust/level) and Ordnance
+  Bay (+12 % secondary damage and −4 % secondary cooldown per level, floored at 0.6×) — five
   levels each on a flat Scrap ladder 480/880/1,440/2,160/3,120. Levels are stored per drone id; every
   module is relative, so no catalog numbers are duplicated. `applyUpgrades(drone, levels)` produces
   the effective airframe that `useWorld` hands to `DronePhysics` and `CombatManager`, which is why the
@@ -1005,11 +1006,13 @@ shader errors; volcanic heat-haze on/off screenshots show the lava edges warping
   fleet, price 1,200–2,200, and only replace the chassis albedo (`color: null` keeps each frame's
   factory colour). Upgrading or repainting at home changes the next launch; no world exists to
   rebuild while the menu is open. The section below the paint shop previews the equipped airframe's
-  own hardpoint, resolved with `secondaryModesFor()`: Vagrant Micro, Tempest Flak, Talon Swarm,
+  own hardpoint, resolved with `secondaryModesFor(tuned)`: Vagrant Micro, Tempest Flak, Talon Swarm,
   Ironclad Torpedo, Nightshade EMP, Archon Torpedo and Ascendant Swarm. Each
-  card shows ammo, cooldown, lock/radius and the effect summary; the heading names the frame and the
-  swap keys. Those numbers and the copy live in `src/game/secondaryWeapons.js`, which
-  `CombatManager` also imports, so the card and the trigger cannot drift.
+  card shows ammo, cooldown, lock/radius and a stat line from `secondarySummary(mode)`; the heading
+  names the frame and the swap keys. Those numbers live in `src/game/secondaryWeapons.js`, which
+  `CombatManager` also imports, so the card and the trigger cannot drift. The stat line is built
+  from the live mode, so an Ordnance Bay level shows up in the card instead of a stale catalog
+  figure.
 - **Abilities** (`src/game/AbilityManager.js`, key `F`): one effect per airframe, described entirely
   by the `ability` block in `airframes.js` — id, cooldown, duration and parameters. The manager only
   drives hooks on the physics/combat classes: `combat.playerFireRateScale` + instant reload
@@ -1114,10 +1117,11 @@ third-party identity exists.
   `scheduleProfileSync` while dev mode is active, and cloud pulls are skipped too. Logout removes the
   marker and restores the guest backup; Reset rebuilds the dev profile instead of clearing it. This
   is a front-end test bypass, not an auth feature — gate it behind a build flag before a public
-  deploy. The DEV header/banner and pause menu open `DevPanel`, which writes invulnerability and
-  time scale through `devRef` (read every frame, no world rebuild), delegates wave/boss actions to
-  `CampaignRun.skipWave()`/`spawnBossNow()` via `gameRef`, and tops up Scrap through a normal profile
-  grant. The panel is available at home and while paused; it never resumes a paused run by itself.
+  deploy. The DEV header/banner and pause menu open `DevPanel`, which writes invulnerability, time
+  scale and the free camera through `devRef` (read every frame, no world rebuild), delegates
+  wave/boss/beacon actions to `CampaignRun.skipWave()`/`spawnBossNow()` and a pad teleport via
+  `gameRef`, jumps straight to a campaign level, and tops up Scrap through a normal profile grant.
+  The panel is available at home and while paused; it never resumes a paused run by itself.
 - **UI**: `HomeScreen` has a prominent guest card (`PLAYING AS GUEST`, browser-only save warning,
   `CREATE ACCOUNT / SIGN IN`) plus a header guest pill, or the callsign + sync status + logout when
   signed in. A dev session replaces the sync chip with an amber `DEV MODE` button and shows a banner
@@ -1227,17 +1231,24 @@ more usable space instead of a centred island.
 garage resolves it with `secondaryModesFor()` instead of listing the whole catalog. The seven racks:
 Vagrant Micro, Tempest Flak, Talon Swarm, Ironclad Torpedo, Nightshade EMP, Archon Torpedo and
 Ascendant Swarm. The section is `lg:col-span-2`, renders one card, and the heading shows
-`Q to fire · 1 to swap` for that frame. Swarm (four 18-damage darts, 0.9 s lock) and Torpedo (one
-95-damage heavy missile, 1.6 s lock) share `kind: 'micro'` with Micro, so the existing missile pool
-and fire path handle all three. `HUD` receives the resolved count/index and shows a dynamic key
+`Q to fire · 1 to swap` for that frame, and the card reads the tuned frame, so the Ordnance Bay
+scales show in its ammo/cooldown/damage line. Swarm (four 22-damage darts, 0.85 s lock) and Torpedo
+(one 210-damage heavy missile, 1.4 s lock) share `kind: 'micro'` with Micro, so the existing missile
+pool and fire path handle all three. Torpedo is the Dreadnought answer: three 210 hits clear the
+900-hull boss with the primary weapon helping, and the old 95-damage figure left it too slow. `HUD` receives the resolved count/index and shows a dynamic key
 hint (`1`) plus the current mode's lock bar.
 
 **DEV tools.** `DevPanel` is reachable from the home header/banner and the pause menu. It toggles
 invulnerability (all four player damage paths are guarded), sets simulation speed to 0.5×/1×/2×,
-skips the current wave, summons a Dreadnought, and tops the wallet back up. Invulnerability and time
-scale go through `devRef`, which `useFlightLoop` reads every frame; wave/boss actions go through
-`gameRef` into `CampaignRun.skipWave()`/`spawnBossNow()`, so no parallel campaign state exists. The
-panel is menu/pause-only; it does not mount or resume a world.
+skips the current wave, summons a Dreadnought, and tops the wallet back up. Invulnerability, time
+scale and the free camera go through `devRef`, which `useFlightLoop` reads every frame; wave, boss
+and beacon actions go through `gameRef` into `CampaignRun.skipWave()`/`spawnBossNow()` and a pad
+teleport, so no parallel campaign state exists. The **Mission** section adds `1`–`5` level buttons
+(they call `handleDeploy('campaign', level)`, so the new run id remounts the session and no wave,
+timer or manager survives), **Go to beacon** (drops the airframe on the origin pad at ground + 3 m,
+refused with `BEACON IS NOT ARMED YET` until `CampaignRun.armed`) and **Free camera** (a slow
+detached orbit around the live airframe, framed by `placeSpectatorCamera` so it still clears
+terrain). The panel is menu/pause-only; it does not mount or resume a world.
 
 Verified 2026-12-06 in muted headless Chrome at 1440×900 with the server stopped: DEV / DEV produced
 `999,999,999` Scrap, all owned airframes, 5 skins, 10 arenas at 5/5, all modules at 5 and 14 awards;
@@ -2218,19 +2229,25 @@ bigger than "juice" and several items depend on Phase 2's projectile resolution 
 
 ### Next steps after the menu pass
 
-1. **Secondary tuning and upgrades (M).** The racks are real, but all five modes share one fire path
-   and there are no secondary upgrades. Tune Swarm/Torpedo against the Dreadnought, then add a
-   secondary module ladder or alternate fire mode without turning `CombatManager` into a weapon
-   framework.
-2. **DEV level jump and teleport (S).** The panel covers survivability, speed, wave/boss and coins;
-   add start-at-level, beacon teleport and a free-camera toggle to make map and boss checks faster.
+1. ~~**Secondary tuning and upgrades (M).**~~ Shipped 2026-12-14: Torpedo is now 3 charges at
+   210 damage / 4.2 s cooldown / 1.4 s lock, Swarm 3 charges of four 22-damage darts, Micro 36
+   damage at 1.2 s; the Ordnance Bay module adds +12 % secondary damage and −4 % cooldown per
+   level through `drone.ordnance` and `secondaryModesFor(drone)`. The fire path did not change.
+2. ~~**DEV level jump and teleport (S).**~~ Shipped 2026-12-14: level buttons 1–5, Go to beacon and
+   a Free camera toggle in `DevPanel`'s Mission section. Verified in a live level-5 run: the jump
+   started at `LEVEL 5 · WAVE 1/3`, spawn boss wrote `DREADNOUGHT INBOUND`, the beacon drop answered
+   `BEACON IS NOT ARMED YET` before extraction, and the free camera framed the drone from outside.
 3. ~~**Gate DEV in production (S).**~~ Shipped 2026-12-14: `DEV_TOOLS_ENABLED` is the single gate.
    ~~**Race ghost visibility (S).**~~ Shipped 2026-12-14: brighter replay hull, a ring marker above
    it and a `GHOST n m` HUD chip.
-4. **Responsive audit (S).** Check 1920 ultrawide and 1024 tablet: long settings rows and the
-   garage's two-card row are the likely pressure points.
-5. **Begin Phase 5 (M).** Code-split `three` and lazy-load the HUD; the single chunk is ~1.47 MB
-   (406 kB gzip).
+4. ~~**Responsive audit (S).**~~ Shipped 2026-12-14: measured 1920×1080, 1280×800 and 1024×768 home,
+   garage and settings tabs; no horizontal overflow anywhere. The one fix was the settings bindings,
+   which now split into two columns at `2xl` so a row no longer spans the full 1920 px.
+5. ~~**Begin Phase 5 (M).**~~ Shipped 2026-12-14: `three` and `postprocessing` get their own chunks
+   and the HUD is lazy. `LootManager`'s copy helpers moved to the three-free `game/lootLabels.js`,
+   which was the last static import of the renderer on the home screen. Home now loads one 485 kB
+   script (154 kB gzip) instead of 868 kB; a session adds `GameSession` 547 kB, `three` 825 kB,
+   `postfx` 69 kB and `HUD` 60 kB.
 
 ### Phase 5 — Performance, lifecycle, maintainability (M)
 

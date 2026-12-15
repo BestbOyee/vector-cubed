@@ -28,4 +28,19 @@ export default defineConfig({
   preview: {
     proxy: API_PROXY,
   },
+  build: {
+    rollupOptions: {
+      output: {
+        // three and its post-processing pass are the same 900 kB for every
+        // build, so they get their own hashed chunks: the browser keeps them
+        // cached when only game code changes, and the session chunk shrinks.
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('/node_modules/three/')) return 'three';
+          if (id.includes('/node_modules/postprocessing/')) return 'postfx';
+          return undefined;
+        },
+      },
+    },
+  },
 });

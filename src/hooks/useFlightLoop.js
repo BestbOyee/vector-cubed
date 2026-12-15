@@ -494,6 +494,17 @@ export function useFlightLoop({
           devSpawnBoss() {
             return campaignRun ? campaignRun.spawnBossNow() : false;
           },
+          // Drop the airframe on the extraction pad at the origin. Only after
+          // the beacon is armed, so the teleport always lands in the phase the
+          // pad can actually complete.
+          devTeleportBeacon() {
+            if (!campaignRun?.armed) return false;
+            const padY = groundGetHeightAt ? groundGetHeightAt(0, 0) + 3 : 3;
+            physics.position.set(0, padY, 0);
+            physics.velocity.set(0, 0, 0);
+            physics.rotation.set(0, physics.rotation.y, 0);
+            return true;
+          },
         };
 
         // The run spec is created before GameSession mounts; starting here means
@@ -1136,6 +1147,16 @@ export function useFlightLoop({
                         // packets to render rate, and the camera then sits on
                         // the same hull the player is watching instead of
                         // stepping a few metres ahead of it every packet.
+                        // DEV free camera: a slow orbit around the live
+                        // airframe, read from `devRef` each frame. It borrows
+                        // the spectator framing so the lens still clears
+                        // terrain, and it never touches flight controls.
+                        if (devRef?.current?.freeCamera) {
+                          placeSpectatorCamera(camera, physics.position, elapsed * 0.28, groundGetHeightAt);
+                          cameraVelocity.set(0, 0, 0);
+                          currentBank = 0;
+                        }
+
                         if (isBattleRoyale && combatManager.isPlayerDead) {
                           const alive = (brClient?.remotePlayers ?? []).filter((pilot) => pilot.alive);
                           let survivor = alive.find((pilot) => pilot.id === spectatorId);

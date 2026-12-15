@@ -45,7 +45,7 @@ import {
 } from '../game/campaignTimeline';
 import { getAirframeBars } from '../config/dronesConfig';
 import { SCRAP_EARN, airframeUnlockLabel, airframeUnlocked } from '../game/airframes';
-import { secondaryModesFor } from '../game/secondaryWeapons';
+import { secondaryModesFor, secondarySummary } from '../game/secondaryWeapons';
 import { offerPerks } from '../game/perks';
 import { BINDING_ACTIONS, DEFAULT_BINDINGS, formatBinding } from '../game/settings';
 import {
@@ -80,7 +80,7 @@ const SETTINGS_SECTIONS = [
 
 const BINDING_GROUPS = ['Flight', 'Combat', 'Systems'];
 
-const MODULE_ICONS = { plating: Shield, weapons: Crosshair, motors: Gauge };
+const MODULE_ICONS = { plating: Shield, weapons: Crosshair, motors: Gauge, ordnance: Rocket };
 const SECONDARY_ICONS = { micro: Crosshair, swarm: Crosshair, torpedo: Rocket, emp: Zap, flak: Skull };
 
 const SYNC_COPY = {
@@ -979,11 +979,17 @@ export default function HomeScreen({
 
         {tab === 'GARAGE' && (() => {
           const garageDrone = drones.find((drone) => drone.id === equipped) ?? drones[0];
-          const garageSecondaryModes = secondaryModesFor(garageDrone);
           const levels = profile.upgrades?.[garageDrone.id] || {};
           const tuned = applyUpgrades(garageDrone, levels);
-          const statValue = (frame, stat) =>
-            stat === 'hull' ? frame.hull : stat === 'damage' ? frame.weapon.damage : frame.maxThrust;
+          // Read the rack from the tuned frame, so the card shows the Ordnance
+          // Bay figures the trigger will actually use.
+          const garageSecondaryModes = secondaryModesFor(tuned);
+          const statValue = (frame, stat) => {
+            if (stat === 'hull') return frame.hull;
+            if (stat === 'damage') return frame.weapon.damage;
+            if (stat === 'secondary') return `${Math.round((frame.ordnance?.damageScale ?? 1) * 100)}%`;
+            return frame.maxThrust;
+          };
 
           return (
             <div className="mt-5 grid gap-4 lg:grid-cols-[1.15fr_1fr]">
@@ -1204,7 +1210,7 @@ export default function HomeScreen({
                           ))}
                         </div>
                         <div className="mt-1.5 font-mono text-[8px] uppercase tracking-[0.1em] text-slate-500">
-                          {mode.summary}
+                          {secondarySummary(mode)}
                         </div>
                       </article>
                     );
@@ -1338,8 +1344,11 @@ export default function HomeScreen({
                   </SettingsSection>
 
                   <SettingsSection title="Keyboard Bindings" subtitle="Click a key, then press the replacement">
+                    {/* Two columns on an ultrawide screen, so each row does not
+                        stretch the full 1920 px between label and key. */}
+                    <div className="grid gap-x-10 2xl:grid-cols-2">
                     {BINDING_GROUPS.map((group) => (
-                      <div key={group} className="border-b border-slate-800/70 py-2 last:border-b-0">
+                      <div key={group} className="break-inside-avoid border-b border-slate-800/70 py-2">
                         <div className="mb-1 font-mono text-[8px] font-black uppercase tracking-[0.18em] text-slate-600">
                           {group}
                         </div>
@@ -1361,6 +1370,7 @@ export default function HomeScreen({
                         ))}
                       </div>
                     ))}
+                    </div>
                     <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                       <button
                         type="button"

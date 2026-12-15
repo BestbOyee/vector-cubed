@@ -19,6 +19,7 @@ import {
 } from '../game/profile';
 import { applyUpgrades, equippedSkin } from '../game/upgrades';
 import { applyPerk } from '../game/perks';
+import { LEVELS_PER_MAP } from '../game/CampaignRun';
 import { isMapUnlocked, mapUnlockRequirement } from '../game/campaignTimeline';
 import {
   createDevProfile,
@@ -146,8 +147,15 @@ export function useGameShell() {
   const [devOpen, setDevOpen] = useState(false);
   const [devInvulnerable, setDevInvulnerable] = useState(false);
   const [devTimeScale, setDevTimeScale] = useState(1);
-  const devRef = useRef({ invulnerable: false, timeScale: 1 });
-  devRef.current = { invulnerable: devInvulnerable, timeScale: devTimeScale };
+  // A detached orbit view around the live airframe, for reading a map or a
+  // boss without flying. Read from `devRef` every frame like the other tools.
+  const [devFreeCamera, setDevFreeCamera] = useState(false);
+  const devRef = useRef({ invulnerable: false, timeScale: 1, freeCamera: false });
+  devRef.current = {
+    invulnerable: devInvulnerable,
+    timeScale: devTimeScale,
+    freeCamera: devFreeCamera,
+  };
 
   // Account state is a thin mirror of the token in `services/auth`; the save
   // itself remains the local profile object so the game boots as a guest even
@@ -400,6 +408,7 @@ export function useGameShell() {
     setDevOpen(false);
     setDevInvulnerable(false);
     setDevTimeScale(1);
+    setDevFreeCamera(false);
     setAuthChoice(false);
     setAuthOpen(false);
     pendingAuthRef.current = null;
@@ -438,6 +447,19 @@ export function useGameShell() {
     }
     const spawned = gameRef.current?.devSpawnBoss?.();
     setToast(spawned ? 'DEV: Dreadnought inbound' : 'DEV: no active run');
+  };
+  const handleDevTeleport = () => {
+    if (!devMode) return;
+    if (appStateRef.current !== APP_STATES.PLAYING && appStateRef.current !== APP_STATES.PAUSED) {
+      setToast('DEV: start a mission first');
+      return;
+    }
+    const moved = gameRef.current?.devTeleportBeacon?.();
+    setToast(moved ? 'DEV: dropped on the pad' : 'DEV: beacon is not armed yet');
+  };
+  const handleDevToggleFreeCamera = () => {
+    if (!devMode) return;
+    setDevFreeCamera((value) => !value);
   };
 
   const handleAuthOpen = () => {
@@ -626,6 +648,19 @@ export function useGameShell() {
       ability: null,
     }));
     transitionAppState(APP_STATES.PLAYING);
+  };
+
+  /**
+   * DEV tools: launch a campaign level directly, from the menu or over a live
+   * run. The new run id remounts GameSession, so no wave, timer or manager
+   * survives the jump.
+   */
+  const handleDevLevelJump = (level) => {
+    if (!devMode) return;
+    const next = Math.min(LEVELS_PER_MAP, Math.max(1, Math.round(Number(level) || 1)));
+    setDevOpen(false);
+    handleDeploy('campaign', next);
+    setToast(`DEV: campaign level ${next}`);
   };
 
   /**
@@ -955,6 +990,7 @@ export function useGameShell() {
     devOpen,
     devInvulnerable,
     devTimeScale,
+    devFreeCamera,
     devRef,
     handleDevOpen,
     handleDevClose,
@@ -963,6 +999,9 @@ export function useGameShell() {
     handleDevTopUp,
     handleDevSkipWave,
     handleDevSpawnBoss,
+    handleDevTeleport,
+    handleDevToggleFreeCamera,
+    handleDevLevelJump,
     syncStatus,
     guestHasProgress: hasLocalProgress(profile),
     authOpen,

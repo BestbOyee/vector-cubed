@@ -1,5 +1,7 @@
-import React, { useEffect, useMemo } from 'react';
-import HUD from './HUD';
+import React, { Suspense, lazy, useEffect, useMemo } from 'react';
+// The HUD is a separate request: it is icon-heavy and only needed once a
+// session exists, so it must not weigh down the world chunk.
+const HUD = lazy(() => import('./HUD'));
 import PauseMenu from './PauseMenu';
 import { useWorld } from '../hooks/useWorld';
 import { useFlightLoop } from '../hooks/useFlightLoop';
@@ -84,20 +86,22 @@ export default function GameSession({ shell, run }) {
   return (
     <>
       <div ref={shell.containerRef} className="absolute inset-0" />
-      <HUD
-        settings={shell.settings}
-        telemetry={shell.telemetry}
-        combatState={shell.combatState}
-        selectedMap={shell.selectedMap}
-        cameraMode={shell.cameraMode}
-        visionMode={shell.visionMode}
-        campaign={shell.campaignState}
-        mode={shell.mode}
-        scrap={shell.profile.scrap}
-        radio={radio}
-        battleRoyale={shell.battleRoyale}
-        onPause={shell.handlePause}
-      />
+      <Suspense fallback={null}>
+        <HUD
+          settings={shell.settings}
+          telemetry={shell.telemetry}
+          combatState={shell.combatState}
+          selectedMap={shell.selectedMap}
+          cameraMode={shell.cameraMode}
+          visionMode={shell.visionMode}
+          campaign={shell.campaignState}
+          mode={shell.mode}
+          scrap={shell.profile.scrap}
+          radio={radio}
+          battleRoyale={shell.battleRoyale}
+          onPause={shell.handlePause}
+        />
+      </Suspense>
       {shell.appState === 'PAUSED' && (
         <PauseMenu
           mapName={shell.selectedMap.name}
