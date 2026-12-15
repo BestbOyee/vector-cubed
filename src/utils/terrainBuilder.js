@@ -34,10 +34,10 @@ export function buildTerrain({
   material,
   slopeColors = null,
   carve = null, // optional (x, z, baseHeight) => finalHeight, for canyons/trenches/valleys
-  outerExtent = 1100, // metres of outer ground built past the play square
+  outerExtent = 950, // metres of outer ground built past the play square
   rimStart = null, // radius where the outer rim starts to rise (default: edge + 24 m)
-  rimWidth = 380, // metres for the rim to reach full height
-  rimHeight = 210, // tallest noise peak of the enclosing rim, in metres
+  rimWidth = 360, // metres for the rim to reach full height
+  rimHeight = 200, // tallest noise peak of the enclosing rim, in metres
 } = {}) {
   const noise2D = createNoise2D(seed);
   const halfW = width / 2;
@@ -46,26 +46,37 @@ export function buildTerrain({
   const rimFrom = rimStart ?? half + 24;
 
   // The rim turns the map edge into a ring of mountains. It starts just
-  // outside the play radius, so the arena reads as a valley and the straight
-  // cut of the old square heightfield is never on the horizon. Only the mesh
-  // gets the lift: getHeightAt stays the gameplay ground inside the wall.
+  // outside the play square, so the arena reads as a valley and the straight
+  // cut of the old square heightfield is never on the horizon. The square
+  // fade keeps the play square itself untouched: scattered props sit at
+  // getHeightAt and must never be buried by the lift. Only the mesh gets the
+  // lift, and getHeightAt stays the gameplay ground inside the wall.
   function rimLift(x, z) {
+    if (outerExtent <= 0) return 0;
+    const edge = Math.max(Math.abs(x), Math.abs(z));
+    if (edge <= half) return 0;
     const r = Math.hypot(x, z);
-    if (outerExtent <= 0 || r <= rimFrom) return 0;
+    if (r <= rimFrom) return 0;
     const u = Math.min(1, (r - rimFrom) / rimWidth);
     const rise = u * u * (3 - 2 * u);
+    const fade = Math.min(1, (edge - half) / 70);
+    const squareFade = fade * fade * (3 - 2 * fade);
     const larger = noise2D(x * 0.0032 + 31, z * 0.0032 + 17);
     const mid = noise2D(x * 0.0075 - 11, z * 0.0075 + 43);
-    const crag = noise2D(x * 0.021 + 5, z * 0.021 - 7);
-    const shape = 0.28 + 0.72 * (0.5 + 0.5 * larger);
-    const detail = 1 + 0.32 * mid;
+    const ridgeN = noise2D(x * 0.011 + 5, z * 0.011 - 7);
+    const ridge = 1 - Math.abs(ridgeN);
+    const shape = 0.24 + 0.76 * (0.5 + 0.5 * larger);
+    const detail = 0.68 + 0.32 * ridge;
     // Keep ridges growing farther out so high flight still meets a skyline.
-    const beyond = 1 + 0.45 * Math.min(1, Math.max(0, (r - rimFrom - rimWidth) / 650));
-    return rise * beyond * (rimHeight * shape * detail + 9 * crag);
+    const beyond = 1 + 0.4 * Math.min(1, Math.max(0, (r - rimFrom - rimWidth) / 550));
+    return squareFade * rise * beyond * (rimHeight * shape * (detail + 0.18 * mid));
   }
 
-  const xs = buildAxis(halfW, segments, outerExtent, 10);
-  const zs = buildAxis(halfD, segments, outerExtent, 10);
+  // The rim is sampled by 36 rows per side out to outerExtent: 10–35 m near the
+  // play edge and 45–55 m out at the far hills, so the crests stay crisp and do
+  // not alias when the camera swings around.
+  const xs = buildAxis(halfW, segments, outerExtent, 36);
+  const zs = buildAxis(halfD, segments, outerExtent, 36);
   const nx = xs.length;
   const nz = zs.length;
   const positions = new Float32Array(nx * nz * 3);

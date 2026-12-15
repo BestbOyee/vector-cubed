@@ -456,11 +456,13 @@ The contract comment matches the code and documents the optional third `getHeigh
 
 `buildTerrain` builds a single indexed heightfield grid from seeded fbm, applies an optional `carve`
 callback, computes normals, then optional per-vertex slope/depth colors. The dense play square
-(±400 m) is surrounded by coarser ground rows (`outerExtent = 1100`) that carry the same
-noise/carve heights, so there is no visible seam at the old 800 m edge. Outside `rimStart`
-(edge + 24 m) a noise-shaped mountain rim (`rimWidth = 380`, `rimHeight = 210`, growing 45 %
-further out) rises above the play radius, so the arena reads as a valley ringed by peaks and the
-straight cut of the square never sits on the horizon. Only the mesh is raised: `getHeightAt` stays
+(±400 m) is surrounded by 36 finer ground rows per side (`outerExtent = 950`, quadratic spacing
+10–35 m near the play edge and 45–55 m at the far hills) that carry the same noise/carve heights,
+so there is no visible seam at the old 800 m edge. Outside `rimStart` (radius edge + 24 m) a
+ridged-noise mountain rim (`rimWidth = 360`, `rimHeight = 200`, growing 40 % further out) rises
+above the play radius, so the arena reads as a valley ringed by peaks and the straight cut of the
+square never sits on the horizon. A 70 m square-edge fade keeps the lift strictly outside the play
+square, so scattered props are never buried by it. Only the mesh is raised: `getHeightAt` stays
 the gameplay ground inside the invisible wall, so collisions, spawns and camera feel are unchanged.
 `getHeightAt` re-samples the same noise analytically (so it matches far better than raycasting the
 mesh).
