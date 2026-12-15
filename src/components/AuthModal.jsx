@@ -11,6 +11,7 @@ import {
   UserRound,
   X,
 } from 'lucide-react';
+import { isDevCredentials } from '../game/devMode';
 
 const ERROR_COPY = {
   CALLSIGN_TAKEN: 'CALLSIGN ALREADY REGISTERED',
@@ -63,8 +64,9 @@ export default function AuthModal({
   const submit = async (action) => {
     const pilot = callsign.trim();
     // The local DEV account is intentionally exempt from the normal password
-    // length rule; it never reaches the auth server.
-    const devLogin = pilot.toUpperCase() === 'DEV' && password === 'DEV';
+    // length rule; it never reaches the auth server. It is also only valid in
+    // a development build, so this is false in a release bundle.
+    const devLogin = isDevCredentials(pilot, password);
     if (pilot.length < 3 || pilot.length > 16) {
       setError('INVALID_CALLSIGN');
       return;

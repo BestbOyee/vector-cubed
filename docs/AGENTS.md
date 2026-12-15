@@ -362,7 +362,10 @@ comms context. `muteOnBlur` mutes both graphs until focus returns.
   schedules a cloud PUT; logout removes the marker and restores the guest backup saved when DEV was
   opened. `createDevProfile` in `src/game/devMode.js` is the only place that seeds test content
   (999,999,999 Scrap, seven airframes, all modules at 5, five paints, all ten arenas at 5/5 and every
-  award). Never create a server user/token for it, and gate the credential before a public deploy.
+  award). Never create a server user/token for it. The credential, a stored dev session and the
+  `DevPanel` all read one flag, `DEV_TOOLS_ENABLED` in `src/game/devMode.js`: it is
+  `import.meta.env.DEV` or `VITE_DEV_TOOLS=true`, so a release bundle ignores `DEV / DEV` and the
+  panel is tree-shaken out. A dev build still accepts it (`npm run dev`, or a build with the flag).
 - `DevPanel` (`src/components/DevPanel.jsx`) is the DEV-only test console, opened from the home
   header/banner or the pause menu. It writes invulnerability and time scale through `devRef` (read
   each frame, never a world rebuild), and calls `gameRef.devSkipWave()` / `gameRef.devSpawnBoss()`,
@@ -873,9 +876,9 @@ denied, and the offline auth-server error path.
    weapon framework.
 3. **DEV level jump and teleport (S).** The panel covers survivability, speed, wave/boss and Scrap;
    add start-at-level, beacon teleport and a free-camera toggle for faster map checks.
-4. **Gate the credential (S).** Before any public build, wrap the `DEV` branch, home banner and
-   `DevPanel` in `import.meta.env.DEV` (or a Vite flag) so a production bundle cannot be unlocked
-   with a known password.
+4. ~~**Gate the credential (S).**~~ Shipped 2026-12-14. `DEV_TOOLS_ENABLED` in `src/game/devMode.js`
+   now gates the credential check, a stored dev session and the panel; a release build ignores
+   `DEV / DEV` and the panel is tree-shaken out of `dist`. The dev build keeps working.
 5. **Responsive pass (S).** The 1440 layout is full-width; check 1920 ultrawide and 1024 tablet for
    over-long settings rows, the Royale lobby and the garage's two-card row, then add breakpoints/tests
    only where the screenshots show a problem.

@@ -1208,6 +1208,14 @@ The profile saver is `if (authUser && !devMode) scheduleProfileSync(profile)`, s
 cloud request. The session is intentionally local to one browser; there is no server row, JWT or
 cross-device sync.
 
+**Release gate (2026-12-14).** `DEV_TOOLS_ENABLED` is `import.meta.env.DEV || VITE_DEV_TOOLS === 'true'`.
+`isDevCredentials` and `isDevSession` return false when it is off, `AuthModal` uses the same helper for
+its password-length exemption, and `App.jsx` renders the panel only behind the flag. In a production
+build the constant folds to `false`, the panel branch goes away and Rollup drops `DevPanel` from the
+bundle (the `DEV / DEV` string is no longer in `dist/assets/index-*.js`). Verified in `vite preview`:
+`DEV / DEV` is rejected by the ordinary six-character rule, no dev session marker is written and the
+wallet stays at 0; the same credentials still open the panel on `npm run dev`.
+
 **Full-width home.** The menu root is a full-viewport scroll container; the content wrapper is
 `mx-auto flex min-h-full w-full flex-col px-4 py-4 sm:px-6 lg:px-8 lg:py-6` with no `max-w-5xl`.
 At 1440×900 the content measured the full 1440 px and the old cap was absent. The deploy grid keeps
@@ -2216,8 +2224,7 @@ bigger than "juice" and several items depend on Phase 2's projectile resolution 
    framework.
 2. **DEV level jump and teleport (S).** The panel covers survivability, speed, wave/boss and coins;
    add start-at-level, beacon teleport and a free-camera toggle to make map and boss checks faster.
-3. **Gate DEV in production (S).** Wrap the credential branch, home banner and `DevPanel` in
-   `import.meta.env.DEV` or an explicit Vite flag before any public build.
+3. ~~**Gate DEV in production (S).**~~ Shipped 2026-12-14: `DEV_TOOLS_ENABLED` is the single gate.
 4. **Responsive audit (S).** Check 1920 ultrawide and 1024 tablet: long settings rows and the
    garage's two-card row are the likely pressure points.
 5. **Begin Phase 5 (M).** Code-split `three` and lazy-load the HUD; the single chunk is ~1.47 MB

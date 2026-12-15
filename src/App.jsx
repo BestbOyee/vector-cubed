@@ -7,6 +7,7 @@ import BattleRoyaleResultScreen from './components/BattleRoyaleResultScreen';
 import AuthModal from './components/AuthModal';
 import DevPanel from './components/DevPanel';
 import { APP_STATES, useGameShell } from './hooks/useGameShell';
+import { DEV_TOOLS_ENABLED } from './game/devMode';
 import { useMenuMusic } from './hooks/useMenuMusic';
 
 // The world — three.js, all ten map modules and the flight loop — is only
@@ -90,7 +91,7 @@ export default function App() {
         guestProgress={shell.guestHasProgress}
       />
 
-      {shell.devMode && (
+      {DEV_TOOLS_ENABLED && shell.devMode && (
         <DevPanel
           open={shell.devOpen}
           onClose={shell.handleDevClose}

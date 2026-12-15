@@ -18,11 +18,25 @@ import { MAX_UPGRADE_LEVEL, SKINS, UPGRADE_MODULES } from './upgrades';
 const DEV_SESSION_KEY = 'drone-combat-dev-v1';
 export const DEV_SCRAP = 999_999_999;
 
+/**
+ * Dev tools exist only in a development build (`npm run dev`) or in a build
+ * that asks for them with `VITE_DEV_TOOLS=true`. A production bundle ignores
+ * the DEV account, so the known `DEV / DEV` password cannot unlock it. Every
+ * entry point — the credential check, a stored dev session and the panel —
+ * reads this one flag.
+ */
+export const DEV_TOOLS_ENABLED =
+  import.meta.env.DEV || import.meta.env.VITE_DEV_TOOLS === 'true';
+
 export function isDevCredentials(username, password) {
+  if (!DEV_TOOLS_ENABLED) return false;
   return String(username ?? '').trim().toUpperCase() === 'DEV' && password === 'DEV';
 }
 
 export function isDevSession() {
+  // A marker written by a dev build must not open the tools in a release
+  // build; the flag, not the marker, decides.
+  if (!DEV_TOOLS_ENABLED) return false;
   try {
     return window.localStorage.getItem(DEV_SESSION_KEY) === '1';
   } catch {
