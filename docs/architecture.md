@@ -461,9 +461,12 @@ callback, computes normals, then optional per-vertex slope/depth colors. The den
 so there is no visible seam at the old 800 m edge. Outside `rimStart` (radius edge + 24 m) a
 ridged-noise mountain rim (`rimWidth = 360`, `rimHeight = 200`, growing 40 % further out) rises
 above the play radius, so the arena reads as a valley ringed by peaks and the straight cut of the
-square never sits on the horizon. A 70 m square-edge fade keeps the lift strictly outside the play
-square, so scattered props are never buried by it. Only the mesh is raised: `getHeightAt` stays
-the gameplay ground inside the invisible wall, so collisions, spawns and camera feel are unchanged.
+square never sits on the horizon. The rim starts on a circle (constant distance from the wall in
+every direction) so turning never swings into a corner gap where fog would swallow the peaks; a
+square-edge fade was tried and removed for that reason. The lift can cover the far square corners
+outside the circular wall, where any scattered prop is partly buried by the slope. Only the mesh
+is raised: `getHeightAt` stays the gameplay ground inside the invisible wall, so collisions,
+spawns and camera feel are unchanged.
 `getHeightAt` re-samples the same noise analytically (so it matches far better than raycasting the
 mesh).
 `scatterOnTerrain` does rejection sampling with exclusion zones, optional density noise, and height

@@ -45,22 +45,19 @@ export function buildTerrain({
   const half = Math.max(halfW, halfD);
   const rimFrom = rimStart ?? half + 24;
 
-  // The rim turns the map edge into a ring of mountains. It starts just
-  // outside the play square, so the arena reads as a valley and the straight
-  // cut of the old square heightfield is never on the horizon. The square
-  // fade keeps the play square itself untouched: scattered props sit at
-  // getHeightAt and must never be buried by the lift. Only the mesh gets the
-  // lift, and getHeightAt stays the gameplay ground inside the wall.
+  // The rim turns the map edge into a ring of mountains. It starts on a circle
+  // just outside the play radius, the same distance from the wall in every
+  // direction, so turning never swings into a gap where the rim sits farther
+  // out and fog swallows it. Only the mesh gets the lift: getHeightAt stays the
+  // gameplay ground inside the wall. The lift may cover the far corners of the
+  // play square, which are outside the circular wall and unreachable; any prop
+  // scattered there sits at getHeightAt and is partly covered by the slope.
   function rimLift(x, z) {
     if (outerExtent <= 0) return 0;
-    const edge = Math.max(Math.abs(x), Math.abs(z));
-    if (edge <= half) return 0;
     const r = Math.hypot(x, z);
     if (r <= rimFrom) return 0;
     const u = Math.min(1, (r - rimFrom) / rimWidth);
     const rise = u * u * (3 - 2 * u);
-    const fade = Math.min(1, (edge - half) / 70);
-    const squareFade = fade * fade * (3 - 2 * fade);
     const larger = noise2D(x * 0.0032 + 31, z * 0.0032 + 17);
     const mid = noise2D(x * 0.0075 - 11, z * 0.0075 + 43);
     const ridgeN = noise2D(x * 0.011 + 5, z * 0.011 - 7);
@@ -69,7 +66,7 @@ export function buildTerrain({
     const detail = 0.68 + 0.32 * ridge;
     // Keep ridges growing farther out so high flight still meets a skyline.
     const beyond = 1 + 0.4 * Math.min(1, Math.max(0, (r - rimFrom - rimWidth) / 550));
-    return squareFade * rise * beyond * (rimHeight * shape * (detail + 0.18 * mid));
+    return rise * beyond * (rimHeight * shape * (detail + 0.18 * mid));
   }
 
   // The rim is sampled by 36 rows per side out to outerExtent: 10–35 m near the

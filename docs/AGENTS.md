@@ -82,9 +82,11 @@ Non-negotiable details:
   camera far 1000. `buildTerrain` extends every heightfield past the play square with 36 finer
   outer rows per side and a ridged-noise mountain rim (`outerExtent`, `rimStart`, `rimWidth`,
   `rimHeight`), so the map edge is a skyline, not a straight cut. Keep the rim mesh fine enough
-  (10–55 m rows) or crests alias and appear to warp as the camera turns. A square-edge fade keeps
-  the lift outside the play square so props never sink into it. The rim is visual only: `getHeightAt`
-  remains the gameplay ground, because the invisible wall at `arenaRadius` stops flight before it.
+  (10–55 m rows) or crests alias and appear to warp as the camera turns. Keep the rim start on a
+  circle: a square-edge fade leaves the corners farther out, and fog hides the peaks there, so the
+  mountains seem to vanish when the pilot turns toward a diagonal. The rim is visual only:
+  `getHeightAt` remains the gameplay ground, because the invisible wall at `arenaRadius` stops
+  flight before it.
 - Anything that maps world space to HUD space must take the active map's extent, not a hardcoded
   half-extent.
 - Orbital uses a 390 m octagonal deck with a 360 m play radius; its `gravityScale` is the documented
