@@ -79,7 +79,10 @@ Non-negotiable details:
 ### 2.2 World scale
 
 - Map modules: `ARENA_SIZE = 800`, play radius from `module.arenaRadius` (390 default, 360 orbital),
-  camera far 1000.
+  camera far 1000. `buildTerrain` extends every heightfield past the play square with a coarse
+  outer skirt and a noise-shaped mountain rim (`outerExtent`, `rimStart`, `rimWidth`, `rimHeight`),
+  so the map edge is a skyline, not a straight cut. The rim is visual only: `getHeightAt` remains
+  the gameplay ground, because the invisible wall at `arenaRadius` stops flight before the rim.
 - Anything that maps world space to HUD space must take the active map's extent, not a hardcoded
   half-extent.
 - Orbital uses a 390 m octagonal deck with a 360 m play radius; its `gravityScale` is the documented

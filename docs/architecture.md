@@ -132,7 +132,7 @@ Plus an ~83 kB stylesheet (13.5 kB gzip; the exact size moves with what Tailwind
 │   │   ├── EnvironmentManager.js# turrets, biome traps, updraft zones, bounty
 │   └── utils/
 │       ├── noise.js             # seeded 2D simplex + fbm + sampleHeight
-│       ├── terrainBuilder.js    # buildTerrain (PlaneGeometry heightfield) + scatterOnTerrain
+│       ├── terrainBuilder.js    # buildTerrain (heightfield grid + mountain rim) + scatterOnTerrain
 │       ├── terrainMaterial.js   # 397 lines: PBR material + slope splat/macro/strata/cloud-shadow/triplanar shader
 │       ├── proceduralTextures.js# canvas albedo/normal/roughness generators
 │       ├── rockVariants.js      # noise-displaced icosahedron geometry variants
@@ -454,9 +454,16 @@ The contract comment matches the code and documents the optional third `getHeigh
 
 ### 4.5 Terrain toolkit — `src/utils/`
 
-`buildTerrain` builds a `PlaneGeometry` heightfield from seeded fbm, applies an optional `carve`
-callback, computes normals, then optional per-vertex slope/depth colors. `getHeightAt` re-samples
-the same noise analytically (so it matches far better than raycasting the mesh).
+`buildTerrain` builds a single indexed heightfield grid from seeded fbm, applies an optional `carve`
+callback, computes normals, then optional per-vertex slope/depth colors. The dense play square
+(±400 m) is surrounded by coarser ground rows (`outerExtent = 1100`) that carry the same
+noise/carve heights, so there is no visible seam at the old 800 m edge. Outside `rimStart`
+(edge + 24 m) a noise-shaped mountain rim (`rimWidth = 380`, `rimHeight = 210`, growing 45 %
+further out) rises above the play radius, so the arena reads as a valley ringed by peaks and the
+straight cut of the square never sits on the horizon. Only the mesh is raised: `getHeightAt` stays
+the gameplay ground inside the invisible wall, so collisions, spawns and camera feel are unchanged.
+`getHeightAt` re-samples the same noise analytically (so it matches far better than raycasting the
+mesh).
 `scatterOnTerrain` does rejection sampling with exclusion zones, optional density noise, and height
 limits. Available surface ramps: rock, sand, snow, ice, dirt, grass, obsidian.
 `createTerrainMaterial` generates 512² canvas albedo/normal/roughness for the detail surface, an
