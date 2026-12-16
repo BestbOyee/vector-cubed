@@ -3,6 +3,37 @@ import { RelayRoyale } from './RelayRoyale';
 const STATE_INTERVAL_MS = 50;
 
 /**
+ * Carry last-known transforms forward when a snapshot omits them. The room
+ * sends a pilot's transform only on its distance band (full rate near a
+ * dogfight, a quarter rate at the far edge of the map), so without this merge
+ * a distant proxy would jump to `undefined` between its updates.
+ */
+export function mergeSnapshot(previous, next) {
+  if (!previous?.players?.length || !Array.isArray(next?.players)) return next;
+  const prior = new Map(previous.players.map((player) => [player.id, player]));
+  let merged = false;
+  const players = next.players.map((player) => {
+    if (player.x !== undefined || !player.alive) return player;
+    const old = prior.get(player.id);
+    if (!old || old.x === undefined) return player;
+    merged = true;
+    return {
+      ...player,
+      x: old.x,
+      y: old.y,
+      z: old.z,
+      yaw: old.yaw,
+      pitch: old.pitch,
+      roll: old.roll,
+      vx: old.vx,
+      vy: old.vy,
+      vz: old.vz,
+    };
+  });
+  return merged ? { ...next, players } : next;
+}
+
+/**
  * Browser side of the room session. It owns the peer link, keeps the latest
  * snapshot, and throttles transform packets to 20 Hz. React never sees
  * per-frame traffic: the flight loop reads snapshots directly and the lobby
@@ -45,6 +76,7 @@ export class BattleRoyaleClient {
       this.zone = message.zone;
       this.serverOffset = Number(message.serverNow) - Date.now();
     } else if (message.type === 'snapshot') {
+      message = mergeSnapshot(this.snapshot, message);
       this.snapshot = message;
       this.zone = message.zone;
       this.serverOffset = Number(message.now) - Date.now();

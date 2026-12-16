@@ -785,6 +785,21 @@ reads `100%`, and eight map swaps + a drone swap left one canvas with zero conso
       Rookie pilot who had survived a minute of quiet went 71 % → 0 in five seconds and the gentlest
       preset played as the hardest (88–89 s to death versus Pilot's 76–84 s in live runs). Hunters
       now add exactly one gun on top of the preset's cap instead of ignoring it.
+- [x] Hit validation (2026-12-15): a room `hit` or coop `enemyHit` is rejected when the target is
+      more than `HIT_RANGE` (700 m) from the attacker's last state packet, and each pilot's outgoing
+      damage is metered by a token bucket (`HIT_BUDGET_BURST` 900, `HIT_BUDGET_PER_SECOND` 320), so a
+      packet flood cannot out-damage the strongest rack. Keep the bucket above a full Ion Array
+      (200 dps) with OVERCHARGE and a secondary rack, or real bursts get clipped. Node harness:
+      12/12 (close hit lands, 849 m hit dropped, 20 × 120 flood cut to 7 hits, 1 s refill pays 2 more,
+      3 micro volleys + 5 s of Ion Array land in full, coop far hit dropped).
+- [x] Distance-banded snapshots (2026-12-15): every snapshot keeps the full roster metadata, but a
+      pilot's transform goes out at full rate within 260 m of its nearest living opponent, every 2nd
+      snapshot at 260–520 m and every 4th beyond 520 m (dead pilots send none); a pilot closing in or
+      respawning is sent on the next snapshot. Transforms are rounded to 0.1 m / 0.001 rad, and
+      `mergeSnapshot` in `BattleRoyaleClient` carries the last transform forward for omitted entries.
+      The band is per pilot, not per receiver, so the relay still publishes one shared packet per tick.
+      Node harness: 26/26 (near/mid/far cadence, closing-in jump, merged transforms stay finite, dead
+      pilot carries no transform, 4-pilot packet 1,296–1,439 bytes vs 1,709 unbanded).
 - [x] Story-ordered campaign timeline on Launch: chapter order (Verdant → Canyon → Dust → Flooded →
       Jungle → Arctic → Volcanic → Storm → Cyber → Orbital), act dividers, threat/progress pips. Each
       later arena requires the previous operation at 5/5; DEV and existing own progress bypass the gate.
@@ -883,8 +898,9 @@ so nothing needed fixing. Not covered: result screens, the download fallback whe
 denied, and the offline auth-server error path.
 
 ### Next steps (start here)
-1. **Sky Collapse polish (M).** Add host-side projectile validation, reconnect/room rejoin and
-   distance-banded snapshots before calling the mode competitive; then load-test a full 32-pilot room.
+1. **Sky Collapse polish (M).** Host-side projectile validation and distance-banded snapshots
+   shipped 2026-12-15 (`royaleRooms.js` + `mergeSnapshot` in `BattleRoyaleClient.js`). Still open:
+   reconnect/room rejoin before calling the mode competitive; then load-test a full 32-pilot room.
 2. **Secondary tuning and upgrades (M).** The rack is real, but all five modes share the same
    trigger path and there are no per-secondary upgrades. Tune Swarm/Torpedo against the Dreadnought,
    then add a secondary module ladder or alternate fire mode without growing `CombatManager` into a

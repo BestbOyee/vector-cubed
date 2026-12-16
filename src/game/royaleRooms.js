@@ -30,6 +30,45 @@ const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ZONE_TICK_MS = 500;
 const DEFAULT_HULL = 1000;
 const MAX_HIT_DAMAGE = 120;
+// Hit validation. A client resolves its own projectile sweep and reports the
+// hit, so the room cannot redraw the shot, but it can reject an impossible one.
+// The target must be inside the longest legal weapon reach of the attacker's
+// last state packet, and each pilot's outgoing hits are metered by a token
+// bucket. The bucket allows a full Ion Array (200 dps) with an overcharge
+// window and a full secondary rack; a packet flood drains it at once.
+const HIT_RANGE = 700;
+const HIT_BUDGET_BURST = 900;
+const HIT_BUDGET_PER_SECOND = 320;
+// Snapshot transform bands. Every pilot's metadata (health, alive, kills) rides
+// every snapshot, but transforms go out only on the band that the nearest
+// living opponent puts a pilot in: full rate in a dogfight, half rate for a
+// pilot 260-520 m from anyone, a quarter rate beyond 520 m. A pilot that was
+// far and closes in jumps straight back to full rate. Omitted transforms are
+// carried forward by the client from the last snapshot it received, so a
+// 32-pilot room spends its bytes on the fights and not on distant dots.
+const SNAPSHOT_NEAR_RANGE = 260;
+const SNAPSHOT_MID_RANGE = 520;
+const SNAPSHOT_MID_EVERY = 2;
+const SNAPSHOT_FAR_EVERY = 4;
+// One decimal is 10 cm: finer than the client's 14 Hz position blend can show.
+function roundTransform(value, scale = 10) {
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.round(number * scale) / scale : 0;
+}
+
+/** Distance to the nearest other living pilot; 0 when there is none. */
+function nearestOpponentDistance(room, player) {
+  let squared = Infinity;
+  for (const other of room.players.values()) {
+    if (other === player || !other.alive) continue;
+    const dx = other.x - player.x;
+    const dy = other.y - player.y;
+    const dz = other.z - player.z;
+    const distance = dx * dx + dy * dy + dz * dz;
+    if (distance < squared) squared = distance;
+  }
+  return Number.isFinite(squared) ? Math.sqrt(squared) : 0;
+}
 // Orbital insertion: a long plunge with a visible flare window, not a spawn.
 // The dive has to start *under* the ion lid, because spawning above the storm
 // ceiling put every pilot outside the safe volume from the first frame.
@@ -194,6 +233,36 @@ function clampNumber(value, min, max, fallback) {
   return Math.min(max, Math.max(min, number));
 }
 
+/**
+ * True when `target` is inside the longest weapon reach of the attacker's last
+ * state packet. The attacker's own last reported position is the reference, so
+ * a stale target position cannot reject a real hit; a pilot that has not sent
+ * state yet has no reference and stays unchecked.
+ */
+function hitInReach(attacker, target) {
+  if (!attacker.lastStateAt) return true;
+  return (
+    Math.hypot(target.x - attacker.x, target.y - attacker.y, target.z - attacker.z) <=
+    HIT_RANGE
+  );
+}
+
+/** Meter one pilot's outgoing hit damage; false when the bucket is empty. */
+function spendHitBudget(player, damage, at) {
+  const elapsed = Math.max(0, at - (player.hitBudgetAt ?? at));
+  const available = Math.min(
+    HIT_BUDGET_BURST,
+    (player.hitBudget ?? HIT_BUDGET_BURST) + (elapsed / 1000) * HIT_BUDGET_PER_SECOND
+  );
+  player.hitBudgetAt = at;
+  if (available < damage) {
+    player.hitBudget = available;
+    return false;
+  }
+  player.hitBudget = available - damage;
+  return true;
+}
+
 export function makeRoomCode(taken = () => false) {
   for (let attempt = 0; attempt < 50; attempt++) {
     let code = '';
@@ -315,8 +384,40 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     };
   }
 
+  /** One pilot's snapshot entry, with transforms omitted when its band is not due. */
+  function snapshotPlayer(room, player, step) {
+    const entry = publicPlayer(player);
+    if (!player.alive) return entry;
+    const nearest = nearestOpponentDistance(room, player);
+    const band = nearest <= SNAPSHOT_NEAR_RANGE
+      ? 1
+      : nearest <= SNAPSHOT_MID_RANGE
+        ? SNAPSHOT_MID_EVERY
+        : SNAPSHOT_FAR_EVERY;
+    // A pilot that moved into a closer band, or has never sent a transform,
+    // goes out now rather than waiting for its next scheduled slot.
+    const closer = band < (player.snapshotBand ?? Infinity);
+    if (player.snapshotSent && !closer && step % band !== 0) return entry;
+    player.snapshotBand = band;
+    player.snapshotSent = true;
+    return {
+      ...entry,
+      x: roundTransform(player.x),
+      y: roundTransform(player.y),
+      z: roundTransform(player.z),
+      yaw: roundTransform(player.yaw, 1000),
+      pitch: roundTransform(player.pitch, 1000),
+      roll: roundTransform(player.roll, 1000),
+      vx: roundTransform(player.vx),
+      vy: roundTransform(player.vy),
+      vz: roundTransform(player.vz),
+    };
+  }
+
   function roomSnapshot(room, at) {
     const zone = zoneAt(room, at);
+    room.snapshotStep = (room.snapshotStep ?? 0) + 1;
+    const step = room.snapshotStep;
     return {
       type: 'snapshot',
       now: at,
@@ -331,18 +432,7 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
             hostiles: [...room.hostiles.values()].map(publicHostile),
           }
         : {}),
-      players: [...room.players.values()].map((player) => ({
-        ...publicPlayer(player),
-        x: player.x,
-        y: player.y,
-        z: player.z,
-        yaw: player.yaw,
-        pitch: player.pitch,
-        roll: player.roll,
-        vx: player.vx,
-        vy: player.vy,
-        vz: player.vz,
-      })),
+      players: [...room.players.values()].map((player) => snapshotPlayer(room, player, step)),
     };
   }
 
@@ -657,6 +747,9 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     player.vz = 0;
     player.spawn = { x, y: player.y, z, yaw: player.yaw };
     player.lastStateAt = at;
+    // A second drop is a new position: send its transform on the next snapshot.
+    player.snapshotSent = false;
+    player.snapshotBand = 0;
 
     broadcast(room, {
       type: 'respawn',
@@ -795,6 +888,7 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
     room.state = 'playing';
     room.startedAt = at;
     room.matchId = nextMatchId++;
+    room.snapshotStep = 0;
     room.finalX = coop ? 0 : (Math.random() - 0.5) * room.arenaRadius * 0.34;
     room.finalZ = coop ? 0 : (Math.random() - 0.5) * room.arenaRadius * 0.34;
     room.pickedCaches = new Set();
@@ -858,6 +952,8 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       player.gone = false;
       player.spawn = { x, y: player.y, z, yaw };
       player.lastStateAt = at;
+      player.snapshotSent = false;
+      player.snapshotBand = 0;
     });
 
     for (const player of roster) {
@@ -907,6 +1003,7 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
       lastBotAt: 0,
       lastZoneAt: 0,
       lastSnapshotAt: 0,
+      snapshotStep: 0,
       respawns: false,
       zonePhases: mode === 'coop' ? COOP_ZONE_PHASES : ZONE_PHASES,
       drops: [],
@@ -1073,7 +1170,10 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
         if (room.state !== 'playing' || !player.alive) return;
         const target = room.players.get(Number(message.targetId));
         if (!target || target === player || !target.alive) return;
-        applyDamage(room, target, message.damage, player.id, cleanText(message.source, 16) || 'LASER');
+        const damage = clampNumber(message.damage, 1, MAX_HIT_DAMAGE, 1);
+        if (!hitInReach(player, target)) return;
+        if (!spendHitBudget(player, damage, now())) return;
+        applyDamage(room, target, damage, player.id, cleanText(message.source, 16) || 'LASER');
         return;
       }
       case 'selfHit': {
@@ -1087,7 +1187,10 @@ export function createRoyaleRooms({ now = () => Date.now() } = {}) {
         if (room.mode !== 'coop' || room.state !== 'playing' || !player.alive) return;
         const hostile = room.hostiles?.get(Number(message.id));
         if (!hostile) return;
-        hostile.hp = Math.max(0, hostile.hp - clampNumber(message.damage, 1, MAX_HIT_DAMAGE, 1));
+        if (!hitInReach(player, hostile)) return;
+        const damage = clampNumber(message.damage, 1, MAX_HIT_DAMAGE, 1);
+        if (!spendHitBudget(player, damage, now())) return;
+        hostile.hp = Math.max(0, hostile.hp - damage);
         if (hostile.hp > 0) return;
         room.hostiles.delete(hostile.id);
         room.hostilesDown = (room.hostilesDown ?? 0) + 1;

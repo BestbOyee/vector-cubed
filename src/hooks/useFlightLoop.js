@@ -823,10 +823,12 @@ export function useFlightLoop({
         // Ghost path: sampled on the mission clock, which stops with the game
         // on pause, so a paused run never records a straight line through the
         // terrain it was hovering over.
-        if (ghostRecorder && !combatManager.isPlayerDead) {
+        // `campaignRun.update` can end the run and null the handle, so re-check
+        // it before sampling the ghost clock.
+        if (campaignRun && ghostRecorder && !combatManager.isPlayerDead) {
           ghostRecorder.capture(campaignRun.elapsed, physics.position, physics.rotation.y);
         }
-        if (ghostTrack && ghostGroup) {
+        if (campaignRun && ghostTrack && ghostGroup) {
           updateGhostPilot(ghostGroup, ghostTrack, campaignRun.elapsed);
         }
         if (campaignRun) {

@@ -142,6 +142,8 @@ function createCityLayout(getHeightAt) {
       const z = gz * STEP + (Math.random() - 0.5) * 16;
 
       if (Math.hypot(x, z) < SPAWN_CLEAR_RADIUS) continue;
+      // Keep towers off the mountain rim that rises over the square corners.
+      if (Math.hypot(x, z) > 395) continue;
       if (Math.hypot(x - LANDMARK.x, z - LANDMARK.z) < 72) continue;
       if (Math.random() < 0.1) continue; // flooded plazas and canals
 

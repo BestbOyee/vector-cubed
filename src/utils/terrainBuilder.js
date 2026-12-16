@@ -154,6 +154,7 @@ export function scatterOnTerrain({
   maxScale = 1.3,
   exclusionZones = [],
   densityNoise = null, // optional: { noise2D, scale, threshold }
+  maxRadius = Math.min(width, depth) / 2 - 10,
 } = {}) {
   const transforms = [];
   let attempts = 0;
@@ -163,6 +164,10 @@ export function scatterOnTerrain({
     attempts++;
     const x = (Math.random() - 0.5) * width;
     const z = (Math.random() - 0.5) * depth;
+
+    // Props stay inside the circular wall: beyond it the mountain rim rises
+    // over the flat square corners, and the mesh would bury them.
+    if (Math.hypot(x, z) > maxRadius) continue;
 
     if (densityNoise) {
       const d = densityNoise.noise2D(x * densityNoise.scale, z * densityNoise.scale);

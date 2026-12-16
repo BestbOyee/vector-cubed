@@ -463,10 +463,12 @@ ridged-noise mountain rim (`rimWidth = 360`, `rimHeight = 200`, growing 40 % fur
 above the play radius, so the arena reads as a valley ringed by peaks and the straight cut of the
 square never sits on the horizon. The rim starts on a circle (constant distance from the wall in
 every direction) so turning never swings into a corner gap where fog would swallow the peaks; a
-square-edge fade was tried and removed for that reason. The lift can cover the far square corners
-outside the circular wall, where any scattered prop is partly buried by the slope. Only the mesh
-is raised: `getHeightAt` stays the gameplay ground inside the invisible wall, so collisions,
-spawns and camera feel are unchanged.
+square-edge fade was tried and removed for that reason. The lift covers the far square corners
+outside the circular wall, so `scatterOnTerrain` keeps props inside `maxRadius` (default half the
+scatter square minus 10 m, 390 m for the 800 m arena) and the cyber and flooded city grids skip
+towers past 395 m from the origin; nothing is planted under the rim. Only the mesh is raised:
+`getHeightAt` stays the gameplay ground inside the invisible wall, so collisions, spawns and
+camera feel are unchanged.
 `getHeightAt` re-samples the same noise analytically (so it matches far better than raycasting the
 mesh).
 `scatterOnTerrain` does rejection sampling with exclusion zones, optional density noise, and height
@@ -1332,8 +1334,13 @@ The cost is latency: about 114 ms per relayed hop against a direct data channel.
 
 Nothing has to be installed, started or deployed: static `dist/` hosting is enough, and the room
 lives as long as the host's tab. Clients send `state` at 20 Hz; the host broadcasts a 15 Hz snapshot
-with every pilot's transform/health/kills plus the zone (10–12.5 Hz once a room passes 8 pilots, since
-every guest receives that one shared packet). Room-wide updates carry `scope: 'room'`, so the host
+with every pilot's health/kills plus the zone (10–12.5 Hz once a room passes 8 pilots, since
+every guest receives that one shared packet). Transforms ride distance bands: full rate within 260 m
+of the nearest living opponent, every second snapshot at 260–520 m, every fourth beyond 520 m, and
+never for a dead pilot; transforms are rounded to 0.1 m and 0.001 rad, and a pilot that closes into a
+closer band or respawns goes out on the next snapshot. The client carry-forward merge
+(`mergeSnapshot` in `BattleRoyaleClient`) keeps the last transform for omitted entries, so the packet
+stays one shared room broadcast. Room-wide updates carry `scope: 'room'`, so the host
 publishes each one once per tick instead of once per guest. Liveness is a 4 s guest ping and a 16 s
 silence timeout on both sides: a closed tab is removed from the roster and eliminated mid-match.
 The host sends `start`; every client receives the same `matchStart` roster and spawn packet. Guest
@@ -1509,8 +1516,14 @@ never raise the supply banner.
 `useBattleRoyale` subscribes for lobby/room/zone/feed/result state. `useWorld` builds `RingZone` and
 one low-LOD proxy per opponent before `applyCsmToScene`; `CombatManager` accepts those proxies as
 remote targets, so the existing sticky lock, lead solver, bolts, missiles, flak and radar work
-unchanged. Remote hits call `onRemoteHit` → `hit`; the authority applies capped damage and broadcasts
-it. Local collision and map hazards call `onSelfDamage`; incoming network damage calls
+unchanged. Remote hits call `onRemoteHit` → `hit`; the authority validates and caps the damage
+and broadcasts it. Hit validation is shallow on purpose because the host is a peer, not a server:
+the target must be inside `HIT_RANGE` (700 m, longer than the 660 m reach of a full-life torpedo)
+of the attacker's last state packet, and each pilot's outgoing hit damage is metered by a token
+bucket (`HIT_BUDGET_BURST` 900, `HIT_BUDGET_PER_SECOND` 320). A full Ion Array (200 dps), an
+OVERCHARGE window and a complete secondary rack all fit inside the bucket; a 20-packet burst of
+120 damage is cut to 7 × 120 and refills 320 damage per second. The coop `enemyHit` path shares the
+same range and budget. Local collision and map hazards call `onSelfDamage`; incoming network damage calls
 `applyNetworkDamage` and disables the normal 3 s respawn. `useFlightLoop` streams the local transform, updates the ring/proxies/cache
 pulses from snapshots, mirrors kills, and switches the chase camera to a slow orbit around the nearest
 surviving pilot after elimination. The orbit reads its focus from that pilot's proxy mesh rather than
@@ -1542,8 +1555,12 @@ both reported `2/32 LINKED` and no console errors. Pressing **Launch** delivered
 `[host self out] snapshot → [client snapshot] 2 → hook state 2/2 → HUD 2/2`. Production build passes
 with the peer transport.
 
-Not yet implemented from the field design: distance-banded/interest-managed snapshots, weapon-pod
-railgun/flak loot, salvage orbs, and 32-pilot load validation. The full-room snapshot is 15 Hz today.
+Not yet implemented from the field design: reconnect/room rejoin after a refresh, weapon-pod
+railgun/flak loot, salvage orbs, and 32-pilot load validation. Distance-banded snapshots shipped
+2026-12-15 as a shared packet whose transforms drop cadence with distance to the nearest opponent
+(a 4-pilot harness measured 1,296–1,439 bytes against 1,709 for the old full-transform form, with
+the client merge keeping every living proxy finite); the banding is per pilot, not per receiver, so
+the relay still publishes one packet per tick.
 
 ### 4.19 App lifecycle & deterministic teardown
 

@@ -1023,6 +1023,7 @@ export function useGameShell() {
     visionMode,
     setVisionMode,
     cameraMode,
+    campaignLevelRef,
     cameraModeRef,
     toggleCamera,
     gameRef,
